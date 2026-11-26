@@ -1893,6 +1893,26 @@ fn single_glyph_words_and_cells_are_not_tracking() {
     assert_eq!(text::text_blocks(&text_page(&s), 0).unwrap()[0].text, "1 2 3 4 5");
 }
 
+/// A line set with a wide character spacing (`Tc`) that each letter inside a word takes back
+/// with a TJ number: the word gaps are where nothing is taken back (Berkshire's 2022 letter).
+#[test]
+fn character_spacing_taken_back_inside_words_leaves_word_gaps() {
+    let show =
+        "[(a)240.3(r)241.8(eh)242.1(i)241(g)242.1(h)242.1(l)241(yl)241(i)241(k)242.1(e)240.3(l)241(yt)241(og)242.1(r)241.8(o)242.1(w)243.3(.)] TJ";
+    let doc = text_page(&format!("BT /F1 10 Tf 2.338 Tc 72 700 Td {show} ET"));
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "are highly likely to grow.");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, "are highly likely to grow.");
+    // Rewritten, the line keeps the look it had: not letter-spaced by the full `Tc`.
+    let mut edited = doc.clone();
+    text::replace_block(&mut edited, 0, 0, "are highly likely to grow. Yes.").unwrap();
+    let edited = reopen(&edited);
+    let line = text::text_lines(&edited, 0).unwrap().into_iter().find(|l| l.text.contains("Yes")).unwrap();
+    assert!(line.rect[2] - line.rect[0] < 145.0, "{:?} {}", line.rect, line.text);
+    // The same spacing with nothing taken back is letter spacing, not word gaps.
+    let doc = text_page("BT /F1 10 Tf 2.338 Tc 72 700 Td [(TRACKED)(SAMPLE)] TJ ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "TRACKEDSAMPLE");
+}
+
 #[test]
 fn tracked_text_preserves_larger_word_gaps() {
     for show in [
@@ -4132,6 +4152,29 @@ fn an_unmarked_full_line_rejoins_and_a_short_break_stays() {
     let doc = text_page(short);
     let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
     assert_eq!(block.reflow_text, "One\nTwo", "{}", block.reflow_text);
+}
+
+/// A ragged-right paragraph from a file that did not mark its breaks: a line that stops well
+/// short of the right edge is still a wrap when the next line's first word would not have fitted
+/// there, and a break when it would have (Dokuman: "rheumatoid" in the Humira label).
+#[test]
+fn an_unmarked_ragged_line_rejoins_when_the_next_word_would_not_fit() {
+    let page = |second: &str| {
+        format!(
+            "BT /F1 12 Tf 1 0 0 1 72 700 Tm (This sentence is long enough to fill a measure.) Tj ET \
+             BT /F1 12 Tf 1 0 0 1 72 685.6 Tm ({second}) Tj ET"
+        )
+    };
+    // About 25 pt left on the first line; "Extraordinarily" is 77 pt wide.
+    let doc = text_page(&page("Extraordinarily this sentence is long enough to fill it."));
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.rows.len(), 2, "{}", block.editor_text);
+    assert_eq!(block.reflow_text, "This sentence is long enough to fill a measure. Extraordinarily this sentence is long enough to fill it.");
+    // About 39 pt left; "Hi," is 15 pt wide and would have fitted, so the break stays.
+    let doc = text_page(&page("Hi, this sentence is long enough to fill a measure, yes."));
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.rows.len(), 2, "{}", block.editor_text);
+    assert_eq!(block.reflow_text, "This sentence is long enough to fill a measure.\nHi, this sentence is long enough to fill a measure, yes.");
 }
 
 /// The letter the screenshots edit. Widening example 1, or adding a row there, must leave the

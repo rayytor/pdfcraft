@@ -475,9 +475,19 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
     let size = line.size.max(1.0);
     let slack = block.rect[2] - prev[2];
     let width = prev[2] - prev[0];
-    // Short rows define the right edge by their own letters. A body line that fills the
-    // measure leaves almost no room for the next word.
-    (slack <= size * 0.75 && width >= size * 8.0 && (next[2] - next[0]) + size * 0.25 > slack).then_some(1)
+    // A wrap moved the next row's first word down because it did not fit in the room left on
+    // this one: a ragged-right line may stop well short of the edge and still be a wrap (#Dokuman).
+    // Short rows define the right edge by their own letters.
+    let first_word = block
+        .rows
+        .get(row_index)
+        .into_iter()
+        .flatten()
+        .filter_map(|i| lines.get(*i))
+        .flat_map(|l| l.ink.iter())
+        .min_by(|a, b| a[0].total_cmp(&b[0]))
+        .map_or(next[2] - next[0], |w| w[2] - w[0]);
+    (width >= size * 8.0 && first_word + size * 0.25 > slack).then_some(1)
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

@@ -551,7 +551,10 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
     gaps.get(at).copied().filter(|n| n.is_finite() && *n <= limit).unwrap_or(0.0).max(0.0)
 }
 
-fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
+/// The TJ adjustment a run's letters are set with. Negative (letters pulled together) only
+/// to take back a positive character spacing `char_spacing` (text space, already scaled):
+/// then the junctions with nothing taken back are the word gaps (#Dokuman).
+fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64, char_spacing: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
     let mut gap = 0.0;
@@ -569,7 +572,41 @@ fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f
             gap += -n / 1000.0 * size * scale;
         }
     }
-    typical_tracking(&mut gaps, size * scale.abs() * 0.5)
+    let limit = size * scale.abs() * 0.5;
+    let spacing = char_spacing.abs();
+    if spacing > 0.0 && char_spacing.signum() == scale.signum() {
+        let at = gaps.len() / 3;
+        if gaps.len() >= 3 {
+            gaps.select_nth_unstable_by(at, f64::total_cmp);
+            if let Some(n) = gaps.get(at).copied().filter(|n| n.is_finite() && *n < 0.0) {
+                return n.max(-spacing);
+            }
+        }
+    }
+    typical_tracking(&mut gaps, limit)
+}
+
+/// A junction with no TJ number between two letters of a run whose tracking takes back more than
+/// a space's worth of character spacing: there the spacing is a word gap (Berkshire's 2022
+/// letter). Adds the space to `text` and says so.
+fn unmarked_word_gap(text: &mut String, tracking: f64, em: f64) -> bool {
+    if -tracking <= em.abs() * 0.2 {
+        return false;
+    }
+    if !text.ends_with(' ') {
+        text.push(' ');
+    }
+    true
+}
+
+/// The state a run is drawn with. A run whose TJ numbers take back its character spacing is drawn
+/// with only what is left: rewriting it with the full `Tc` would letter-space it.
+fn drawn_state(ts: &Ts, tracking: f64) -> Ts {
+    let mut state = ts.clone();
+    if tracking < 0.0 && ts.scale != 0.0 {
+        state.char_spacing += tracking / ts.scale;
+    }
+    state
 }
 
 fn positioned_tracking(shown: &mut [Shown]) {
@@ -783,7 +820,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         _ => op.operands.last().cloned().into_iter().collect(),
     };
     // Tc is already included in the pen advance; TJ may encode tracking instead.
-    let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale) } else { 0.0 };
+    let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale, ts.char_spacing * ts.scale) } else { 0.0 };
+    // Whether a TJ number came since the last glyph: a junction without one is still a word
+    // gap when the run's tracking takes back more than a space's worth of character spacing.
+    let mut numbered = false;
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
     let mut text = String::new();
@@ -811,6 +851,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    let after_number = std::mem::take(&mut numbered);
+                    if vertical.is_none() && !blank && in_word && !after_number && unmarked_word_gap(&mut text, tracking, ts.size * ts.scale) {
+                        in_word = false;
+                    }
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -854,6 +898,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
             }
             other => {
                 if let Some(n) = other.as_f64() {
+                    numbered = true;
                     if vertical.is_some() {
                         // Down by n/1000 em, not scaled by `Tz`.
                         let dy = -n / 1000.0 * ts.size;
@@ -875,7 +920,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     }
                     // Tracking and kerning keep a word together; a larger jump
                     // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx < -(ts.size * ts.scale).abs() * 0.2 {
+                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx - tracking < -(ts.size * ts.scale).abs() * 0.2 {
                         in_word = false;
                     }
                     x_text += dx;
@@ -936,7 +981,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
             tm.0[4] - x_text * tm.0[0] - y_text * tm.0[2],
             tm.0[5] - x_text * tm.0[1] - y_text * tm.0[3],
         ]),
-        state: ts.clone(),
+        state: drawn_state(ts, tracking),
         tlm: *tlm,
         bt_op: at_bt.0,
         bt_state: at_bt.1.clone(),
