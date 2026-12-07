@@ -127,20 +127,28 @@ pub(crate) fn layout_draft(
     // Boxes are compared to a hundredth of a point: rewriting the stream can move a later,
     // untouched line by a rounding error (the text matrix it reopens with is written rounded, and
     // lines after it in the same text object move with it), which would make it count as part of
-    // the draft, and push everything below down by the rows it spans (Dokuman).
-    let key = |line: &TextLine| (line.text.clone(), line.font.clone(), line.size.to_bits(), line.color.map(f64::to_bits));
-    let mut untouched: std::collections::BTreeMap<_, Vec<[f64; 4]>> = std::collections::BTreeMap::new();
+    // the draft, and push everything below down by the rows it spans (Dokuman). Its size and
+    // colour are written rounded too (9.999756 as 9.9998), so they are compared as closely.
+    let key = |line: &TextLine| (line.text.clone(), line.font.clone());
+    // Each untouched line's box, size and colour, by its text and font.
+    type Drawn = ([f64; 4], f64, [f64; 3]);
+    let mut untouched: std::collections::BTreeMap<_, Vec<Drawn>> = std::collections::BTreeMap::new();
     for (index, line) in lines.iter().enumerate() {
         if !source.lines.contains(&index) {
-            untouched.entry(key(line)).or_default().push(line.rect);
+            untouched.entry(key(line)).or_default().push((line.rect, line.size, line.color));
         }
     }
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
     let mut draft = doc.clone();
     rewrite_block_from(&mut draft, page, lines.to_vec(), block, Some(text), style, MAX_TYPE3_GLYPHS)?;
     let mut rect: Option<[f64; 4]> = None;
     for line in text_lines(&draft, page)? {
         if let Some(rects) = untouched.get_mut(&key(&line))
-            && let Some(at) = rects.iter().position(|r| r.iter().zip(&line.rect).all(|(a, b)| (a - b).abs() < 0.01))
+            && let Some(at) = rects.iter().position(|(r, size, color)| {
+                r.iter().zip(&line.rect).all(|(a, b)| near(*a, *b))
+                    && near(*size, line.size)
+                    && color.iter().zip(&line.color).all(|(a, b)| (a - b).abs() < 0.001)
+            })
         {
             rects.swap_remove(at);
             continue;
