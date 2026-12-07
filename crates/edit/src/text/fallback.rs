@@ -755,7 +755,11 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
             out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
         }
     }
-    if out.iter().any(|op| op.is("Tj")) {
+    // Words one space apart read back by their gaps, as the font's own text does; only spaces a gap
+    // can't tell (before the first word, or several together) need `/ActualText`. A word ending in
+    // its space keeps it out too: Poppler reads that space and the gap after it as two.
+    let told_by_gaps = !text.starts_with(' ') && !text.contains("  ");
+    if out.iter().any(|op| op.is("Tj")) && !told_by_gaps {
         let logical = crate::bidi::to_logical(&if metrics.visual_order { crate::indic::to_logical(text) } else { text.to_owned() });
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));

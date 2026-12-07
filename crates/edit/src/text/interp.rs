@@ -229,6 +229,11 @@ pub(super) type Clip = Vec<Region>;
 /// The most corners a clip region keeps. Each intersection with a four-cornered clip can add
 /// corners, so past this a region becomes its bounding box: still all it held, and a stream that
 /// sets clip after clip stays bounded.
+/// How wide a horizontal gap between two shows, in ems of the text's size, reads as a word space:
+/// TeX shrinks a word gap of a Times-like font to 0.17 em in a tight row, and its kerns stay
+/// within a tenth of an em.
+pub(super) const WORD_GAP: f64 = 0.15;
+
 const MAX_REGION_CORNERS: usize = 32;
 
 /// The most parts a clip keeps. Clips intersect part by part, so past this its parts become one,
@@ -949,18 +954,19 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
-                    // A large gap inside TJ reads as a space.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
+                    // A large gap inside TJ reads as a space: TeX shrinks a word gap to 0.17 em,
+                    // and its kerns stay under a tenth of one.
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP && !text.ends_with(' ') {
                         text.push(' ');
                         gap_space = true;
                     }
                     // A word gap is part of the layout; a smaller number is kerning.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP {
                         natural += dx;
                     }
                     // Tracking and kerning keep a word together; a larger jump
                     // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx - tracking < -(ts.size * ts.scale).abs() * 0.2 {
+                    if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP || dx - tracking < -(ts.size * ts.scale).abs() * 0.2 {
                         in_word = false;
                     }
                     x_text += dx;

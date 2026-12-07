@@ -497,7 +497,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
         });
         if joins && let Some(l) = lines.last_mut() {
             let gap = last.map_or(0.0, |(_, pen)| pen.continues(&s, 0.0).1);
-            let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2
+            let spaced = gap - s.tracking > l.size * s.state.scale.abs() * super::interp::WORD_GAP
                 && !l.text.ends_with(char::is_whitespace)
                 && !s.text.starts_with(char::is_whitespace);
             if spaced {
@@ -621,7 +621,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
     });
     if joins && let Some(l) = lines.last_mut() {
         let gap = last.map_or(0.0, |pen| pen.continues(&s, 0.0).1);
-        let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2
+        let spaced = gap - s.tracking > l.size * s.state.scale.abs() * super::interp::WORD_GAP
             && !l.text.ends_with(char::is_whitespace)
             && !s.text.starts_with(char::is_whitespace);
         if spaced {

@@ -713,6 +713,9 @@ pub(crate) const MAX_GAP_STRETCH: f64 = 0.25;
 /// How far they may shrink, in ems: a row the source set tighter than its spaces (TeX shrinks
 /// word gaps to fit a row) still reaches no further than the edge.
 const MAX_GAP_SHRINK: f64 = 0.12;
+/// The least a shrunk word gap keeps, in ems: a little over what text extraction reads as a space
+/// (`WORD_GAP`, 0.15 em).
+const MIN_GAP: f64 = 0.17;
 
 /// `text`'s letters without its spaces: a row and a source row show the same words when these match
 /// (a source row's lines may meet without a space, or with one, around a change of font).
@@ -827,7 +830,14 @@ impl SourceRun<'_> {
             if text.is_empty() {
                 continue;
             }
-            if extra != 0.0 && !word_spacing_reaches {
+            if extra != 0.0 && m.encode(" ").is_none() {
+                // A font with no space code draws each space as a move, inside the word's
+                // `/ActualText`: the stretch goes into that move, not a second one after it, which
+                // text extraction (Poppler) reads as a second space.
+                for piece in text.split_inclusive(' ') {
+                    ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing + extra)?);
+                }
+            } else if extra != 0.0 && !word_spacing_reaches {
                 for piece in text.split_inclusive(' ') {
                     ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing)?);
                     if piece.ends_with(' ') {
@@ -2163,6 +2173,8 @@ pub(crate) fn rewrite_styled_block(
         .flatten();
     let tab_gaps = tab_gaps(block, lines);
     let drawn_gap = drawn_word_gap(block, lines);
+    // A gap shrunk below a word gap's least would read as no space at all.
+    let shrink = drawn_gap.map_or(MAX_GAP_SHRINK, |gap| MAX_GAP_SHRINK.min(gap - MIN_GAP).max(0.0));
     let gap_stretch = GapStretch::of(block, lines);
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
@@ -2415,7 +2427,7 @@ pub(crate) fn rewrite_styled_block(
         let stretch = edge
             .filter(|_| wrapped)
             .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)))
-            .clamp(-em * MAX_GAP_SHRINK, most);
+            .clamp(-em * shrink, most);
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };

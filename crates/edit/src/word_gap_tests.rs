@@ -141,3 +141,29 @@ fn a_row_left_far_short_of_a_justified_edge_is_not_stretched_into_wide_gaps() {
     assert!(gaps <= 2.5 + 0.5 + 2.5 + 0.05, "the first row's gaps are {gaps} pt wide: {rows:?}");
     assert!(first.last().unwrap()[1] < EDGE - 5.0, "{rows:?}");
 }
+
+/// TeX shrinks the word gaps of a tight row to 0.17 em (`-170` in its `TJ`), under the fifth of an
+/// em that read as a space: the words of such a row ran together ("withnestedloops"). A kern of
+/// a tenth of an em stays inside its word.
+#[test]
+fn a_word_gap_shrunk_to_a_sixth_of_an_em_is_a_space() {
+    let doc = page("BT /T1 10 Tf 72 700 Td [(with) -170 (nested) -170 (lo) -100 (ops.)] TJ ET", "/WinAnsiEncoding", 250);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "with nested loops.");
+}
+
+/// A font with no space code shows each typed space as a move. Words one space apart are read
+/// back by those moves, as the font's own text is, without `/ActualText`: Poppler read the space a
+/// word's `/ActualText` ended with and the move after it as two spaces.
+#[test]
+fn words_one_space_apart_in_a_font_without_a_space_need_no_actual_text() {
+    let content = format!("BT /T1 10 Tf 1 0 0 1 {LEFT} 700 Tm [(aaaa) -250 (bbbb) -250 (cccc)] TJ ET");
+    let mut doc = page(&content, "<< /BaseEncoding /WinAnsiEncoding /Differences [32 /bullet] >>", 500);
+    text::rewrite_block(&mut doc, 0, 0, Some("aaaa zz bbbb cccc"), &text::BlockStyle::default()).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("ActualText"), "{content}");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "aaaa zz bbbb cccc");
+    // Two spaces together still need it.
+    text::rewrite_block(&mut doc, 0, 0, Some("aaaa  bbbb"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "aaaa  bbbb");
+}
