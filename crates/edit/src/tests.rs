@@ -15,6 +15,8 @@ mod installed_fonts;
 mod justified_subsets;
 #[path = "lesson_books_tests.rs"]
 mod lesson_books;
+#[path = "space_indent_tests.rs"]
+mod space_indent;
 #[path = "word_gap_tests.rs"]
 mod word_gap;
 #[path = "wrap_around_tests.rs"]

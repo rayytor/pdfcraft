@@ -20,6 +20,12 @@ pub(super) fn row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
     row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect).reduce(union)
 }
 
+/// Where a row's letters start: its leftmost line's [`TextLine::visible_left`], past the spaces
+/// an indent was drawn with.
+pub(super) fn row_visible_left(row: &[usize], lines: &[TextLine]) -> Option<f64> {
+    row.iter().filter_map(|i| lines.get(*i)).map(TextLine::visible_left).reduce(f64::min)
+}
+
 /// [`row_rect`] in its text's own frame ([`TextLine::frame_rect`]), so rows of turned text
 /// compare along and across their baselines.
 fn frame_row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
@@ -646,6 +652,12 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
                 }
                 Some(_) => {}
                 None => out.push('\n'),
+            }
+            // The spaces a wrapped row opens with set its indent, not a word gap: the rejoined
+            // text has the one gap of the wrap (and a rewrite starts the row where its letters do).
+            if !out.ends_with('\n') {
+                out.push_str(part.trim_start_matches(' '));
+                continue;
             }
         }
         out.push_str(part);

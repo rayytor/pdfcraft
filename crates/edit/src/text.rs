@@ -22,6 +22,15 @@ use crate::EditError;
 
 #[path = "text_regions.rs"]
 mod regions;
+
+/// Whether `text[at]` is one of the spaces a row opens with (after a newline, before its first
+/// letter): an indent drawn with spaces, which a wrap rejoining the row leaves out.
+pub(crate) fn indent_space(text: &[char], at: usize) -> bool {
+    if text.get(at) != Some(&' ') {
+        return false;
+    }
+    text.get(..at).unwrap_or_default().iter().rev().find(|c| **c != ' ') == Some(&'\n')
+}
 #[path = "text_session.rs"]
 mod session;
 pub use fallback::strip_subset_tag;
@@ -80,11 +89,11 @@ use lines::{page_dict, word_lines};
 #[cfg(test)]
 pub(crate) use rewrite::TEST_INSTALLED_FONTS;
 pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, replace_line, rewrite_block};
-use rewrite::{coincident_ops, rewrite_block_from};
+#[cfg(test)]
+pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
+use rewrite::{coincident_ops, rewrite_block_from, rewrite_block_unchecked};
 pub(crate) use rewrite::{installed_fonts, note_substitute, set_standard_font};
 pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks};
-#[cfg(test)]
-pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
 
 /// One line of existing text.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,6 +173,16 @@ impl TextLine {
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))
+    }
+
+    /// Where the line's letters start along x: past the spaces it opens with, which set an
+    /// indent (a lesson book's list item whose rows after the first start with four spaces, so
+    /// they stand under the item's text and not under its number). Its box's left edge otherwise.
+    pub(crate) fn visible_left(&self) -> f64 {
+        match self.ink.first() {
+            Some(word) if self.text.starts_with(char::is_whitespace) => word[0].max(self.rect[0]),
+            _ => self.rect[0],
+        }
     }
 
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.

@@ -134,7 +134,10 @@ fn reflow_sources(editor: &[char], sources: &[usize], reflow: &str) -> Option<(V
         if Some(e) == r || (e == '\n' && r == Some(' ')) {
             out.push(sources.get(i).copied().unwrap_or(0));
             (i, j) = (i + 1, j + 1);
-        } else if e == '\n' || (e == ' ' && editor.get(i..).unwrap_or_default().iter().take_while(|c| **c != '\n').all(|c| *c == ' ')) {
+        } else if e == '\n'
+            || (e == ' ' && editor.get(i..).unwrap_or_default().iter().take_while(|c| **c != '\n').all(|c| *c == ' '))
+            || crate::text::indent_space(editor, i)
+        {
             i += 1;
         } else if e == '-' && editor.get(i + 1) == Some(&'\n') {
             i += 2;

@@ -295,12 +295,121 @@ fn on_same_baseline(line: &TextLine, target: &TextLine) -> bool {
 
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
-    if style.push_below {
-        return super::push::rewrite_pushing(doc, page, block, text, style);
+    let check = KeptText::before(doc, page, block, text, style)?;
+    let mut work = doc.clone();
+    let edit = if style.push_below {
+        super::push::rewrite_pushing(&mut work, page, block, text, style)?
+    } else {
+        rewrite_block_unchecked(&mut work, page, block, text, style)?
+    };
+    if let Some(check) = check {
+        check.after(&work, page)?;
     }
+    *doc = work;
+    Ok(edit)
+}
+
+/// [`rewrite_block`] without [`BlockStyle::push_below`] and without checking what it leaves.
+pub(crate) fn rewrite_block_unchecked(
+    doc: &mut Document,
+    page: usize,
+    block: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+) -> Result<LineEdit, EditError> {
     let edit = rewrite_block_with_limit(doc, page, block, text, style, MAX_TYPE3_GLYPHS)?;
     drop_unused_fallback_fonts(doc, page);
     Ok(edit)
+}
+
+/// What a paragraph rewrite must leave on its page: the letters the page shows between its crop
+/// box's left and right edges, less the paragraph's, plus the draft's (white space and hyphens aside, which wraps add
+/// and take away). A rewrite that loses or doubles letters, or draws some off the page, is
+/// refused instead of saved: an edit never silently drops content.
+pub(crate) struct KeptText {
+    expected: HashMap<char, i64>,
+    /// Count only letters between the crop box's edges: not when the edit asks for a size, width
+    /// or place, which may set text past them on purpose.
+    within: bool,
+}
+
+impl KeptText {
+    /// `None` for what isn't checked: invisible (OCR) text, whose edits may cover words the scan
+    /// still shows.
+    pub(crate) fn before(doc: &Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<Option<Self>, EditError> {
+        let blocks = super::text_blocks(doc, page)?;
+        let Some(source) = blocks.get(block) else { return Ok(None) };
+        if source.invisible {
+            return Ok(None);
+        }
+        let within = style.size.is_none() && style.width.is_none() && style.offset.is_none() && style.ranges.iter().all(|r| r.size.is_none());
+        let mut expected = shown_letters(doc, page, within)?;
+        for c in source.editor_text.chars().filter(|c| counted_letter(*c)) {
+            *expected.entry(c).or_default() -= 1;
+        }
+        for c in text.unwrap_or(&source.editor_text).chars().filter(|c| counted_letter(*c)) {
+            *expected.entry(c).or_default() += 1;
+        }
+        Ok(Some(Self { expected, within }))
+    }
+
+    pub(crate) fn after(&self, doc: &Document, page: usize) -> Result<(), EditError> {
+        let shown = shown_letters(doc, page, self.within)?;
+        let lost: String = self.expected.iter().filter(|(c, n)| shown.get(c).copied().unwrap_or(0) < **n).map(|(c, _)| *c).collect();
+        let extra: String = shown.iter().filter(|(c, n)| self.expected.get(c).copied().unwrap_or(0) < **n).map(|(c, _)| *c).collect();
+        if lost.is_empty() && extra.is_empty() {
+            return Ok(());
+        }
+        let mut lost: Vec<char> = lost.chars().collect();
+        lost.sort_unstable();
+        let mut extra: Vec<char> = extra.chars().collect();
+        extra.sort_unstable();
+        Err(EditError::Invalid(format!(
+            "the edit was not applied: the rewritten page would not show the paragraph's text as typed (letters missing or off the page: {:?}; letters doubled: {:?})",
+            lost.into_iter().collect::<String>(),
+            extra.into_iter().collect::<String>()
+        )))
+    }
+}
+
+/// Letters that count in [`KeptText`]: not white space, and not a hyphen a wrap may add or take away.
+fn counted_letter(c: char) -> bool {
+    !c.is_whitespace() && !c.is_control() && !row_break(c) && !matches!(c, '-' | '\u{ad}' | '\u{2010}')
+}
+
+/// How often the page shows each [`counted_letter`] (`within`: between its crop box's left and right edges):
+/// a word counts when the middle of its box is (a line without word boxes, when its box's middle
+/// is). Not its top and bottom: text pushed down past the bottom edge is the push's matter.
+/// A line drawn again over itself (a shadow, a fake bold) counts once: a rewrite replaces both.
+fn shown_letters(doc: &Document, page: usize, within: bool) -> Result<HashMap<char, i64>, EditError> {
+    let crop = page_dict(doc, page)?.crop(doc);
+    let inside = |r: [f64; 4]| {
+        let x = (r[0] + r[2]) / 2.0;
+        !within || (x >= crop[0].min(crop[2]) && x <= crop[0].max(crop[2]))
+    };
+    let mut out: HashMap<char, i64> = HashMap::new();
+    let mut seen = HashSet::new();
+    for line in text_lines(doc, page)? {
+        let key = (line.text.clone(), line.rect.map(|v| (v * 2.0).round() as i64));
+        if !seen.insert(key) {
+            continue;
+        }
+        let words: Vec<&str> = line.text.split_whitespace().collect();
+        if words.len() == line.ink.len() {
+            for (word, ink) in words.iter().zip(&line.ink) {
+                if inside(*ink) {
+                    for c in word.chars().filter(|c| counted_letter(*c)) {
+                        *out.entry(c).or_default() += 1;
+                    }
+                }
+            }
+        } else if inside(line.rect) {
+            for c in line.text.chars().filter(|c| counted_letter(*c)) {
+                *out.entry(c).or_default() += 1;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// [`rewrite_block`] with the most unique characters one generated font may hold (tests lower it).
@@ -358,8 +467,11 @@ fn choose_rewrite_path(
         || members.iter().any(|line| line.mixed_fonts || line.font != first.font || line.size != first.size || line.color != first.color);
     // Rows that start at different places (an indented first row) are each laid out from their own
     // start only by the styled path; the single-style one starts every row where the first does.
-    let row_starts: Vec<f64> =
-        block.rows.iter().filter_map(|row| row.iter().filter_map(|i| members_line(block, members, *i)).map(|l| l.rect[0]).reduce(f64::min)).collect();
+    let row_starts: Vec<f64> = block
+        .rows
+        .iter()
+        .filter_map(|row| row.iter().filter_map(|i| members_line(block, members, *i)).map(|l| l.visible_left()).reduce(f64::min))
+        .collect();
     let indented = upright
         && row_starts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - row_starts.iter().copied().fold(f64::INFINITY, f64::min) > first.size * 0.5;
     let source_requires_styled_path = has_special_text

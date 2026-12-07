@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, justified_edge, row_rect};
+use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
     Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
@@ -992,15 +992,25 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
             || r.char_spacing.is_some()
             || r.scale.is_some()
     });
+    // The ranges are byte offsets of `text`: another text is used in its place only where every
+    // offset stays valid, a space and a line break swapped at most. (The reflow text may differ
+    // from the editor text in more: a wrapped row's indent spaces left out, a split word's hyphen.)
     let draft = match text {
         Some(text) if text != block.text => text,
-        Some(_) if resized && block.reflow_text.len() == block.text.len() => &block.reflow_text,
+        Some(text) if resized && same_offsets(&block.reflow_text, text) => &block.reflow_text,
+        Some(text) if !same_offsets(&block.editor_text, text) => text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {
         return Err(EditError::Invalid("the replacement text is too large".into()));
     }
     Ok(draft)
+}
+
+/// Whether `a` and `b` differ at most where one has a space and the other a line break, so a byte
+/// offset of one is the same character's in the other.
+fn same_offsets(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| x == y || matches!((x, y), (b' ', b'\n') | (b'\n', b' ')))
 }
 
 fn has_no_effective_style_change(block: &TextBlock, draft: &str, style: &BlockStyle) -> bool {
@@ -1162,7 +1172,9 @@ fn wrap_styled_rows(
         let word_width = measure(word)?;
         let kept_wrap = source_break(at, following);
         let too_wide = at >= locked && !following && row_width + word_width > width(rows.len()) + 0.5;
-        if !row.is_empty() && !item.0.is_whitespace() && (kept_wrap || too_wide) {
+        // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
+        let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
+        if !row.is_empty() && (kept_wrap || (too_wide && !item.0.is_whitespace())) {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -1735,6 +1747,9 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
             (i, j) = (i + 1, j + 1);
         } else if a == '\n' && i > 0 && old.get(i - 1) == Some(&' ') {
             i += 1;
+        } else if crate::text::indent_space(&old, i) {
+            // The spaces a row opens with (an indent), which the reflow text leaves out.
+            i += 1;
         } else if a == ' ' && i > 0 && old.get(i - 1) == Some(&' ') && ends_row(&old, i) {
             // More spaces than one at the end of a row, which the reflow text has as one.
             i += 1;
@@ -1748,7 +1763,10 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
     let (mut i, mut j) = (old_len, new_len);
     while i > front_old && j > front_new {
         let (Some(&a), Some(&b)) = (old.get(i - 1), new.get(j - 1)) else { break };
-        if a == b {
+        if crate::text::indent_space(&old, i - 1) && !keeps_indent(&old, i - 1, &new, j) {
+            // One of the spaces a row opens with, which the draft hasn't got (see `indent_space`).
+            i -= 1;
+        } else if a == b {
             map[j - 1] = Some(i - 1);
             (i, j) = (i - 1, j - 1);
         } else if (a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ')) || (a == ' ' && old.get(i) == Some(&' ') && ends_row(&old, i - 1)) {
@@ -1764,6 +1782,17 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         }
     }
     (map, front_new, j)
+}
+
+/// Whether the draft, before `j`, has the newline and spaces the source row opening at `old[at]`'s
+/// indent has (the newline maybe as a space): a draft that kept the indent.
+fn keeps_indent(old: &[char], at: usize, new: &[char], j: usize) -> bool {
+    let Some(newline) = old.get(..=at).and_then(|o| o.iter().rposition(|c| *c == '\n')) else { return false };
+    let n = at + 1 - newline;
+    j >= n
+        && new
+            .get(j - n..j)
+            .is_some_and(|seg| seg.iter().zip(old.get(newline..=at).unwrap_or_default()).all(|(b, a)| a == b || (*a == '\n' && *b == ' ')))
 }
 
 /// Whether `text` from `at` on is spaces up to a row's end.
@@ -1805,10 +1834,16 @@ impl SourceWraps {
         if source_rows(block).is_some() {
             let old: Vec<char> = block.editor_text.chars().collect();
             let new: Vec<char> = draft.chars().collect();
+            // The first draft character of each source row after the first: the one after its
+            // newline, or its first letter when the draft left out the spaces it opens with.
+            let mut last_row = None;
             for (j, origin) in map.iter().enumerate() {
                 let Some(s) = *origin else { continue };
-                if j > 0 && s > 0 && old.get(s - 1) == Some(&'\n') {
-                    let hyphen = s >= 2 && old.get(s - 2) == Some(&'-') && new.get(j - 1) != Some(&'-') && new.get(j - 1) != Some(&'\n');
+                let opening = old.get(..s).unwrap_or_default().iter().rposition(|c| *c != ' ').filter(|n| old.get(*n) == Some(&'\n'));
+                let Some(newline) = opening else { continue };
+                if j > 0 && last_row != Some(newline) {
+                    last_row = Some(newline);
+                    let hyphen = newline >= 1 && old.get(newline - 1) == Some(&'-') && new.get(j - 1) != Some(&'-') && new.get(j - 1) != Some(&'\n');
                     starts.insert(j, hyphen);
                 }
             }
@@ -1844,8 +1879,11 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
                 } else {
                     trimmed.clone()
                 };
+                // A row whose indent was drawn with spaces the draft hasn't got.
+                let lead = old.get(source.clone()).unwrap_or_default().iter().take_while(|c| **c == ' ').count();
+                let unindented = (source.start + lead).min(trimmed.end)..trimmed.end;
                 !range.is_empty()
-                    && [source.clone(), trimmed, hyphen]
+                    && [source.clone(), trimmed, hyphen, unindented]
                         .iter()
                         .any(|source| range.len() == source.len() && range.clone().zip(source.clone()).all(|(i, j)| origin(i) == Some(j)))
             })
@@ -2286,7 +2324,7 @@ pub(crate) fn rewrite_styled_block(
     // source didn't have starts where its last row does (a list item's hanging indent).
     let source_row = |row: usize| block.rows.get(row).or_else(|| block.rows.last().filter(|_| block.rows.len() >= 2));
     let indents: Vec<f64> = if style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
-        block.rows.iter().map(|row| row_rect(row, lines).map_or(0.0, |r| (r[0] - block.rect[0]).clamp(0.0, width / 2.0))).collect()
+        block.rows.iter().map(|row| row_visible_left(row, lines).map_or(0.0, |x| (x - block.rect[0]).clamp(0.0, width / 2.0))).collect()
     } else {
         Vec::new()
     };
@@ -2408,7 +2446,10 @@ pub(crate) fn rewrite_styled_block(
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
-        let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
+        // Where the source row's letters start, past an indent drawn with spaces, unless this row
+        // still opens with those spaces.
+        let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).filter(|_| !row.first().is_some_and(|c| c.0 == ' '));
+        let left = if style.width.is_none() && asked.is_none() { letters.unwrap_or(original_rect[0]) } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left
             + match align {

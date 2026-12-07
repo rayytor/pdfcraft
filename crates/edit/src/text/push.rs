@@ -15,8 +15,8 @@ use pdfcraft_content::{Matrix, Op};
 use pdfcraft_cos::{Document, Object};
 
 use super::{
-    BlockKey, BlockStyle, EditError, LineEdit, Read, TextSession, content_streams, joined, page_dict, rewrite_block, rewritten_contents, splice,
-    text_blocks, translate_blocks,
+    BlockKey, BlockStyle, EditError, LineEdit, Read, TextSession, content_streams, joined, page_dict, rewrite_block_unchecked, rewritten_contents,
+    splice, text_blocks, translate_blocks,
 };
 
 /// A gap wider than this many of the paragraph's rows gives up its extra room before what lies
@@ -38,7 +38,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let grown =
         if upright { TextSession::open(doc, page, block)?.layout(draft, &plain)?.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]) } else { 0.0 };
     if !(grown.is_finite() && grown > MIN_GROWTH) {
-        return rewrite_block(doc, page, block, text, &plain);
+        return rewrite_block_unchecked(doc, page, block, text, &plain);
     }
     let mut work = doc.clone();
     push_below(&mut work, page, &blocks, block, grown)?;
@@ -46,7 +46,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let index = BlockKey::of(&source)
         .find(&text_blocks(&work, page)?, block)
         .ok_or_else(|| EditError::Invalid("the paragraph changed while the text below it moved".into()))?;
-    let edit = rewrite_block(&mut work, page, index, text, &plain)?;
+    let edit = rewrite_block_unchecked(&mut work, page, index, text, &plain)?;
     *doc = work;
     Ok(edit)
 }
