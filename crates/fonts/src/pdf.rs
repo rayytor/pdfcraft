@@ -2013,7 +2013,7 @@ mod encoding_tests {
         // A font with only the variant still shows the letter with it.
         let (doc, d) = simple("Times-Roman", None, Some(differences(vec![Object::Int(8), Object::name("a.sc")])));
         let m = Metrics::from_dict(&doc, &d);
-        assert_eq!(m.encode("a").as_deref(), Some(&[b'a'][..]), "Standard's own a");
+        assert_eq!(m.encode("a").as_deref(), Some(&b"a"[..]), "Standard's own a");
     }
 
     /// The Annex D.2 alias codes read, through the whole decode path, as the ink they draw.
