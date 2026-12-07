@@ -750,8 +750,11 @@ impl MarkedContent {
             };
             list.and_then(|dict| dict.get(b"MCID").and_then(Object::as_int))
         };
-        let structured = if region && !self.scopes.is_empty() { mcid().and_then(|id| self.scopes.get(&id).copied()) } else { None };
-        self.regions.push(if region { structured.or(Some(index)) } else { self.regions.last().copied().flatten() });
+        // Another tag with one (a `/Span`, a `/HyphenSpan` around the hyphen of a split word) outside
+        // any region is in its paragraph too.
+        let structured = if self.scopes.is_empty() { None } else { mcid().and_then(|id| self.scopes.get(&id).copied()) };
+        let enclosing = self.regions.last().copied().flatten();
+        self.regions.push(if region { structured.or(Some(index)) } else { enclosing.or(structured) });
         // A layer named in the resources is told apart by its name, an inline one by where it opens.
         let layer = op.is("BDC") && op.name(0) == Some(b"OC".as_slice());
         self.layers

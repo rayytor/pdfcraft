@@ -93,3 +93,50 @@ fn a_picture_drawn_through_a_soft_mask_moves_with_its_mask() {
     let cm = ops.iter().position(|op| op.is("cm")).expect("a cm moves the picture");
     assert!(cm < gs, "the move comes before the mask is set: {content}");
 }
+
+/// A tagged page (one `/P` element, object 7, whose children are `elements`) showing `content`
+/// with font `/T1`; `parents` is the page's `/ParentTree` array.
+fn tagged_page(content: &str, parents: &str, elements: &[&str]) -> Document {
+    let widths = vec!["500"; 91].join(" ");
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /StructParents 0 /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+        ),
+        format!("<< /Type /StructTreeRoot /K [7 0 R] /ParentTree << /Nums [0 {parents}] >> >>"),
+    ];
+    objs.extend(elements.iter().map(|e| e.to_string()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A law report tags the hyphen of each split word `/HyphenSpan`, a child of the paragraph's `/P`
+/// element, with its own `/MCID`, outside the `/P` sequences of the words. The structure tree
+/// puts it in the paragraph; read as no paragraph's, it cut the paragraph at every split word.
+#[test]
+fn a_tagged_hyphen_is_in_the_paragraph_its_structure_element_is() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm /P <</MCID 0>> BDC (aaaaa bbbbb ccccc dd) Tj EMC \
+                   /HyphenSpan <</MCID 1>> BDC (-) Tj EMC 1 0 0 1 72 688 Tm /P <</MCID 2>> BDC (ddd eeeee) Tj EMC ET";
+    let doc = tagged_page(
+        content,
+        "[7 0 R 8 0 R 7 0 R]",
+        &["<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0 8 0 R 2] >>", "<< /Type /StructElem /S /HyphenSpan /P 7 0 R /Pg 3 0 R /K 1 >>"],
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].reflow_text, "aaaaa bbbbb ccccc ddddd eeeee");
+}
