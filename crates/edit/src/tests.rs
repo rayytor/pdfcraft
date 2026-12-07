@@ -13,6 +13,8 @@ mod headings;
 mod installed_fonts;
 #[path = "justified_subsets_tests.rs"]
 mod justified_subsets;
+#[path = "kept_positions_tests.rs"]
+mod kept_positions;
 #[path = "lesson_books_tests.rs"]
 mod lesson_books;
 #[path = "space_indent_tests.rs"]

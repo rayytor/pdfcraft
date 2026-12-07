@@ -1,0 +1,93 @@
+//! A colour change leaves every letter where it was: the rows it reaches are drawn with each
+//! letter at the place the source drew it (its kerning, word gaps and spacing kept), not laid out
+//! again from the font's widths (a lesson book's running header ran 50 % wider; a coloured word's
+//! letters moved, and its last one looked misplaced). A word set bold in a stand-in that reaches
+//! lower doesn't push the text below down.
+
+use super::*;
+
+/// A page showing `content` with font `/T1`, every glyph half an em wide.
+fn page(content: &str) -> Document {
+    page_with(content, "")
+}
+
+/// [`page`], `/T1` with `descriptor` (a font descriptor's entries) when not empty.
+fn page_with(content: &str, descriptor: &str) -> Document {
+    let widths = vec!["500"; 91].join(" ");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding{} >>",
+            if descriptor.is_empty() {
+                String::new()
+            } else {
+                format!(" /FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+Times {descriptor} >>")
+            }
+        ),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Each letter the page shows and where it starts, in reading order.
+fn letters(doc: &Document) -> Vec<(char, i64, i64)> {
+    let mut out = Vec::new();
+    for line in text::text_lines(doc, 0).unwrap() {
+        assert_eq!(line.char_x.len(), line.text.chars().count(), "{line:?}");
+        for (c, x) in line.text.chars().zip(&line.char_x) {
+            if !c.is_whitespace() {
+                out.push((c, (line.baseline()[1] * 100.0).round() as i64, (x * 100.0).round() as i64));
+            }
+        }
+    }
+    out.sort_by_key(|l| (-l.1, l.2));
+    out
+}
+
+fn colour(range: std::ops::Range<usize>) -> text::BlockStyle {
+    let range = text::RangeStyle {
+        range,
+        family: None,
+        resource: None,
+        size: None,
+        color: Some([1.0, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        bold: None,
+        italic: None,
+    };
+    text::BlockStyle { ranges: vec![range], push_below: true, ..Default::default() }
+}
+
+/// Kerned and tracked rows: the letters of the row with the coloured word, and of the others,
+/// stay where they were, to a hundredth of a point.
+#[test]
+fn colouring_a_word_keeps_every_letter_in_place() {
+    let content = "BT /T1 10 Tf 0.3 Tc 1 0 0 1 72 700 Tm [(Wa) 80 (ter) -900 (flows) 50 (down) -700 (the) -650 (hill,)] TJ \
+                   1 0 0 1 72 688 Tm [(and) -800 (then) -700 (it) 30 (stops.)] TJ ET";
+    let mut doc = page(content);
+    let before = letters(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 2, "{block:?}");
+    let at = block.reflow_text.find("flows").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &colour(at..at + 5)).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(letters(&doc), before);
+    let red: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|l| l.color == [1.0, 0.0, 0.0]).map(|l| l.text).collect();
+    assert_eq!(red, ["flows"]);
+}

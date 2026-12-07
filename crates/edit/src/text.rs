@@ -106,6 +106,10 @@ pub struct TextLine {
     /// its last, without the spaces and `TJ` adjustments around it. `rect` also spans gaps that
     /// draw nothing, such as the adjustment an applied redaction leaves where text was removed.
     pub ink: Vec<[f64; 4]>,
+    /// Where each character of `text` starts along x, in user space, for an upright line read
+    /// in drawing order; empty when that can't be told (turned or vertical text, `/ActualText`,
+    /// text put into another order). Valid only while it has one entry per character.
+    pub(crate) char_x: Vec<f64>,
     /// The font's resource name and `/BaseFont` (or Type 3 descriptor's `/FontName`), and its size in text space.
     pub font: String,
     pub base_font: String,

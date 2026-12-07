@@ -1868,6 +1868,127 @@ impl SourceWraps {
     }
 }
 
+/// Whether every range only colours or underlines its text: the letters keep their widths.
+fn plain_ranges(style: &BlockStyle) -> bool {
+    style.ranges.iter().all(|r| {
+        r.size.is_none()
+            && r.family.is_none()
+            && r.resource.is_none()
+            && r.char_spacing.is_none()
+            && r.scale.is_none()
+            && r.bold.is_none()
+            && r.italic.is_none()
+    }) && style.width.is_none()
+        && style.offset.is_none()
+        && style.align.is_none()
+        && style.aligns.is_empty()
+        && style.line_spacing.is_none()
+}
+
+/// For each rewritten row, where the source drew each of its characters (user space x), when the
+/// row is a source row whose characters an edit that keeps letter widths (`keeps_widths`: a colour)
+/// left alone and the reading told where each starts ([`TextLine::char_x`]); `None` otherwise.
+#[allow(clippy::too_many_arguments)]
+fn exact_rows(
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    chars: &[StyledChar],
+    rows: &[Vec<StyledChar>],
+    row_ranges: &[std::ops::Range<usize>],
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    keeps_widths: bool,
+) -> Vec<Option<Vec<f64>>> {
+    let none = vec![None; rows.len()];
+    let draft_chars: Vec<char> = draft.chars().collect();
+    if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| c.0 != *d) {
+        return none;
+    }
+    // Each editor character's source line and its place in that line's text.
+    let editor = &block.editor_text;
+    let mut origin: Vec<Option<(usize, usize)>> = vec![None; editor.chars().count()];
+    for (range, line) in &block.spans {
+        let (Some(sub), Some(source)) = (editor.get(range.clone()), lines.get(*line)) else { continue };
+        if source.char_x.len() != source.text.chars().count() || source.logical_order || source.visual_order {
+            continue;
+        }
+        let Some(at) = source.text.find(sub) else { continue };
+        let first = source.text[..at].chars().count();
+        let start = editor[..range.start].chars().count();
+        for k in 0..sub.chars().count() {
+            if let Some(slot) = origin.get_mut(start + k) {
+                *slot = Some((*line, first + k));
+            }
+        }
+    }
+    let (map, _, _) = draft_origins(block, draft);
+    let untouched = untouched_rows(block, draft, row_ranges);
+    rows.iter()
+        .zip(row_ranges)
+        .enumerate()
+        .map(|(r, (row, range))| {
+            if !untouched.get(r).copied().unwrap_or(false) || row.len() != range.len() {
+                return None;
+            }
+            let own = block.rows.get(r)?;
+            range
+                .clone()
+                .zip(row)
+                .map(|(i, c)| {
+                    let (line, at) = map.get(i).copied().flatten().and_then(|e| origin.get(e).copied().flatten())?;
+                    // Every letter must be one its font can show.
+                    let m = metrics.get(&c.2)?;
+                    if !c.0.is_whitespace() && m.encode(c.0.encode_utf8(&mut [0; 4])).is_none() {
+                        return None;
+                    }
+                    own.contains(&line).then(|| lines.get(line).and_then(|l| l.char_x.get(at).copied())).flatten()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A run drawn with each character at `xs` (user space): its glyphs in one `TJ` whose numbers
+/// take each glyph from where the one before ends to where the source drew it. Its operators and
+/// the width it spans.
+fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f64; 6], size: f64, k: f64) -> Result<(Vec<Op>, f64), EditError> {
+    let n = pdfcraft_content::num;
+    let unit = state.scale * k;
+    if unit.abs() < 1e-9 || size.abs() < 1e-9 || chars.len() != xs.len() {
+        return Err(EditError::Invalid("a run's positions could not be kept".into()));
+    }
+    let mut array = Vec::new();
+    let mut pen = xs.first().copied().unwrap_or(0.0);
+    let start = pen;
+    for (c, x) in chars.iter().zip(xs) {
+        let Some(bytes) = m.encode(c.encode_utf8(&mut [0; 4])) else { continue };
+        // Kerning finer than a thousandth of an em is dropped; glyphs that follow on unmoved
+        // share one string.
+        let number = -(x - pen) / unit * 1000.0 / size;
+        let moved = number.abs() >= 0.5;
+        if moved {
+            array.push(n(number));
+        }
+        let advance = m
+            .codes(&bytes)
+            .iter()
+            .map(|(code, len)| m.width(*code) * size + state.char_spacing + if m.is_space(*code, *len) { state.word_spacing } else { 0.0 })
+            .sum::<f64>()
+            * unit;
+        match array.last_mut() {
+            Some(Object::String(last)) if !moved => last.bytes.extend_from_slice(&bytes),
+            _ => array.push(Object::String(PdfString::literal(bytes))),
+        }
+        pen = if moved { *x } else { pen } + advance;
+    }
+    let mut ops = vec![Op::new("BT", vec![])];
+    ops.extend(state.ops());
+    ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
+    ops.push(Op::new("TJ", vec![Object::Array(array)]));
+    ops.push(Op::new("ET", vec![]));
+    Ok((ops, pen - start))
+}
+
 /// Whether `style` changes nothing but the text (and alignment of single rows, and pushing below).
 fn plain_text(style: &BlockStyle) -> bool {
     BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, ..style.clone() } == BlockStyle::default()
@@ -2386,6 +2507,9 @@ pub(crate) fn rewrite_styled_block(
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
     // would make a kept following row depend on that position.
+    // A row whose words a colour change leaves as they were is drawn with each letter where the
+    // source drew it (its kerning and spacing kept), not laid out again from the fonts' widths.
+    let exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && plain_ranges(style));
     let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
@@ -2463,6 +2587,7 @@ pub(crate) fn rewrite_styled_block(
         let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).filter(|_| !row.first().is_some_and(|c| c.0 == ' '));
         let left = if style.width.is_none() && asked.is_none() { letters.unwrap_or(original_rect[0]) } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
+        let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());
         let mut x = left
             + match align {
                 crate::added::Align::Center => (available - w) / 2.0,
@@ -2495,9 +2620,12 @@ pub(crate) fn rewrite_styled_block(
             if let Some(s) = overrides.get(&item.1).and_then(|r| r.scale).or(style.scale) {
                 state.scale = (s / 100.0).clamp(0.1, 10.0);
             }
-            if !shaped_runs.contains_key(&(row_index, pos)) {
-                state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
-            }
+            let positions = exact_row.and_then(|xs| xs.get(pos..end));
+            // A run kept at its source positions starts where its first letter was, unscaled.
+            let shaped = shaped_runs.contains_key(&(row_index, pos));
+            let factor = calibration.get(&item.1).copied().filter(|_| !shaped).unwrap_or(1.0);
+            state.scale *= positions.map_or(factor, |_| 1.0);
+            x = positions.and_then(|xs| xs.first()).copied().unwrap_or(x);
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
             }
@@ -2525,6 +2653,11 @@ pub(crate) fn rewrite_styled_block(
                     thai: string.chars().any(|c| matches!(u32::from(c), 0x0e00..=0x0e7f)),
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
+            } else if let Some(xs) = positions {
+                let (ops, width) =
+                    exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), xs, &state, tm, size_of(source, item.1), source.origin.k)?;
+                block_ops.extend(ops);
+                segment_width = width;
             } else {
                 let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| match drawn_gap {
                     Some(gap) if m.encode(" ").is_none() => gap,

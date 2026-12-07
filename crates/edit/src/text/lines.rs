@@ -500,6 +500,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             let spaced = gap - s.tracking > l.size * s.state.scale.abs() * super::interp::WORD_GAP
                 && !l.text.ends_with(char::is_whitespace)
                 && !s.text.starts_with(char::is_whitespace);
+            join_positions(l, &s, spaced);
             if spaced {
                 l.text.push(' ');
             }
@@ -526,6 +527,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 rect: s.rect,
                 frame: s.frame,
                 ink: s.ink.clone(),
+                char_x: s.char_x.clone(),
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
                 size: s.size,
@@ -624,6 +626,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         let spaced = gap - s.tracking > l.size * s.state.scale.abs() * super::interp::WORD_GAP
             && !l.text.ends_with(char::is_whitespace)
             && !s.text.starts_with(char::is_whitespace);
+        join_positions(l, &s, spaced);
         if spaced {
             l.text.push(' ');
         }
@@ -649,6 +652,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             rect: s.rect,
             frame: s.frame,
             ink: s.ink.clone(),
+            char_x: s.char_x.clone(),
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
             size: s.size,
@@ -922,4 +926,19 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     }
     lines.retain(|l| !l.text.trim().is_empty());
     Ok((lines, w.budget.truncated))
+}
+
+/// Carries [`TextLine::char_x`] over a join of run `s` onto line `l` (before `l.text` grows): a
+/// space the join puts between them starts where `s`'s first character does.
+fn join_positions(l: &mut TextLine, s: &super::interp::Shown, spaced: bool) {
+    let known = !l.char_x.is_empty() && l.char_x.len() == l.text.chars().count() && s.char_x.len() == s.text.chars().count();
+    if !known || (s.char_x.is_empty() && !s.text.is_empty()) {
+        l.char_x.clear();
+        return;
+    }
+    if spaced {
+        let at = s.char_x.first().copied().unwrap_or(s.rect[0]);
+        l.char_x.push(at);
+    }
+    l.char_x.extend(s.char_x.iter().copied());
 }
