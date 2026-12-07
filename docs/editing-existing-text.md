@@ -56,6 +56,31 @@ these work in every build, the web one included. Choosing another face
 is explicit. Fonts with restricted embedding, unsupported collections, excluded families or
 no open-licence declaration are refused. Interface fallback fonts are never exported.
 
+A letter typed into a paragraph that its font object can't show (the PDF embeds a subset that
+lacks it, or a standard encoding has no code for it) comes, in this order, from another font
+object of the same face on the page, a matching full face (`CRAFT_FONTS_DIR`), the source's own
+complete program, **the same font installed on this computer**, **the closest installed font of
+the same kind**, and only then the generated Type 3 outlines or a standard PDF font. The installed
+font is matched by its PostScript name (`TimesNewRomanPS-BoldMT`), else by family and bold/italic
+with the subset tag, `PS`/`MT` suffixes and style words left out (`TimesNewRoman,Bold`,
+`TimesNewRomanPSMT` and "Times New Roman" are one family). The closest one keeps the kind (serif,
+sans-serif, monospaced: from the name, else the font descriptor's flags), bold and italic, and takes
+a font made to the same widths first (Liberation Serif or Tinos for Times New Roman, Liberation
+Sans or Arimo for Arial and Helvetica, Liberation Mono or Cousine for Courier). Script, symbol
+and decorative faces are never a stand-in. Only the missing letters are drawn with it, at the same
+size and baseline; advances come from the installed font. The face is embedded whole (Type 0,
+Identity-H, `/ToUnicode`; no subsetter yet, so a Times New Roman adds about 230 KB) and reused by
+later edits of the page, also after saving and reopening. Faces whose `OS/2` `fsType` forbids
+editable embedding (restricted, preview & print, bitmap only), variable fonts and collections are
+skipped; this follows the font's own embedding bits, not the open-licence check that **Load font…**
+and **Installed fonts…** apply to fonts a user picks. Each edit reports every stand-in
+(`LineEdit::fonts`, `EditNotice::FontSubstitute`, `Document::font_substitutes`): the paragraph's
+font, the font used, whether it is the same font from this computer, another installed font or a
+built-in one, and the letters. A paragraph whose letters need a stand-in is rewritten by the styled
+path, which keeps every other letter in the source font. The standard-font stand-in is now an
+object of its own rather than a dictionary inside the page's resources, which `pdffonts` couldn't
+list ("xref num not found").
+
 The full selected program, glyph mappings, widths and Unicode text are embedded in the PDF.
 Saving and reopening therefore needs no locally installed font. Editing the same text again
 reuses the font resource the page already has, and every resource made from one program

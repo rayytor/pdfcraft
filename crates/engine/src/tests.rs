@@ -11566,6 +11566,28 @@ fn text_blocks_stay_cached_after_an_edit_and_follow_undo_and_redo() {
     assert!(Arc::ptr_eq(&redone, &blocks(&session)));
 }
 
+/// A letter the paragraph's font can't show is drawn with another font, and the edit says which
+/// (Dokuman shows a warning with that name). Which font stands in depends on the fonts this
+/// computer has installed (one like Helvetica, else the built-in one), so only that it is said,
+/// for which font and letters, is checked. A letter the font has says nothing.
+#[test]
+fn a_letter_the_paragraphs_font_lacks_is_drawn_with_a_font_the_edit_names() {
+    let (mut s, id) = session_with(1);
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    s.apply(id, edit("Page 2")).unwrap();
+    assert!(s.get(id).unwrap().font_substitutes().is_empty(), "Helvetica has every letter of it");
+    s.apply(id, edit("Page ş")).unwrap();
+    let notices = s.get(id).unwrap().font_substitutes();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let n = &notices[0];
+    assert_eq!((n.page, n.block, n.substitute.requested.as_str(), n.substitute.chars.as_str()), (0, 0, "Helvetica", "ş"));
+    assert!(n.substitute.kind.differs(), "Helvetica itself is not what draws it: {n:?}");
+    assert!(s.get(id).unwrap().edit_notices.iter().any(|e| matches!(e, crate::EditNotice::FontSubstitute(f) if f == n)));
+    assert!(n.to_string().contains("Helvetica lacks \"ş\""), "{n}");
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().font_substitutes().is_empty(), "undo leaves nothing to say");
+}
+
 /// #4199, #3797: the spaces typed into a paragraph are all there after saving and reopening.
 #[test]
 fn edited_text_keeps_every_space_typed_through_save_and_reopen() {

@@ -65,6 +65,38 @@ s.mark_saved(id, bytes.clone(), path)?;
 feature means adding a variant and handling it in `apply`, which is what keeps undo, the dirty
 flag, autosave and the automation tools consistent for free.
 
+### Letters a paragraph's font lacks
+
+A PDF usually embeds only a subset of each font. When `Edit::EditTextBlock` types a letter the
+paragraph's font object can't show, the engine draws that letter (and only that letter; the rest
+keeps the source font) with, in this order: another font object of the same face already in the
+file; the same font installed on this computer (matched by PostScript name, else by family and
+bold/italic, the subset tag and `PS`/`MT` suffixes left out); the closest installed font of the
+same kind (serif, sans-serif or monospaced, bold and italic kept, a font made to the same widths
+first: Liberation Serif for Times New Roman); and only then the built-in stand-ins (the bundled
+Inter outlines, or a standard PDF font). An installed face is embedded whole as a Type 0 font with
+`/ToUnicode` (no subsetting yet), once per page: a later edit, also after saving and reopening,
+reuses it. Faces whose `OS/2` `fsType` forbids editable embedding, variable fonts and `.ttc`
+collections are never used. Installed fonts are read from the system's font folders
+(`pdfcraft_fonts::installed`), once per process, the first time a letter is missing.
+
+Each edit says what stood in. After `apply`, read it from the document:
+
+```rust
+s.apply(id, Edit::EditTextBlock { page, block, text, style })?;
+for n in s.get(id).ok_or("gone")?.font_substitutes() {   // Vec<FontNotice>, empty when nothing stood in
+    // n.page, n.block: the paragraph (0-based, as in the edit)
+    // n.substitute.requested: the paragraph's font, no subset tag ("TimesNewRomanPSMT")
+    // n.substitute.used: what drew the letters ("TimesNewRomanPSMT", "LiberationSerif", "Inter")
+    // n.substitute.kind: SubstituteKind::{SameFontInstalled, OtherInstalledFont, BuiltIn}
+    // n.substitute.chars: the letters drawn with it
+    if n.substitute.kind.differs() { /* it looks different: warn, naming n.substitute.used */ }
+}
+```
+
+The same notices are in `Document::edit_notices` as `EditNotice::FontSubstitute`, cleared by the
+next edit, undo or redo. `pdfcraft_edit::rewrite_block` returns them as `LineEdit::fonts`.
+
 `Session` also owns the operations that produce a *new* document rather than editing one:
 `create_blank`, `create_from_images`, `create_from_text`, `combine`, `extract`, `split`,
 `split_by_size`, `reduced_bytes`, `optimized_bytes`, `print_pdf`, `export_data`, and the signing
