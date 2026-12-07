@@ -494,14 +494,32 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 .or(stated)
                 .or(repeated)
                 .map_or_else(|| following.map_or(tol * 2.05, |lead| (lead * 1.35).min(tol * 2.05)), |lead| lead * 1.5);
+            // A heading over its paragraph: the row above shares no style with this one and is
+            // larger or bolder, and it stands further above than the paragraph's rows stand apart,
+            // or it opens with a section number (`3.5.`). A paragraph opening with a bold run-in
+            // word has that word's style and its own in one row, so it stays one.
+            let row_lines = |r: &[usize]| r.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty()).collect::<Vec<_>>();
+            let (above, here) = (row_lines(prev_row), row_lines(row));
+            let disjoint = !above.is_empty() && !here.is_empty() && above.iter().all(|a| here.iter().all(|h| !same_style(a, h)));
+            let stronger = prev.size > first.size * 1.05 || (above.iter().all(|a| a.bold) && !here.iter().any(|h| h.bold));
+            let step = rows.get(row_at.saturating_add(1)).and_then(|next| {
+                let nfirst = next.first().and_then(|i| lines.get(*i))?;
+                let ngap = first.frame_origin().1 - nfirst.frame_origin().1;
+                (same_plane(first, nfirst) && ngap > tol * 0.5).then_some(ngap)
+            });
+            let spaced = step.or(own_leading).is_some_and(|lead| gap > lead * 1.15 + 0.5);
+            let numbered = block.rows.len() <= 2 && block.text.split_whitespace().next().is_some_and(|w| opens_item(w) || opens_with_marker(w));
+            let heading_above = disjoint && stronger && (spaced || numbered);
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
-            (!mixed || !(invisible(prev) || invisible(first)))
+            !heading_above
+                && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale. A rewrite of
-                // its own sets each run a hair narrower or wider (`Tz` 99.97, 100.01) to keep the
-                // width its source run had; rows that differ by that little are one paragraph.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() <= prev.origin.state.scale.abs().max(first.origin.state.scale.abs()) * 0.005
+                // its own sets each run a little narrower or wider (`Tz` 98.78, 99.77: a subset whose
+                // `/Widths` differ from its program's advances) to keep the width its source run
+                // had; rows that differ by that little (2 %) are one paragraph.
+                && (prev.origin.state.scale - first.origin.state.scale).abs() <= prev.origin.state.scale.abs().max(first.origin.state.scale.abs()) * 0.02
                 && aligned
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
                 && gap > first.size.min(prev.size) * 0.8
