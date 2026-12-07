@@ -35,8 +35,17 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let source = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     let upright = source.rotation.abs() < 0.01;
     let draft = text.unwrap_or(&source.editor_text);
-    let grown =
-        if upright { TextSession::open(doc, page, block)?.layout(draft, &plain)?.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]) } else { 0.0 };
+    // Grown by rows, not by a font that reaches lower (a word set in a bold stand-in with a
+    // deeper descent pushed the text below down by three points): the lowest baseline's move.
+    let grown = if upright {
+        let layout = TextSession::open(doc, page, block)?.layout(draft, &plain)?;
+        match layout.baselines {
+            Some((source_lowest, draft_lowest)) => source_lowest - draft_lowest,
+            None => layout.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]),
+        }
+    } else {
+        0.0
+    };
     if !(grown.is_finite() && grown > MIN_GROWTH) {
         return rewrite_block_unchecked(doc, page, block, text, &plain);
     }

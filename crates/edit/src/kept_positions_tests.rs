@@ -91,3 +91,23 @@ fn colouring_a_word_keeps_every_letter_in_place() {
     let red: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|l| l.color == [1.0, 0.0, 0.0]).map(|l| l.text).collect();
     assert_eq!(red, ["flows"]);
 }
+
+/// A heading word set bold in a stand-in that reaches further down than the heading's font
+/// (Helvetica-Bold under a font with a shallow descent) has the same rows: the paragraph under
+/// it stays.
+#[test]
+fn a_bold_word_reaching_lower_does_not_push_the_text_below() {
+    let content = "BT 0 0 1 rg /T1 15 Tf 1 0 0 1 72 700 Tm (Kenar Esligi) Tj ET BT 0 g /T1 10 Tf 1 0 0 1 72 666 Tm (body text under it) Tj ET";
+    let mut doc = page_with(content, "/Flags 34 /Ascent 700 /Descent -100 /CapHeight 700 /ItalicAngle 0 /StemV 80 /FontBBox [0 0 1000 700]");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let body = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text.contains("body")).map(|l| l.baseline()[1]);
+    let before = body(&doc);
+    let mut style = colour(6..12);
+    style.ranges[0].color = None;
+    style.ranges[0].bold = Some(true);
+    text::rewrite_block(&mut doc, 0, 0, Some("Kenar Esligi"), &style).unwrap();
+    let doc = reopen(&doc);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|l| l.bold && l.text == "Esligi"));
+    assert_eq!(body(&doc), before);
+}
