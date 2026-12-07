@@ -1975,14 +1975,19 @@ pub(crate) fn rewrite_styled_block(
     };
     // A row is drawn from where the same row of the source starts (see `left` below), so an
     // indented first row has that much less room before the paragraph's right edge (Dokuman).
-    // Centred text, an explicit width or alignment lay rows out across the whole width.
+    // Centred text, an explicit width or alignment lay rows out across the whole width. A row the
+    // source didn't have starts where its last row does (a list item's hanging indent).
+    let source_row = |row: usize| block.rows.get(row).or_else(|| block.rows.last().filter(|_| block.rows.len() >= 2));
     let indents: Vec<f64> = if style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
         block.rows.iter().map(|row| row_rect(row, lines).map_or(0.0, |r| (r[0] - block.rect[0]).clamp(0.0, width / 2.0))).collect()
     } else {
         Vec::new()
     };
     let width = auto_justified.map_or(width, |edge| (edge - block.rect[0]).max(1.0));
-    let row_width = |row: usize| width - indents.get(row).copied().unwrap_or(0.0);
+    let row_width = |row: usize| {
+        let indent = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
+        width - indent
+    };
     let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
@@ -2078,7 +2083,7 @@ pub(crate) fn rewrite_styled_block(
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
-        let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left

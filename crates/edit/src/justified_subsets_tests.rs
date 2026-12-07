@@ -328,3 +328,26 @@ fn a_tab_after_a_list_number_does_not_make_a_ragged_paragraph_look_justified() {
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert_eq!(text_regions_justified_edge(&blocks[0], &lines), None);
 }
+
+/// A list item with a hanging indent that grows by a row: the new row starts where the item's
+/// other rows do, not at its number.
+#[test]
+fn a_row_added_to_a_list_item_keeps_its_hanging_indent() {
+    let mut content = String::from("BT /T1 10 Tf\n");
+    content.push_str("1 0 0 1 72 700 Tm (1. aaaaa bbbbb ccccc) Tj\n");
+    content.push_str("1 0 0 1 100 688 Tm (ddddd eeeee fffff) Tj\nET");
+    let mut doc = fonts_page(&content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let draft = format!("zz yy xx ww {}", blocks[0].reflow_text);
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let rows = row_ends(&doc);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let start = |row: &(f64, Vec<[f64; 4]>)| row.1.iter().map(|b| b[0]).fold(f64::MAX, f64::min);
+    assert!((start(&rows[0]) - 72.0).abs() < 0.05, "{rows:?}");
+    for row in &rows[1..] {
+        assert!((start(row) - 100.0).abs() < 0.05, "{rows:?}");
+    }
+}
