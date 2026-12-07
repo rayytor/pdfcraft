@@ -253,3 +253,30 @@ fn words_tagged_p_in_the_content_are_one_paragraph_when_the_structure_tree_says_
     );
     assert_eq!(text::text_blocks(&paragraphs, 0).unwrap().len(), 3);
 }
+
+/// A paragraph that grows by a row pushes the one below down, and that one holds a tab drawn as a
+/// glyph with an `/ActualText` of U+0009 (InDesign's numbered list items). Its lines also own the
+/// marked-content operators around the tab, which show nothing; moving refused them as operators
+/// that "cannot be moved".
+#[test]
+fn growing_a_paragraph_pushes_down_one_below_whose_tab_has_actual_text() {
+    let mut content = String::from("BT /T1 10 Tf\n");
+    content.push_str("1 0 0 1 72 700 Tm (aaaaa bbbbb ccccc) Tj\n");
+    content.push_str("1 0 0 1 72 688 Tm (ddddd eeeee) Tj\n");
+    content.push_str("1 0 0 1 72 640 Tm (1.) Tj /Span << /ActualText <FEFF0009> >> BDC ( ) Tj EMC (fffff ggggg) Tj\n");
+    content.push_str("ET");
+    let mut doc = fonts_page(&content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert!(blocks[1].reflow_text.contains('\t'), "{:?}", blocks[1].reflow_text);
+    let draft = format!("{} hhhhh iiiii jjjjj kkkkk lllll mmmmm nnnnn ooooo", blocks[0].reflow_text.trim_end());
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let rows = row_ends(&doc);
+    let below = rows.last().unwrap();
+    assert!(below.0 < 639.0, "the paragraph below moved down: {rows:?}");
+    let after = text::text_blocks(&doc, 0).unwrap();
+    let text = &after.last().unwrap().reflow_text;
+    assert!(text.starts_with("1.\tfffff"), "{text:?}");
+}

@@ -1354,7 +1354,10 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
         }
         patches.insert(s.op, replacement);
     }
-    if patches.len() != selected.len() {
+    // A line's operators also hold the marked-content operators around its glyphs (an
+    // `/ActualText` span); they show nothing and stay as they are.
+    let showing = selected.iter().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)))).count();
+    if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
