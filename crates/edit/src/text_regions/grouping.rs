@@ -303,6 +303,11 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
     row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.trim_start()).find(|t| !t.is_empty()).is_some_and(opens_with_marker)
 }
 
+/// A hyphen alone: what ends a row whose last word a wrap split.
+fn is_hyphen(text: &str) -> bool {
+    matches!(text.trim_end(), "-" | "\u{2010}" | "\u{2011}" | "\u{00AD}")
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -330,12 +335,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && gap < prev.size.max(line.size) * 1.5
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
-                // another, #594). Style runs and words separated by a space or gap still join.
+                // another, #594). Style runs and words separated by a space or gap still join, and
+                // so does a hyphen drawn in a text object of its own after the word a row wrap
+                // splits (InDesign), which is no label.
                 && (prev.origin.bt_op == line.origin.bt_op
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
-                    || line.text.starts_with(char::is_whitespace))
+                    || line.text.starts_with(char::is_whitespace)
+                    || is_hyphen(&line.text))
         });
         if joins && let Some(row) = rows.last_mut() {
             row.push(i);

@@ -9,6 +9,8 @@ mod mark_transactions;
 
 #[path = "justified_subsets_tests.rs"]
 mod justified_subsets;
+#[path = "lesson_books_tests.rs"]
+mod lesson_books;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
