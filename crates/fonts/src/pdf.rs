@@ -1573,6 +1573,39 @@ pub fn glyph_unicode(name: &str) -> Option<char> {
 /// to [`symbolic_mac_roman_texts`]). A code whose glyph has no name with a Unicode value reads
 /// as WinAnsi, as the renderer reads it (vendored hayro-interpret patch (79)), so the editor and
 /// extraction agree: `€` for code 0x80, which Standard leaves without a character.
+/// The texts of the codes an embedded Type 1 program's own encoding names (its `/Encoding`
+/// array, in the program's clear-text part: `dup 11 /ff put`), for a font that names no base
+/// encoding, so the program's governs (ISO 32000-2 9.6.6.2). TeX's fonts put their ligatures
+/// and Greek capitals at low codes (`ff` at 11 in CMR10), which Standard leaves empty, so a word
+/// with a ligature read without it ("Tooli" for "Toffoli"), and code 32, `suppress`, was taken
+/// for a space and drawn between typed words. `None` for a program set to `StandardEncoding`, or
+/// none read.
+fn type1_builtin_texts(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option<Vec<(u32, String)>> {
+    let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    let object = doc.resolve(descriptor.get(b"FontFile")?);
+    let Object::Stream(stream) = object.as_ref() else { return None };
+    let bytes = reads.decode(stream, MAX_SFNT)?;
+    // The clear text ends where the encrypted part begins.
+    let clear = bytes.windows(5).position(|w| w == b"eexec").map_or(&bytes[..], |end| &bytes[..end]);
+    let text = String::from_utf8_lossy(clear);
+    let start = text.find("/Encoding")?;
+    let rest = &text[start + "/Encoding".len()..];
+    if rest.trim_start().starts_with("StandardEncoding") {
+        return None;
+    }
+    let body = rest.find("readonly def").or_else(|| rest.find(" def")).map_or(rest, |end| &rest[..end]);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    let named: Vec<(u32, &str)> = tokens
+        .windows(4)
+        .filter(|w| w[0] == "dup" && w[3] == "put")
+        .filter_map(|w| Some((w[1].parse::<u32>().ok().filter(|c| *c < 256)?, w[2].strip_prefix('/')?)))
+        .collect();
+    if named.is_empty() {
+        return None;
+    }
+    Some(named.into_iter().filter_map(|(code, name)| Some((code, glyph_text(name)?))).collect())
+}
+
 fn symbolic_glyph_texts(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Vec<(u32, String)> {
     use skrifa::GlyphId;
     use skrifa::raw::{FontData, FontRead as _, TableProvider as _, tables::cmap::PlatformId, tables::post::Post, types::Tag};
@@ -1720,6 +1753,11 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
         // A font whose `post` table names its glyphs reads by those names; one that names none
         // and keeps the Macintosh order reads as Mac OS Roman, over the WinAnsi fallback.
         if base_name.is_none() && !symbolic_builtin {
+            // The program's own encoding replaces Standard's, whose letters at codes it gives other
+            // glyphs (TeX's `suppress` at 32, which Standard calls a space) would be read and written wrong.
+            if let Some(texts) = type1_builtin_texts(doc, font, reads) {
+                out.encoding = texts.into_iter().collect();
+            }
             out.encoding.extend(symbolic_glyph_texts(doc, font, reads));
             out.encoding.extend(symbolic_mac_roman_texts(doc, font, reads));
         }

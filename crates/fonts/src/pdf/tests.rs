@@ -2146,3 +2146,34 @@ fn a_full_cid_map_rebuilds_a_composite_subsets_cmap_behind_two_filters() {
     let editor = embedded_sfnt(&doc, &source).expect("the map behind two filters is read");
     assert_eq!(skrifa::FontRef::new(&editor).unwrap().charmap().map('Ω'), Some(expected));
 }
+
+/// An embedded Type 1 program whose own encoding (TeX's CMR10: `ff` at 11, `suppress` at 32)
+/// governs a font that names no base encoding: code 11 reads as the ligature, code 32 as no
+/// space, and the letters as before. A program set to `StandardEncoding` keeps Standard's.
+#[test]
+fn an_embedded_type1_programs_own_encoding_governs() {
+    let program =
+        |encoding: &str| format!("%!PS-AdobeFont-1.0: CMR10\n/FontName /CMR10 def\n/Encoding {encoding} def\ncurrentfile eexec\n\u{0}\u{1}binary");
+    let read = |program: String| {
+        let mut doc = Document::new_empty();
+        let file = doc.add(Object::Stream(Stream::from_raw(Dict::new(), program.into_bytes())));
+        let mut descriptor = Dict::new();
+        descriptor.set(b"FontFile".to_vec(), Object::Ref(file));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Font"));
+        d.set(b"Subtype".to_vec(), Object::name("Type1"));
+        d.set(b"BaseFont".to_vec(), Object::name("ABCDEF+CMR10"));
+        d.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        Metrics::from_dict(&doc, &d)
+    };
+    let m = read(program(
+        "256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 11 /ff put\ndup 32 /suppress put\ndup 97 /a put\ndup 98 /b put\nreadonly",
+    ));
+    assert_eq!(m.text_of(11).as_deref(), Some("\u{fb00}"));
+    assert_eq!(m.text_of(32), None, "code 32 is no space in this font");
+    assert_eq!(m.text_of(97).as_deref(), Some("a"));
+    assert_eq!(m.decode(&[b'a', 11, b'b']), "a\u{fb00}b");
+    let m = read(program("StandardEncoding"));
+    assert_eq!(m.text_of(32).as_deref(), Some(" "));
+    assert_eq!(m.text_of(11), None);
+}
