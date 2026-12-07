@@ -351,3 +351,47 @@ fn a_row_added_to_a_list_item_keeps_its_hanging_indent() {
         assert!((start(row) - 100.0).abs() < 0.05, "{rows:?}");
     }
 }
+
+/// Row texts by baseline, top first.
+fn row_texts(doc: &Document) -> Vec<String> {
+    let mut rows: Vec<(f64, String)> = Vec::new();
+    for line in text::text_lines(doc, 0).unwrap() {
+        let y = line.baseline()[1];
+        match rows.iter_mut().find(|(b, _)| (b - y).abs() < 0.5) {
+            Some((_, text)) => text.push_str(&line.text),
+            None => rows.push((y, line.text.clone())),
+        }
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows.into_iter().map(|(_, t)| t.trim_end().to_owned()).collect()
+}
+
+/// A paragraph whose second part (after a line break) splits a word with a hyphen. Rewrapping it
+/// by measure put the whole word on the next row: rows the edit didn't reach changed. Rows before
+/// the edit, and rows after it once a row starts where a source row did, wrap where the source's
+/// did, a split word with its hyphen.
+#[test]
+fn rows_the_edit_does_not_reach_keep_the_source_wraps_and_hyphens() {
+    let mut content = String::from("BT /T1 10 Tf\n");
+    for (y, text) in [(700, "aaaaa bbbbb ccccc dddd"), (688, "eeeee"), (676, "fffff ggggg hhhhh ii-"), (664, "iii jjjjj")] {
+        content.push_str(&format!("1 0 0 1 72 {y} Tm ({text}) Tj\n"));
+    }
+    content.push_str("ET");
+    let source = fonts_page(&content);
+    let blocks = text::text_blocks(&source, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let text = blocks[0].reflow_text.clone();
+    assert_eq!(text, "aaaaa bbbbb ccccc dddd eeeee\nfffff ggggg hhhhh iiiii jjjjj");
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    // An edit in the last row: the rows above stay as they were, the split word too.
+    let mut doc = source.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&text.replacen("jjjjj", "jjjjj kk", 1)), &style).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(row_texts(&doc), ["aaaaa bbbbb ccccc dddd", "eeeee", "fffff ggggg hhhhh ii-", "iii jjjjj kk"]);
+    assert_eq!(row_ends(&doc)[..3], row_ends(&source)[..3]);
+    // An edit in the first part that adds a row: the second part moves down a row as it was.
+    let mut doc = source.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&text.replacen("bbbbb", "bbbbb zzzzz yyyyy xxxxx", 1)), &style).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(row_texts(&doc), ["aaaaa bbbbb zzzzz", "yyyyy xxxxx ccccc dddd", "eeeee", "fffff ggggg hhhhh ii-", "iii jjjjj"]);
+}

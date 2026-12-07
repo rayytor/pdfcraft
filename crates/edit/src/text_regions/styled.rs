@@ -886,12 +886,23 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
 }
 
 /// `width` gives the room for each row by its number (Dokuman: an indented first row has less).
+/// Text the edit didn't reach wraps where the source's did (`source`): the rows before the edit's
+/// row, and from where a row after it starts where a source row did, the rest. So they keep the
+/// source's rows, a word the source split with a hyphen too (drawn with `hyphen`'s font, if one), where
+/// measuring would wrap them differently.
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: impl Fn(usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
+    source: &SourceWraps,
+    hyphen: impl Fn(&StyledChar) -> Option<String>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
+    // The last source row start before the edit: until there, rows break only where the source's did.
+    let locked = source.starts.range(..source.before).next_back().map_or(0, |(j, _)| *j);
+    // Set once a row after the edit starts where a source row did.
+    let mut following = false;
+    let source_break = |at: usize, following: bool| (at <= locked || following) && source.starts.contains_key(&at);
     let mut rows: Vec<Vec<StyledChar>> = Vec::new();
     let mut row_ranges = Vec::new();
     // True when this row starts because the previous word did not fit, not because of a newline.
@@ -927,18 +938,25 @@ fn wrap_styled_rows(
             row_width = 0.0;
             at += 1;
             row_start = at;
+            following |= row_start >= source.after && source.starts.contains_key(&row_start);
             continue;
         }
         let mut end = at + 1;
         if !item.0.is_whitespace() {
-            // A word ends at a space, or where Chinese, Japanese or Thai text may break inside it.
-            while chars.get(end).is_some_and(|c| !c.0.is_whitespace()) && !break_before.get(end).copied().unwrap_or(false) {
+            // A word ends at a space, where Chinese, Japanese or Thai text may break inside it, or
+            // where the source split it.
+            while chars.get(end).is_some_and(|c| !c.0.is_whitespace())
+                && !break_before.get(end).copied().unwrap_or(false)
+                && !source_break(end, following)
+            {
                 end += 1;
             }
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width(rows.len()) + 0.5 {
+        let kept_wrap = source_break(at, following);
+        let too_wide = at >= locked && !following && row_width + word_width > width(rows.len()) + 0.5;
+        if !row.is_empty() && !item.0.is_whitespace() && (kept_wrap || too_wide) {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -950,9 +968,17 @@ fn wrap_styled_rows(
             next_gap = trimmed;
             row_ranges.push(row_start..row_start + row.len());
             row_lines.push(draft_line);
+            if kept_wrap
+                && source.starts.get(&at) == Some(&true)
+                && let Some(last) = row.last()
+                && let Some(font) = hyphen(last)
+            {
+                row.push(('-', last.1, font));
+            }
             rows.push(std::mem::take(&mut row));
             row_width = 0.0;
             row_start = at;
+            following |= row_start >= source.after && source.starts.contains_key(&row_start);
         }
         row.extend_from_slice(word);
         row_width += word_width;
@@ -1484,7 +1510,10 @@ fn shape_source(doc: &Document, fonts: &Dict, thai: &ThaiShaping, name: &str, te
 
 /// For each output row (a range of the draft's characters), whether it is exactly the source row
 /// at the same position: the same characters, none of them inserted or changed by the edit.
-fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
+/// For each character of `draft`, the character of the paragraph's editor text it is, if the edit
+/// left it alone (see [`untouched_rows`]), and where the edit starts and ends in the draft (the
+/// characters before the first and from the second are the source's).
+fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, usize) {
     let old: Vec<char> = block.editor_text.chars().collect();
     let new: Vec<char> = draft.chars().collect();
     // The source character a draft character is, if the edit left it alone: the same characters
@@ -1524,7 +1553,12 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
             break;
         }
     }
-    let origin = |i: usize| map.get(i).copied().flatten();
+    (map, front_new, j)
+}
+
+/// The source's rows as ranges of the paragraph's editor text, if they are the block's rows.
+fn source_rows(block: &TextBlock) -> Option<Vec<std::ops::Range<usize>>> {
+    let old: Vec<char> = block.editor_text.chars().collect();
     let mut source_rows = Vec::new();
     let mut start = 0;
     for (i, ch) in old.iter().enumerate() {
@@ -1535,9 +1569,53 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
     }
     source_rows.push(start..old.len());
     // A line break inside a source run would pair editor rows with the wrong visual rows.
-    if source_rows.len() != block.rows.len() {
-        return vec![false; rows.len()];
+    (source_rows.len() == block.rows.len()).then_some(source_rows)
+}
+
+/// Where the draft must wrap to keep the source's rows: each draft position whose character starts
+/// a source row (and whether the source row before it ends in a hyphen the draft hasn't got, a word
+/// the source split), and the part of the draft before the edit and after it.
+struct SourceWraps {
+    starts: std::collections::BTreeMap<usize, bool>,
+    /// The draft's characters before this are the source's.
+    before: usize,
+    /// The draft's characters from this on are the source's.
+    after: usize,
+}
+
+impl SourceWraps {
+    fn of(block: &TextBlock, draft: &str) -> Self {
+        let mut starts = std::collections::BTreeMap::new();
+        let (map, before, after) = draft_origins(block, draft);
+        if source_rows(block).is_some() {
+            let old: Vec<char> = block.editor_text.chars().collect();
+            let new: Vec<char> = draft.chars().collect();
+            for (j, origin) in map.iter().enumerate() {
+                let Some(s) = *origin else { continue };
+                if j > 0 && s > 0 && old.get(s - 1) == Some(&'\n') {
+                    let hyphen = s >= 2 && old.get(s - 2) == Some(&'-') && new.get(j - 1) != Some(&'-') && new.get(j - 1) != Some(&'\n');
+                    starts.insert(j, hyphen);
+                }
+            }
+        }
+        Self { starts, before, after }
     }
+
+    fn none() -> Self {
+        Self { starts: Default::default(), before: 0, after: usize::MAX }
+    }
+}
+
+/// Whether `style` changes nothing but the text (and alignment of single rows, and pushing below).
+fn plain_text(style: &BlockStyle) -> bool {
+    BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, ..style.clone() } == BlockStyle::default()
+}
+
+fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
+    let old: Vec<char> = block.editor_text.chars().collect();
+    let (map, _, _) = draft_origins(block, draft);
+    let origin = |i: usize| map.get(i).copied().flatten();
+    let Some(source_rows) = source_rows(block) else { return vec![false; rows.len()] };
     rows.iter()
         .enumerate()
         .map(|(r, range)| {
@@ -1545,8 +1623,14 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
                 // A wrap trims the spaces a row ends in; the source row may still show them.
                 let trailing = old.get(source.clone()).unwrap_or_default().iter().rev().take_while(|c| **c == ' ').count();
                 let trimmed = source.start..source.end - trailing;
+                // A row that ends in the hyphen of a split word the draft has whole.
+                let hyphen = if source.end > source.start && old.get(source.end - 1) == Some(&'-') && old.get(source.end) == Some(&'\n') {
+                    source.start..source.end - 1
+                } else {
+                    trimmed.clone()
+                };
                 !range.is_empty()
-                    && [source.clone(), trimmed]
+                    && [source.clone(), trimmed, hyphen]
                         .iter()
                         .any(|source| range.len() == source.len() && range.clone().zip(source.clone()).all(|(i, j)| origin(i) == Some(j)))
             })
@@ -1988,7 +2072,21 @@ pub(crate) fn rewrite_styled_block(
         let indent = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
         width - indent
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure)?;
+    // Only where every character keeps its width can the source's wraps still hold.
+    let same_widths = plain_text(style)
+        && style.sources.is_empty()
+        && style.ranges.iter().all(|r| {
+            r.size.is_none()
+                && r.family.is_none()
+                && r.resource.is_none()
+                && r.char_spacing.is_none()
+                && r.scale.is_none()
+                && r.bold.is_none()
+                && r.italic.is_none()
+        });
+    let source_wraps = if same_widths { SourceWraps::of(block, draft) } else { SourceWraps::none() };
+    let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure, &source_wraps, hyphen)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -1996,8 +2094,7 @@ pub(crate) fn rewrite_styled_block(
     // A row the edit doesn't reach keeps its source operators, so its kerning, TJ word gaps and
     // glyph widths stay exactly as they were instead of being rebuilt from the text state. A row
     // aligned on its own is reached; the rows around it are not.
-    let plain =
-        BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, ..style.clone() } == BlockStyle::default();
+    let plain = plain_text(style);
     let mut kept = if plain {
         untouched_rows(block, draft, &row_ranges)
             .into_iter()
