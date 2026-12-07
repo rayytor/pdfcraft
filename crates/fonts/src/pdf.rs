@@ -568,6 +568,10 @@ struct Unicode {
     /// One bit per code below 65 536 that has an explicit entry; empty without any. A miss then skips the
     /// hash lookup. See [`bit_set_below_64k`].
     explicit_low: Vec<u64>,
+    /// Codes `/Differences` names with a variant of a glyph (a suffix after a period: `a.sc`, a
+    /// small capital; `one.oldstyle`): they show the same text as the plain glyph, which typed text
+    /// takes when the font has it too.
+    variants: HashSet<u32>,
 }
 
 /// A sequential `bfrange`: code `lo + k` (up to `hi`) maps to `units` with its last unit moved on by `k`.
@@ -947,7 +951,7 @@ impl Metrics {
             if let Some(ch) = only_char(text)
                 && m.shows(code, ch)
             {
-                keep(&mut reverse, ch, code);
+                keep_plain(&mut reverse, ch, code, &m.unicode.variants);
             }
         }
         m.explicit_reverse = reverse;
@@ -1227,13 +1231,13 @@ impl Metrics {
         let mut reverse: HashMap<char, u32> = HashMap::new();
         for &ch in &wanted {
             if let Some(&code) = self.explicit_reverse.get(&ch) {
-                keep(&mut reverse, ch, code);
+                keep_plain(&mut reverse, ch, code, &self.unicode.variants);
             }
         }
         for range in &self.unicode.ranges {
             for &c in &wanted {
                 if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
-                    keep(&mut reverse, c, code);
+                    keep_plain(&mut reverse, c, code, &self.unicode.variants);
                 }
             }
         }
@@ -1269,8 +1273,14 @@ fn only_char(s: &str) -> Option<char> {
 }
 
 /// Keeps the lowest code found for `c`.
+#[cfg(test)]
 fn keep(reverse: &mut HashMap<char, u32>, c: char, code: u32) {
-    reverse.entry(c).and_modify(|r| *r = (*r).min(code)).or_insert(code);
+    keep_plain(reverse, c, code, &HashSet::new());
+}
+
+/// Keeps the lowest code found for `c`, one of a plain glyph over one of a variant (`variants`).
+fn keep_plain(reverse: &mut HashMap<char, u32>, c: char, code: u32, variants: &HashSet<u32>) {
+    reverse.entry(c).and_modify(|r| *r = (variants.contains(r), *r).min((variants.contains(&code), code)).1).or_insert(code);
 }
 
 /// Spends `cost` of the budget; `false` when less is left.
@@ -1724,10 +1734,16 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                     Object::Name(n) => {
                         // A name we cannot read removes any inherited meaning for that code,
                         // rather than leaving the base encoding's letter standing in for it.
-                        match glyph_text(&String::from_utf8_lossy(n)) {
+                        let name = String::from_utf8_lossy(n);
+                        match glyph_text(&name) {
                             Some(t) => out.encoding.insert(code, t),
                             None => out.encoding.remove(&code),
                         };
+                        if name.trim_start_matches('.').contains('.') {
+                            out.variants.insert(code);
+                        } else {
+                            out.variants.remove(&code);
+                        }
                         code = code.saturating_add(1);
                     }
                     _ => {}
@@ -1979,6 +1995,25 @@ mod encoding_tests {
             let m = Metrics::from_dict(&doc, &d);
             assert_eq!(m.text_of(0x61).as_deref(), Some("a"), "{name} was asked for by name");
         }
+    }
+
+    /// A font whose `/Differences` puts small capitals at low codes (`a.sc` at 8) reads them as the
+    /// letters they are, and typed letters take the plain glyphs it has too (Fed MPR's Times NR MT
+    /// Pro): the lowest code showing a letter was a small capital, and an edit turned a whole
+    /// paragraph into small capitals.
+    #[test]
+    fn typed_letters_take_the_plain_glyph_over_a_variant_at_a_lower_code() {
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(8), Object::name("a.sc"), Object::name("b.sc"), Object::name("c")]));
+        let (doc, d) = simple("Times-Roman", None, Some(Object::Dict(enc)));
+        let m = Metrics::from_dict(&doc, &d);
+        assert_eq!(m.decode(&[8, 9]), "ab");
+        assert_eq!(m.encode("abc").as_deref(), Some(&[b'a', b'b', 10][..]), "plain a and b, and the only c there is the low one");
+        // A font with only the variant still shows the letter with it.
+        let (doc, d) = simple("Times-Roman", None, Some(differences(vec![Object::Int(8), Object::name("a.sc")])));
+        let m = Metrics::from_dict(&doc, &d);
+        assert_eq!(m.encode("a").as_deref(), Some(&[b'a'][..]), "Standard's own a");
     }
 
     /// The Annex D.2 alias codes read, through the whole decode path, as the ink they draw.
