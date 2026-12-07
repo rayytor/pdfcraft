@@ -1948,7 +1948,11 @@ fn exact_rows(
                         return None;
                     }
                     let source = lines.get(line).filter(|_| own.contains(&line))?;
-                    source.char_x.get(at).map(|x| (*x, source.origin.baseline))
+                    // A letter starting where the one before it does is part of one glyph with
+                    // it (a ligature 'ti'): the letters drawn apart would sit on each other.
+                    let x = *source.char_x.get(at)?;
+                    let shared = at > 0 && !c.0.is_whitespace() && source.char_x.get(at - 1) == Some(&x);
+                    (!shared).then_some((x, source.origin.baseline))
                 })
                 .collect()
         })
