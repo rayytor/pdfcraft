@@ -251,3 +251,26 @@ fn colouring_a_word_beside_a_ligature_does_not_stack_its_letters() {
     assert_eq!(starts.len(), count, "two letters drawn at one place: {lines:?}");
     assert!(text::text_blocks(&doc, 0).unwrap()[0].editor_text.contains("charities"));
 }
+
+/// A numbered item drawn as InDesign draws one: '3.' and two tabs (spaces read as U+0009) in a
+/// text object of their own, the text at the tab stop, and a second row opening with a tab.
+/// Colouring a word keeps every letter where it was: the two tabs share their gap (each was given
+/// all of it), and the second row keeps its tab (it was trimmed off as the end of the first row,
+/// which ends with a tab too).
+#[test]
+fn colouring_a_word_of_an_item_with_tabs_keeps_its_letters() {
+    let tab = "/Span << /ActualText (\\t) >> BDC ( ) Tj EMC";
+    let content = format!(
+        "BT /T1 10 Tf 1 0 0 1 72 700 Tm (3.) Tj {tab} {tab} ET \
+         BT /T1 10 Tf 1 0 0 1 100 700 Tm (After a series of tests she got the job at ) Tj {tab} ET \
+         BT /T1 10 Tf 1 0 0 1 86 688 Tm {tab} 1 0 0 1 100 688 Tm (Loma Restaurant.) Tj ET"
+    );
+    let mut doc = page(&content);
+    let before = letters(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.editor_text, "3.\t\tAfter a series of tests she got the job at \t\n\tLoma Restaurant.", "{block:?}");
+    let at = block.reflow_text.find("series").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &colour(at..at + 6)).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(letters(&doc), before);
+}

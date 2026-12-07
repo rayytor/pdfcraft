@@ -917,8 +917,10 @@ fn tab_gaps(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
                 .filter(|x| *x > start)
                 .min_by(f64::total_cmp)
         });
+        // Tabs one after another ('3.⇥⇥') share the gap: each was given all of it.
+        let tabs = line.text[at..].chars().take_while(|c| c.is_whitespace()).filter(|c| *c == '\t').count().max(1);
         if let Some(end) = end {
-            gaps.insert(index, end - start);
+            gaps.insert(index, (end - start) / tabs as f64);
         }
     }
     gaps
@@ -1130,7 +1132,11 @@ fn wrap_styled_rows(
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
     // The last source row start before the edit: until there, rows break only where the source's did.
-    let locked = source.starts.range(..source.before).next_back().map_or(0, |(j, _)| *j);
+    // Also one at the edit when the draft adds nothing there (it left out only the line break
+    // before a row opening with a tab, which the wrap would otherwise trim off).
+    let locked = if source.after <= source.before { source.starts.range(..=source.before) } else { source.starts.range(..source.before) }
+        .next_back()
+        .map_or(0, |(j, _)| *j);
     // Set once a row after the edit starts where a source row did.
     let mut following = false;
     let source_break = |at: usize, following: bool| (at <= locked || following) && source.starts.contains_key(&at);
