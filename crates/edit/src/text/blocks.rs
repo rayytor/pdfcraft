@@ -58,14 +58,32 @@ impl TextBlock {
         if self.editor_text.len() > 4_000_000 || draft.len() > 4_000_000 {
             return vec![(0..draft.len(), self.lines.first().copied().unwrap_or(0))];
         }
-        let old: Vec<_> = self.editor_text.chars().collect();
+        let editor: Vec<_> = self.editor_text.chars().collect();
         let new: Vec<_> = draft.char_indices().collect();
         let chars: Vec<_> = new.iter().map(|(_, c)| *c).collect();
-        let original = self.char_sources();
-        let mut sources = Vec::with_capacity(new.len());
+        let editor_sources = self.char_sources();
         let slices = |text: &[char]| words(text).into_iter().map(|w| text.get(w).unwrap_or_default().to_vec()).collect::<Vec<_>>();
-        let (old_words, new_words) = (slices(&old), slices(&chars));
-        match edit_script(&old_words, &new_words, MAX_CHANGED_WORDS) {
+        let new_words = slices(&chars);
+        // The draft is aligned with the editor text, or with the reflow text when that takes fewer
+        // changes: Dokuman edits the reflow text, where every row break of the editor text (and
+        // the hyphen of a word a wrap split) is gone, and a long paragraph's row breaks alone
+        // passed the limit, so the whole draft took one run's style (italics lost).
+        let mut candidates = vec![(editor.clone(), editor_sources.clone())];
+        if let Some(reflow) = reflow_sources(&editor, &editor_sources, &self.reflow_text) {
+            candidates.push(reflow);
+        }
+        let changes = |script: &[Step]| script.iter().filter(|s| **s != Step::Keep).count();
+        let best = candidates
+            .into_iter()
+            .map(|(old, original)| {
+                let old_words = slices(&old);
+                let script = edit_script(&old_words, &new_words, MAX_CHANGED_WORDS);
+                (old, original, old_words, script)
+            })
+            .min_by_key(|(_, _, _, script)| script.as_deref().map_or(usize::MAX, changes));
+        let Some((old, original, old_words, script)) = best else { return Vec::new() };
+        let mut sources = Vec::with_capacity(new.len());
+        match script {
             Some(script) => {
                 // `(o, n)`: where the current change starts in the old and new text; `(x, y)`: where it ends.
                 let ((mut o, mut n), (mut x, mut y)) = ((0, 0), (0, 0));
@@ -101,6 +119,30 @@ impl TextBlock {
         }
         result
     }
+}
+
+/// The reflow text's characters, each with the source run of the editor text's character it is
+/// (`editor`, `sources`): a wrap's line break is a space, or nothing after the space a row ends
+/// in; spaces a row ends in past the first, and a hyphen a wrap split a word at, are gone. `None`
+/// when `reflow` isn't `editor` read that way.
+fn reflow_sources(editor: &[char], sources: &[usize], reflow: &str) -> Option<(Vec<char>, Vec<usize>)> {
+    let reflow: Vec<char> = reflow.chars().collect();
+    let mut out = Vec::with_capacity(reflow.len());
+    let (mut i, mut j) = (0, 0);
+    while let Some(&e) = editor.get(i) {
+        let r = reflow.get(j).copied();
+        if Some(e) == r || (e == '\n' && r == Some(' ')) {
+            out.push(sources.get(i).copied().unwrap_or(0));
+            (i, j) = (i + 1, j + 1);
+        } else if e == '\n' || (e == ' ' && editor.get(i..).unwrap_or_default().iter().take_while(|c| **c != '\n').all(|c| *c == ' ')) {
+            i += 1;
+        } else if e == '-' && editor.get(i + 1) == Some(&'\n') {
+            i += 2;
+        } else {
+            return None;
+        }
+    }
+    (j == reflow.len()).then_some((reflow, out))
 }
 
 /// Changed words [`TextBlock::edited_spans`] aligns before it treats the draft as one change.

@@ -35,22 +35,22 @@ fn subsets_page(rows: &[&[(&str, &str)]], stretch: bool) -> Document {
     fonts_page(&content)
 }
 
-/// A page showing `content`, with fonts `/T1` and `/C1`: two subsets of one Times, every glyph half an em wide.
+/// A page showing `content`, with fonts `/T1` and `/C1`: two subsets of one Times, every glyph half an em wide,
+/// and `/I1`, its italic.
 fn fonts_page(content: &str) -> Document {
     let widths = vec!["500"; 91].join(" ");
-    let font = |tag: &str| {
-        format!(
-            "<< /Type /Font /Subtype /TrueType /BaseFont /{tag}+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
-        )
+    let font = |name: &str| {
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>")
     };
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R /C1 6 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R /C1 6 0 R /I1 7 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        font("ABCDEF"),
+        font("ABCDEF+Times"),
         // The same name: InDesign's second subset of one face.
-        font("ABCDEF"),
+        font("ABCDEF+Times"),
+        font("ABCDEF+Times-Italic"),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -414,4 +414,31 @@ fn spaces_a_row_ends_in_are_one_word_gap_in_the_reflow_text() {
     text::rewrite_block(&mut doc, 0, 0, Some(&text.replacen("aaaaa ", "", 1)), &style).unwrap();
     let doc = reopen(&doc);
     assert_eq!(row_texts(&doc), ["bbbbb ccccc dddd eeeee", "fffff ggggg hhhhh"]);
+}
+
+/// A long paragraph edited the way Dokuman does, in its reflow text: every row break of the
+/// editor text differs from it, and past the aligner's limit of changed words the whole draft took
+/// the first run's style. A word in italics (a law report's "Id.") keeps them.
+#[test]
+fn a_long_paragraph_edited_in_its_reflow_text_keeps_each_words_font() {
+    let mut content = String::from("BT /T1 10 Tf\n");
+    for row in 0..40 {
+        let y = 700 - 12 * row;
+        if row == 30 {
+            content.push_str(&format!("1 0 0 1 72 {y} Tm (aaaaa ) Tj /I1 10 Tf (zzzzz) Tj /T1 10 Tf ( ccccc ddddd) Tj\n"));
+        } else {
+            content.push_str(&format!("1 0 0 1 72 {y} Tm (aaaaa bbbbb ccccc ddddd) Tj\n"));
+        }
+    }
+    content.push_str("ET");
+    let mut doc = fonts_page(&content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert!(!blocks[0].reflow_text.contains('\n'));
+    let draft = format!("yy {}", blocks[0].reflow_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let zzzzz = lines.iter().find(|l| l.text.contains("zzzzz")).expect("zzzzz");
+    assert_eq!(zzzzz.font, "I1", "{lines:?}");
 }
