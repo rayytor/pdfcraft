@@ -2044,6 +2044,8 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
 
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
+/// `beside` gives, by source row, the right edge something beside the row keeps it to.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rewrite_styled_block(
     doc: &mut Document,
     page: usize,
@@ -2052,6 +2054,7 @@ pub(crate) fn rewrite_styled_block(
     text: Option<&str>,
     style: &BlockStyle,
     max_glyphs: usize,
+    beside: &[Option<f64>],
 ) -> Result<LineEdit, EditError> {
     let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let draft = replacement_text(block, text, style)?;
@@ -2186,9 +2189,13 @@ pub(crate) fn rewrite_styled_block(
         Vec::new()
     };
     let width = auto_justified.map_or(width, |edge| (edge - block.rect[0]).max(1.0));
+    // A source row that something beside it kept short (a picture the text flows around) has the
+    // room up to that only; the others, and rows the source didn't have, the paragraph's width.
+    let beside = if indents.is_empty() { &[] } else { beside };
     let row_width = |row: usize| {
         let indent = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
-        width - indent
+        let room = width - indent;
+        beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
     // Only where every character keeps its width can the source's wraps still hold.
     let same_widths = plain_text(style)
@@ -2309,7 +2316,8 @@ pub(crate) fn rewrite_styled_block(
             };
         // A justified row that a wrap ends is stretched to the edge by widening its spaces, those
         // of runs drawn from their font's own codes (a shaped run keeps its positions).
-        let edge = auto_justified.filter(|_| asked.is_none());
+        // A row with something beside it is stretched only to the room it has there.
+        let edge = auto_justified.filter(|_| asked.is_none()).map(|edge| beside.get(row_index).copied().flatten().map_or(edge, |b| edge.min(b)));
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
         let stretch = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let mut pos = 0;

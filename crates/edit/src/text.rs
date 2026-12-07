@@ -26,7 +26,7 @@ mod regions;
 mod session;
 pub use fallback::strip_subset_tag;
 pub(crate) use regions::justified_edge;
-use regions::{alignment_frame, group_blocks, is_centred, rewrite_changed_words, rewrite_styled_block};
+use regions::{alignment_frame, beside_edge, group_blocks_around, is_centred, rewrite_changed_words, rewrite_styled_block, row_limits};
 pub use session::TextSession;
 
 mod blocks;
@@ -37,6 +37,12 @@ mod interp;
 mod lines;
 mod push;
 mod rewrite;
+
+/// The paragraphs `lines` (read from `page` of `doc`) make, judging each row that ends early by
+/// what the page draws beside it ([`group_blocks_around`]).
+pub(crate) fn page_blocks(doc: &Document, page: usize, lines: &[TextLine]) -> Vec<TextBlock> {
+    group_blocks_around(lines, &|| push::drawn_boxes(doc, page))
+}
 mod structure;
 
 #[cfg(test)]

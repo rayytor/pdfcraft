@@ -10,8 +10,8 @@ use super::lines::{
     text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, group_blocks,
-    is_centred, justified_edge, parse, rewrite_changed_words, rewrite_styled_block,
+    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, beside_edge,
+    group_blocks_around, is_centred, justified_edge, page_blocks, parse, rewrite_changed_words, rewrite_styled_block, row_limits,
 };
 
 /// What replacing a line did.
@@ -319,6 +319,9 @@ struct RewriteDispatch {
     use_styled_path: bool,
 }
 
+/// `beside`: some row has something beside it that keeps it short ([`beside_edges`]); only the
+/// styled path lays each row out in its own room.
+#[allow(clippy::too_many_arguments)]
 fn choose_rewrite_path(
     doc: &Document,
     fonts: &Dict,
@@ -327,6 +330,7 @@ fn choose_rewrite_path(
     first: &TextLine,
     text: Option<&str>,
     style: &BlockStyle,
+    beside: bool,
 ) -> Result<RewriteDispatch, EditError> {
     let registered_face = fonts.iter().any(|(name, _)| name.starts_with(b"PCFull"));
     // Hebrew is written back in drawing order by the single-style path. Styled regions do not
@@ -362,7 +366,8 @@ fn choose_rewrite_path(
         || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || has_multiple_runs
-        || indented;
+        || indented
+        || beside;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
@@ -371,6 +376,28 @@ fn choose_rewrite_path(
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
     })
+}
+
+/// For each row of an upright, multi-row `block`, the right edge a rewrite of it may reach when
+/// something the page draws beside it ([`row_limits`], `drawn` gives the boxes) keeps it short of
+/// the paragraph's right edge ([`beside_edge`]); `None` for the others. Empty when no row has one.
+fn beside_edges(block: &TextBlock, lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f64; 4]>) -> Vec<Option<f64>> {
+    if block.rows.len() < 2 || block.rotation.abs() >= 0.01 || block.invisible {
+        return Vec::new();
+    }
+    let limits = row_limits(block, lines, &drawn());
+    let edges: Vec<Option<f64>> = block
+        .rows
+        .iter()
+        .zip(&limits)
+        .map(|(row, limit)| {
+            let limit = (*limit)?;
+            let end = row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect[2]).reduce(f64::max)?;
+            let size = row.first().and_then(|i| lines.get(*i)).map_or(1.0, |l| l.size.max(1.0));
+            Some(beside_edge(limit, end, block.rect[2], size)).filter(|edge| *edge < block.rect[2] - 0.01)
+        })
+        .collect();
+    if edges.iter().any(Option::is_some) { edges } else { Vec::new() }
 }
 
 /// Whether `text` has letters `line`'s font can't show and this computer has fonts installed
@@ -971,8 +998,14 @@ pub(crate) fn rewrite_block_from(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    let blocks = group_blocks(&lines);
+    let drawn = std::cell::OnceCell::new();
+    let drawn_boxes = || drawn.get_or_init(|| super::push::drawn_boxes(doc, page)).clone();
+    let blocks = group_blocks_around(&lines, &drawn_boxes);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // The right edge of each row that something beside it keeps short of the paragraph's (Dokuman:
+    // text flowing around a picture); a rewrite gives that row only the room up to it.
+    let edges = beside_edges(&b, &lines, &drawn_boxes);
+    let edges = edges.as_slice();
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
     if style.aligns.iter().any(Option::is_some) {
@@ -1008,14 +1041,14 @@ pub(crate) fn rewrite_block_from(
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style)?;
+    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style, !edges.is_empty())?;
     // Asked for, justification of a mixed-style paragraph is refused rather than left-aligned; a
     // paragraph that is justified already keeps that by itself (`justified_edge`).
     if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
     if dispatch.use_styled_path {
-        return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs);
+        return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs, edges);
     }
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;
@@ -1272,7 +1305,7 @@ pub(crate) fn selectable_blocks(
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let lines = text_lines(doc, page)?;
-    Ok(group_blocks(&lines)
+    Ok(page_blocks(doc, page, &lines)
         .into_iter()
         .enumerate()
         .filter(|(_, b)| {
@@ -1350,7 +1383,7 @@ fn vertical_encoding(doc: &Document, font: &Dict) -> Result<bool, EditError> {
     Err(EditError::Invalid("the text encoding is nested too deeply".into()))
 }
 
-/// The text-showing operators of paragraphs `indexes` (from [`group_blocks`] of the page's
+/// The text-showing operators of paragraphs `indexes` (from [`page_blocks`] of the page's
 /// lines), as indexes among the page's joined operators. `editable`: refuse a line that can't be
 /// edited (moving rewrites its operators; copying takes them as they are).
 pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], editable: bool) -> Result<std::collections::BTreeSet<usize>, EditError> {
@@ -1359,7 +1392,7 @@ pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], edit
         return Ok(selected);
     }
     let lines = text_lines(doc, page)?;
-    let blocks = group_blocks(&lines);
+    let blocks = page_blocks(doc, page, &lines);
     for index in indexes {
         let b = blocks.get(*index).ok_or_else(|| EditError::Invalid("a selected paragraph no longer exists".into()))?;
         for line in &b.lines {

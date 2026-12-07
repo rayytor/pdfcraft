@@ -174,6 +174,17 @@ fn band_shifts(things: &mut [(Thing, [f64; 4])], bottom: f64, grown: f64, max_ga
 struct PagePath {
     ops: Vec<usize>,
     rect: [f64; 4],
+    /// Whether it is painted (stroked or filled), not only a clip.
+    painted: bool,
+}
+
+/// The boxes of what `page` draws besides text, in user space: its pictures and grouped artwork,
+/// and the shapes its own content paints. Text flowing around one ends its rows early beside it
+/// (see `row_limits`). A page whose content can't be read whole gives what could be read.
+pub(crate) fn drawn_boxes(doc: &Document, page: usize) -> Vec<[f64; 4]> {
+    let mut boxes: Vec<[f64; 4]> = crate::page_images(doc, page).unwrap_or_default().into_iter().filter_map(|i| i.visible_rect).collect();
+    boxes.extend(page_paths(doc, page).unwrap_or_default().into_iter().filter(|p| p.painted).map(|p| p.rect));
+    boxes
 }
 
 /// The paths a page's own content draws or clips with (not those inside forms), each with the
@@ -219,7 +230,7 @@ fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
             b"W" | b"W*" => {}
             b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if !building.is_empty() && rect.iter().all(|v| v.is_finite()) && out.len() < MAX_PATHS {
-                    out.push(PagePath { ops: std::mem::take(&mut building), rect });
+                    out.push(PagePath { ops: std::mem::take(&mut building), rect, painted: !op.is("n") });
                 }
                 building.clear();
                 rect = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];

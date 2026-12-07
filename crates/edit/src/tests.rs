@@ -13,6 +13,8 @@ mod installed_fonts;
 mod justified_subsets;
 #[path = "lesson_books_tests.rs"]
 mod lesson_books;
+#[path = "wrap_around_tests.rs"]
+mod wrap_around;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.

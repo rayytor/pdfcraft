@@ -146,7 +146,7 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
     let mut spaced = false;
     for (index, row) in block.rows.iter().enumerate() {
         let w = words(row);
-        let wrapped = index + 1 < block.rows.len() && break_gap(block, lines, index + 1).is_some();
+        let wrapped = index + 1 < block.rows.len() && break_gap(block, lines, index + 1, None, true).is_some();
         if let Some(gap) = mean_gap(&w) {
             gaps.push(gap);
         }
@@ -180,8 +180,77 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
     (stretched && (ends.len() >= 2 || spaced)).then_some(edge)
 }
 
-pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
-    group_layout(lines, true)
+/// The paragraphs `lines` make, on a page that also draws pictures and shapes: `drawn` gives their boxes in
+/// user space. It is asked for at most once, and only when a row ends early enough that the next
+/// row's first word would have fitted after it: something beside the row may be why it ended
+/// (see [`row_limits`]).
+pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f64; 4]>) -> Vec<TextBlock> {
+    let mut blocks = group_layout(lines, true);
+    let boxes = std::cell::OnceCell::new();
+    for block in &mut blocks {
+        if block.rows.len() > 1 && block.rotation.abs() < 0.01 && block.reflow_text.contains('\n') {
+            let limits = row_limits(block, lines, boxes.get_or_init(drawn));
+            if limits.iter().any(Option::is_some) {
+                block.reflow_text = reflow_text(block, lines, &limits);
+            }
+        }
+    }
+    blocks
+}
+
+/// How far a thing may stand above or below a row, in the row's size, and still be beside it:
+/// layout programs keep text a little away from what it wraps around (InDesign's text wrap
+/// offset), so a row is shortened by a picture whose edge is just above or below its letters.
+const BESIDE_REACH: f64 = 0.5;
+
+/// For each row of an upright `block`, the left edge of the nearest thing standing beside it on
+/// the right, inside the paragraph's width: a picture or drawn shape (`drawn`), or text that is
+/// not the paragraph's. A row of a paragraph that flows around a picture ends early there, and a
+/// rewrite of that row has only the room up to it (Dokuman). `None` where nothing is.
+pub(crate) fn row_limits(block: &TextBlock, lines: &[TextLine], drawn: &[[f64; 4]]) -> Vec<Option<f64>> {
+    if block.rotation.abs() >= 0.01 {
+        return vec![None; block.rows.len()];
+    }
+    let own: std::collections::HashSet<usize> = block.lines.iter().copied().collect();
+    // Text is beside a row only where their heights overlap: a row of text just above or below is
+    // the next row of something else, not what the paragraph wraps around.
+    // A picture or shape only just above or below a row (a wrap's offset away) is beside it when
+    // it stands in the paragraph's column: one reaching on past its right edge is a band or a
+    // frame around something else.
+    let text =
+        lines.iter().enumerate().filter(|(i, l)| !own.contains(i) && l.origin.state.render_mode != 3 && l.upright()).map(|(_, l)| (l.rect, false));
+    let things: Vec<([f64; 4], bool)> = drawn
+        .iter()
+        .map(|r| (*r, true))
+        .chain(text)
+        .filter(|(r, _)| r.iter().all(|v| v.is_finite()) && r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0)
+        .collect();
+    block
+        .rows
+        .iter()
+        .map(|row| {
+            let r = row_rect(row, lines)?;
+            let size = row.first().and_then(|i| lines.get(*i)).map_or(1.0, |l| l.size.max(1.0));
+            // It starts after the row's end and at least an em inside the paragraph's right edge.
+            let overlap = |o: &[f64; 4]| o[3].min(r[3]) - o[1].max(r[1]);
+            let reach = size * BESIDE_REACH;
+            things
+                .iter()
+                .filter(|(o, drawn)| {
+                    let near = *drawn && o[2] <= block.rect[2] + size * 2.0 && o[1] < r[3] + reach && o[3] > r[1] - reach;
+                    o[0] >= r[2] - size * 0.25 && o[0] < block.rect[2] - size && (overlap(o) > (r[3] - r[1]) * 0.25 || near)
+                })
+                .map(|(o, _)| o[0])
+                .reduce(f64::min)
+        })
+        .collect()
+}
+
+/// The right edge a row with something beside it (`limit`, from [`row_limits`]) may reach: half
+/// an em before it, as the room a wrap around it left; never short of where the source row
+/// ended (`end`), nor past the paragraph's own right edge (`right`).
+pub(crate) fn beside_edge(limit: f64, end: f64, right: f64, size: f64) -> f64 {
+    (limit - size * BESIDE_REACH).max(end).min(right)
 }
 
 /// Exporters currently represent a block with one style. Keep their style boundaries until
@@ -495,7 +564,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         block.rows.push(row.clone());
     }
     for block in &mut blocks {
-        block.reflow_text = reflow_text(block, lines);
+        block.reflow_text = reflow_text(block, lines, &[]);
     }
     for block in blocks.iter_mut().filter(|block| block.invisible && block.lines.len() > 1) {
         // Each word counts once: neighbouring words OCR sized alike share a run.
@@ -515,15 +584,34 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// line, or a short line that is not marked, keeps its newline. An unmarked line that reaches
 /// the paragraph's right edge and is wide enough to be a measure rejoins too: that is how a
 /// file written elsewhere wraps a body line.
-fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
+/// `limits` gives, by row, the left edge of what stands beside it ([`row_limits`]; empty: none).
+fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> String {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
     if parts.len() != block.rows.len() {
         return block.editor_text.clone();
     }
+    // Lines of verse (and a caption's or an address's lines): (nearly) every row opens with a
+    // capital, in a paragraph that is not justified. Those rows end where the poet ended them,
+    // however much of the width they fill; prose has a capital at a row's start only now and then.
+    let capital = |index: usize| parts.get(index).and_then(|p| p.trim_start().chars().next()).is_some_and(char::is_uppercase);
+    let capitals = (1..parts.len()).filter(|i| capital(*i)).count();
+    let unjustified = || justified_edge(block, lines).is_none();
+    let verse = parts.len() >= 4 && capitals * 4 >= (parts.len() - 1) * 3 && unjustified();
+    // Three rows that all open with a capital may be lines too: only a plain wrap joins them.
+    let lines_of_three = parts.len() == 3 && capitals == 2 && unjustified();
+    // In verse a row that goes on in lower case may still be a long line's wrap; any other ends a line.
+    let continues = |index: usize| parts.get(index).and_then(|p| p.trim_start().chars().next()).is_some_and(char::is_lowercase);
     let mut out = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            match break_gap(block, lines, index) {
+            let marked = block.rows.get(index).and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|l| l.soft_break || l.hard_break);
+            let beside = limits.get(index - 1).copied().flatten();
+            let gap = match (verse || lines_of_three) && !continues(index) && !marked {
+                true if verse => None,
+                true => break_gap(block, lines, index, beside, false),
+                false => break_gap(block, lines, index, beside, true),
+            };
+            match gap {
                 Some(_) if out.ends_with('-') => {
                     out.pop();
                 }
@@ -550,8 +638,11 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
 /// app did not mark (a file written elsewhere, or an older save), a single space when the
-/// geometry looks like an ordinary wrapped body line (`#2529`).
-fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
+/// geometry looks like an ordinary wrapped body line (`#2529`). `beside` is the left edge of what
+/// stands beside the row before ([`row_limits`]): the room for the next word ends there, and a
+/// row shortened by it may be shorter (Dokuman: text flowing around a picture).
+/// `loose`: also the looser tests below, besides the plain one (the next word didn't fit).
+fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize, beside: Option<f64>, loose: bool) -> Option<usize> {
     let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i))?;
     if line.hard_break {
         return None;
@@ -562,15 +653,47 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
     let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
     let size = line.size.max(1.0);
-    let slack = block.rect[2] - prev[2];
     let width = prev[2] - prev[0];
     // A wrap moved the next row's first word down because it did not fit in the room left on
     // this one: a ragged-right line may stop well short of the edge and still be a wrap (#Dokuman).
     // Short rows define the right edge by their own letters.
-    let first_word =
-        first_word_width(block.rows.get(row_index).into_iter().flatten().filter_map(|i| lines.get(*i)), size).unwrap_or(next[2] - next[0]);
-    (width >= size * 8.0 && first_word + size * 0.25 > slack).then_some(1)
+    let next_row = || block.rows.get(row_index).into_iter().flatten().filter_map(|i| lines.get(*i));
+    let first_word = first_word_width(next_row(), size).unwrap_or(next[2] - next[0]);
+    if width >= size * 8.0 && first_word + size * 0.25 > block.rect[2] - prev[2] {
+        return Some(1);
+    }
+    // Looser, for a row that opens no list item: a composer that evens out a ragged paragraph's
+    // rows (InDesign's paragraph composer) also wraps a word that would just have fitted, with up
+    // to about half an em to spare besides its word space (Dokuman: "She" in a lesson book's
+    // reading passage); and a row with something beside it (a picture the text flows around) has
+    // room only up to that, so it may be shorter too.
+    if !loose || next_row().map(|l| l.text.trim_start()).find(|t| !t.is_empty()).is_some_and(opens_item) {
+        return None;
+    }
+    let (edge, shortest) = match beside {
+        Some(limit) => ((limit - size * BESIDE_REACH).min(block.rect[2]), size * 4.0),
+        None => (block.rect[2], size * 8.0),
+    };
+    (width >= shortest && first_word + size * (0.25 + COMPOSER_SPARE) > edge - prev[2]).then_some(1)
 }
+
+/// Whether a row's `text` opens a list item: a list marker ([`opens_with_marker`]), a numbered
+/// heading or entry (`4.2.`, `3.1.4`), or a number or letter in brackets (`(2)`, `(b)`).
+fn opens_item(text: &str) -> bool {
+    if opens_with_marker(text) {
+        return true;
+    }
+    let word = text.split_whitespace().next().unwrap_or_default();
+    let inner = word.strip_prefix('(').and_then(|w| w.strip_suffix(')'));
+    if let Some(inner) = inner {
+        return !inner.is_empty() && (inner.chars().all(|c| c.is_ascii_digit()) || inner.chars().count() == 1);
+    }
+    let numbered = word.trim_end_matches(['.', ')']);
+    numbered.contains('.') && numbered.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// How much room, in ems, a row's wrap may have left beside the word space and the next word.
+const COMPOSER_SPARE: f64 = 0.5;
 
 /// Whether a lone row `pr` is the indented first row of a paragraph whose next row, `frame`, is
 /// also its last (Dokuman): `frame` starts a little further left, at the left edge other rows of
