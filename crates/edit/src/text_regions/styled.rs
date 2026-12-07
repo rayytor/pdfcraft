@@ -1183,7 +1183,9 @@ fn wrap_styled_rows(
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
         let kept_wrap = source_break(at, following);
-        let too_wide = at >= locked && !following && row_width + word_width > width(rows.len()) + 0.5;
+        // Text before the edit, on the row the edit starts in, is the source's own row: it fit
+        // there however its widths measure now (a bullet's symbol font measured wider).
+        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len()) + 0.5;
         // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
         let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
         if !row.is_empty() && (kept_wrap || (too_wide && !item.0.is_whitespace())) {
@@ -1885,7 +1887,8 @@ fn plain_ranges(style: &BlockStyle) -> bool {
         && style.line_spacing.is_none()
 }
 
-/// For each rewritten row, where the source drew each of its characters (user space x), when the
+/// For each rewritten row, where the source drew each of its characters (user space x, and the
+/// baseline of its source line), when the
 /// row is a source row whose characters an edit that keeps letter widths (`keeps_widths`: a colour)
 /// left alone and the reading told where each starts ([`TextLine::char_x`]); `None` otherwise.
 #[allow(clippy::too_many_arguments)]
@@ -1898,7 +1901,7 @@ fn exact_rows(
     row_ranges: &[std::ops::Range<usize>],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     keeps_widths: bool,
-) -> Vec<Option<Vec<f64>>> {
+) -> Vec<Option<Vec<(f64, f64)>>> {
     let none = vec![None; rows.len()];
     let draft_chars: Vec<char> = draft.chars().collect();
     if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| c.0 != *d) {
@@ -1941,7 +1944,8 @@ fn exact_rows(
                     if !c.0.is_whitespace() && m.encode(c.0.encode_utf8(&mut [0; 4])).is_none() {
                         return None;
                     }
-                    own.contains(&line).then(|| lines.get(line).and_then(|l| l.char_x.get(at).copied())).flatten()
+                    let source = lines.get(line).filter(|_| own.contains(&line))?;
+                    source.char_x.get(at).map(|x| (*x, source.origin.baseline))
                 })
                 .collect()
         })
@@ -2625,13 +2629,16 @@ pub(crate) fn rewrite_styled_block(
             let shaped = shaped_runs.contains_key(&(row_index, pos));
             let factor = calibration.get(&item.1).copied().filter(|_| !shaped).unwrap_or(1.0);
             state.scale *= positions.map_or(factor, |_| 1.0);
-            x = positions.and_then(|xs| xs.first()).copied().unwrap_or(x);
+            x = positions.and_then(|xs| xs.first()).map_or(x, |p| p.0);
+            // On its own source line's baseline too: a bullet in a symbol font sits lower or
+            // higher than the words beside it.
+            let run_baseline = positions.and_then(|xs| xs.first()).map_or(baseline, |p| p.1);
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, baseline - source.origin.baseline);
+            let (ax, ay) = back.apply(x - source.origin.x, run_baseline - source.origin.baseline);
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
@@ -2654,8 +2661,9 @@ pub(crate) fn rewrite_styled_block(
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else if let Some(xs) = positions {
+                let xs: Vec<f64> = xs.iter().map(|p| p.0).collect();
                 let (ops, width) =
-                    exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), xs, &state, tm, size_of(source, item.1), source.origin.k)?;
+                    exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &state, tm, size_of(source, item.1), source.origin.k)?;
                 block_ops.extend(ops);
                 segment_width = width;
             } else {

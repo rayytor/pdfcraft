@@ -117,6 +117,42 @@ fn a_bold_word_reaching_lower_does_not_push_the_text_below() {
     assert_eq!(body(&doc), before);
 }
 
+/// Bulleted rows, each a bullet drawn larger and lower than its words, the gap after it read as a
+/// space that measures wider than the gap (a third of an em: the symbol font has no space):
+/// colouring a word keeps the row whole (its last word wrapped onto a new row) and every letter
+/// on its own baseline (the words moved down onto the bullet's).
+#[test]
+fn colouring_a_word_of_a_bulleted_row_keeps_the_row_and_its_baselines() {
+    // `/T2` is a symbol font: CID 1 its bullet (U+F052, which starts no list item), 9 pt wide at
+    // 15 pt, and no space; the words start 4.2 pt after the bullet.
+    let content = "BT /T2 15 Tf 1 0 0 1 72 698 Tm [<0001> -280] TJ /T1 10 Tf 1 0 0 1 85.2 700 Tm (What happened?) Tj \
+                   /T2 15 Tf 1 0 0 1 72 684 Tm [<0001> -280] TJ /T1 10 Tf 1 0 0 1 85.2 686 Tm (When and where did it happen?) Tj ET";
+    let widths = vec!["500"; 91].join(" ");
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /S def 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                1 beginbfchar <0001> <F052> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = build(
+        content,
+        &format!("/FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding"),
+        "/T2 6 0 R",
+        vec![
+            "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Wingdings /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>".into(),
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Wingdings /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [1 [600]] /DW 500 >>".into(),
+            format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+        ],
+    );
+    let before = letters(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let index = blocks.iter().position(|b| b.text.contains("where")).unwrap();
+    let block = &blocks[index];
+    assert_eq!(block.rows.len(), 2, "{blocks:?}");
+    let at = block.editor_text.find("where").unwrap();
+    text::rewrite_block(&mut doc, 0, index, Some(&block.editor_text), &colour(at..at + 5)).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(letters(&doc), before);
+    let red: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|l| l.color == [1.0, 0.0, 0.0]).map(|l| l.text).collect();
+    assert_eq!(red, ["where"]);
+}
+
 /// Rows that open with a tab: the tab's advance is the rewrite's to set, so a row starts at its
 /// box's left edge, not at its first letter (a word typed into the row moved its letters right by
 /// the tab's width, and the longest row's last word wrapped onto a new row).
