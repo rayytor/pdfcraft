@@ -703,7 +703,95 @@ fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -
         }
         at = end;
     }
-    if spaces > 0 && extra > 0.0 { extra / spaces as f64 } else { 0.0 }
+    if spaces > 0 && extra.is_finite() { extra / spaces as f64 } else { 0.0 }
+}
+
+/// How far a justified row's word gaps may stretch beyond the font's space, in ems: a row the
+/// source's wraps hold to that would need more (a word the source split with a hyphen now
+/// whole on the next row) is left a little short of the edge rather than gappy.
+pub(crate) const MAX_GAP_STRETCH: f64 = 0.25;
+/// How far they may shrink, in ems: a row the source set tighter than its spaces (TeX shrinks
+/// word gaps to fit a row) still reaches no further than the edge.
+const MAX_GAP_SHRINK: f64 = 0.12;
+
+/// `text`'s letters without its spaces: a row and a source row show the same words when these match
+/// (a source row's lines may meet without a space, or with one, around a change of font).
+pub(crate) fn words_of(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The word gaps of a source row, in ems of its size, from its letters' boxes (touching ones
+/// joined into words). A gap of more than three ems is a tab stop or a column gap, no word gap.
+fn row_gaps(row: &[usize], lines: &[TextLine]) -> Vec<f64> {
+    let Some(first) = row.first().and_then(|i| lines.get(*i)) else { return Vec::new() };
+    let size = first.size.abs();
+    if size <= 0.0 || !size.is_finite() {
+        return Vec::new();
+    }
+    let mut boxes: Vec<[f64; 4]> = row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ink.iter().copied()).collect();
+    boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut words: Vec<[f64; 2]> = Vec::new();
+    for b in boxes {
+        match words.last_mut() {
+            Some(last) if b[0] - last[1] <= size * 0.1 => last[1] = last[1].max(b[2]),
+            _ => words.push([b[0], b[2]]),
+        }
+    }
+    words.windows(2).map(|w| (w[1][0] - w[0][1]) / size).filter(|g| *g > 0.1 && *g < 3.0).collect()
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+/// The word gap the paragraph's source draws, in ems of its size: the median gap between the words
+/// of its last row (no wrap stretched it), else the narrowest of its rows' median gaps (the least
+/// stretched). A font with no space glyph (TeX's Type 1 fonts: a space is only a move) is
+/// rewritten with this gap, not a guessed one.
+/// None when a space is drawn by a glyph (a run of spaces, say in another font: that font's space,
+/// not the paragraph's gap) or two spaces stand together (a gap then is not one space).
+pub(crate) fn drawn_word_gap(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    let rows: Vec<&TextLine> = block.rows.iter().flatten().filter_map(|i| lines.get(*i)).collect();
+    if rows
+        .iter()
+        .any(|l| l.text.trim().is_empty() || l.text.trim().contains("  ") || l.runs.iter().any(|r| !r.0.is_empty() && r.0.trim().is_empty()))
+    {
+        return None;
+    }
+    let last = block.rows.last().map(|row| row_gaps(row, lines)).unwrap_or_default();
+    if !last.is_empty() {
+        return median(last);
+    }
+    block.rows.iter().filter_map(|row| median(row_gaps(row, lines))).reduce(f64::min)
+}
+
+/// How far each word gap of a justified paragraph's rewritten rows may stretch, in ems, row by
+/// row: [`MAX_GAP_STRETCH`], or as far as the source row in that place was stretched past the
+/// paragraph's own gap ([`drawn_word_gap`]) when that is more, and without a limit for a row of
+/// the very words of a source row ([`words_of`]). Typing in a widely stretched row keeps it
+/// reaching the edge; a row an edit leaves far short of it is not drawn with gaps several spaces wide.
+pub(crate) struct GapStretch {
+    rows: Vec<f64>,
+    words: std::collections::HashSet<String>,
+}
+
+impl GapStretch {
+    pub(crate) fn of(block: &TextBlock, lines: &[TextLine]) -> Self {
+        let own = drawn_word_gap(block, lines).unwrap_or(0.0);
+        let rows = block.rows.iter().map(|row| median(row_gaps(row, lines)).map_or(0.0, |gap| gap - own)).collect();
+        let words = block.rows.iter().map(|row| row.iter().filter_map(|i| lines.get(*i)).map(|l| words_of(&l.text)).collect()).collect();
+        GapStretch { rows, words }
+    }
+
+    /// The most row `index`, showing `text`, may stretch each gap, in ems.
+    pub(crate) fn most(&self, index: usize, text: &str) -> f64 {
+        if self.words.contains(&words_of(text)) {
+            return f64::INFINITY;
+        }
+        // A little over the source row's own, which its ends measured.
+        self.rows.get(index).map_or(MAX_GAP_STRETCH, |s| (s + 0.05).max(MAX_GAP_STRETCH))
+    }
 }
 
 /// A run of a rewritten row shown in a font of the page.
@@ -725,7 +813,7 @@ impl SourceRun<'_> {
         let n = pdfcraft_content::num;
         let m = self.metrics;
         let word_spacing_reaches = m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len)));
-        if extra > 0.0 && word_spacing_reaches {
+        if extra != 0.0 && word_spacing_reaches {
             state.word_spacing += extra;
         }
         let mut ops = vec![Op::new("BT", vec![])];
@@ -739,7 +827,7 @@ impl SourceRun<'_> {
             if text.is_empty() {
                 continue;
             }
-            if extra > 0.0 && !word_spacing_reaches {
+            if extra != 0.0 && !word_spacing_reaches {
                 for piece in text.split_inclusive(' ') {
                     ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing)?);
                     if piece.ends_with(' ') {
@@ -2074,6 +2162,8 @@ pub(crate) fn rewrite_styled_block(
         .then(|| keep_justification(block, lines, &mut styled.lines))
         .flatten();
     let tab_gaps = tab_gaps(block, lines);
+    let drawn_gap = drawn_word_gap(block, lines);
+    let gap_stretch = GapStretch::of(block, lines);
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
@@ -2114,7 +2204,7 @@ pub(crate) fn rewrite_styled_block(
         if let Some(w) = spaces.borrow().get(name) {
             return *w;
         }
-        let w = source_space(doc, &fonts, m);
+        let w = if m.encode(" ").is_none() { drawn_gap.unwrap_or_else(|| source_space(doc, &fonts, m)) } else { source_space(doc, &fonts, m) };
         spaces.borrow_mut().insert(name.to_owned(), w);
         w
     };
@@ -2319,7 +2409,13 @@ pub(crate) fn rewrite_styled_block(
         // A row with something beside it is stretched only to the room it has there.
         let edge = auto_justified.filter(|_| asked.is_none()).map(|edge| beside.get(row_index).copied().flatten().map_or(edge, |b| edge.min(b)));
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
-        let stretch = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
+        let em = anchor.size.abs();
+        let text: String = row.iter().map(|c| c.0).collect();
+        let most = em * gap_stretch.most(row_index, &text);
+        let stretch = edge
+            .filter(|_| wrapped)
+            .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)))
+            .clamp(-em * MAX_GAP_SHRINK, most);
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
@@ -2367,10 +2463,13 @@ pub(crate) fn rewrite_styled_block(
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else {
-                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
+                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| match drawn_gap {
+                    Some(gap) if m.encode(" ").is_none() => gap,
+                    _ => source_space(doc, &fonts, m),
+                });
                 // The justification's extra per space, in this run's unscaled text space.
                 let per_unit = state.scale * source.origin.k;
-                let extra = if stretch > 0.0 && per_unit.abs() > 1e-9 { stretch / per_unit } else { 0.0 };
+                let extra = if stretch != 0.0 && per_unit.abs() > 1e-9 { stretch / per_unit } else { 0.0 };
                 let tab = if per_unit.abs() > 1e-9 { tab_advance(item, space) / per_unit } else { 0.0 };
                 let run = SourceRun { metrics: m, text: &string, size: size_of(source, item.1), space, matrix: tm, tab };
                 block_ops.extend(run.show(&mut state, extra)?);

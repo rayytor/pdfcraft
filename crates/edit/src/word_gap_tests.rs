@@ -1,0 +1,143 @@
+//! The word gaps of a rewritten justified paragraph (Dokuman): a font with no space glyph (TeX's
+//! Type 1 fonts, whose spaces are only moves) is rewritten with the gap its paragraph draws, rows
+//! the paragraph's source shrank still end at its edge, and a row the rewrite leaves short of the
+//! edge is stretched only so far, not to gaps several spaces wide.
+
+use super::*;
+
+const LEFT: f64 = 72.0;
+/// Every letter is half an em wide: 5 points at 10 Tf.
+const GLYPH: f64 = 5.0;
+
+/// A page showing `content` with font `/T1` (every letter half an em wide), whose encoding is `encoding`
+/// and whose code 32 is `space` thousandths of an em wide.
+fn page(content: &str, encoding: &str, space: u32) -> Document {
+    let widths = std::iter::once(space.to_string()).chain(std::iter::repeat_n("500".to_string(), 90)).collect::<Vec<_>>().join(" ");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding {encoding} >>"),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Each row's words (touching letter boxes joined) as [left, right], top row first.
+fn row_words(doc: &Document) -> Vec<Vec<[f64; 2]>> {
+    let lines = text::text_lines(doc, 0).unwrap();
+    let mut rows: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
+    for line in lines.iter().filter(|l| !l.text.trim().is_empty()) {
+        let y = line.baseline()[1];
+        let boxes = line.ink.iter().map(|b| [b[0], b[2]]);
+        match rows.iter_mut().find(|(b, _)| (b - y).abs() < 0.5) {
+            Some((_, ink)) => ink.extend(boxes),
+            None => rows.push((y, boxes.collect())),
+        }
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows.into_iter()
+        .map(|(_, mut boxes)| {
+            boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut words: Vec<[f64; 2]> = Vec::new();
+            for b in boxes {
+                match words.last_mut() {
+                    Some(last) if b[0] - last[1] <= 1.0 => last[1] = last[1].max(b[1]),
+                    _ => words.push(b),
+                }
+            }
+            words
+        })
+        .collect()
+}
+
+/// A TeX paragraph: a font whose code 32 draws a bullet, so no code draws a space, each row's
+/// words set apart by moves in `TJ`, the gaps stretched or shrunk to bring every row but the last
+/// to one edge (204 pt). The last row has the font's own gap, a quarter of an em (2.5 pt). The
+/// rewrite gives every row that gap, not a guess of a third of an em, so the last row keeps it,
+/// and no row the paragraph's own wraps hold to reaches past the edge.
+#[test]
+fn a_font_without_a_space_is_rewritten_with_the_gap_its_paragraph_draws() {
+    const EDGE: f64 = 204.0;
+    // Each row's words and its gap in thousandths of an em: 3.0 pt, 1.75 pt, 4.25 pt, 2.5 pt.
+    let rows: [(&[&str], i32); 4] = [
+        (&["aaaa", "bbbbb", "ccccc", "ddddd", "eeeee"], 300),
+        (&["fffff", "ggggg", "hhhhh", "iiiii", "jjjjj"], 175),
+        (&["kkkkk", "llll", "mmmmm", "nnnnn", "oooo"], 425),
+        (&["pppp", "rrrr", "ssss"], 250),
+    ];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, (words, gap)) in rows.iter().enumerate() {
+        let shown: Vec<String> = words.iter().map(|w| format!("({w})")).collect();
+        content.push_str(&format!(" 1 0 0 1 {LEFT} {} Tm [{}] TJ", 700 - 12 * i, shown.join(&format!(" -{gap} "))));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "<< /BaseEncoding /WinAnsiEncoding /Differences [32 /bullet] >>", 500);
+    let before = row_words(&doc);
+    assert_eq!(before.len(), 4);
+    for row in &before[..3] {
+        assert!((row.last().unwrap()[1] - EDGE).abs() < 0.01, "{row:?}");
+    }
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert!(text::justified_edge(&block, &text::text_lines(&doc, 0).unwrap()).is_some(), "{block:?}");
+
+    let draft = format!("qq {}", block.reflow_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let after = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(after[0].text.split_whitespace().collect::<Vec<_>>(), draft.split_whitespace().collect::<Vec<_>>());
+    let rows = row_words(&doc);
+    let words: usize = rows.iter().map(Vec::len).sum();
+    assert_eq!(words, draft.split_whitespace().count(), "every word stands apart: {rows:?}");
+    for row in &rows {
+        let end = row.last().unwrap()[1];
+        assert!(end <= EDGE + 0.3, "a row reaches past the edge, to {end}: {rows:?}");
+    }
+    let last = rows.last().unwrap();
+    assert!(last.len() >= 2, "{rows:?}");
+    for pair in last.windows(2) {
+        let gap = pair[1][0] - pair[0][1];
+        assert!((gap - 2.5).abs() < 0.2, "the last row's gap is {gap}, not the paragraph's 2.5: {rows:?}");
+    }
+}
+
+/// A justified paragraph (word spacing brings its rows to 184 pt) whose first row's last word
+/// grows too long for it: the row keeps four words, 21.5 pt short of the edge. Its three gaps
+/// widen by at most a quarter of an em, not by 8 pt each, so the row stays short of the edge.
+#[test]
+fn a_row_left_far_short_of_a_justified_edge_is_not_stretched_into_wide_gaps() {
+    const EDGE: f64 = 184.0;
+    // Letters 5 pt, spaces 2.5 pt: 20 letters and four spaces are 110 pt, half a point short.
+    let rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, row) in rows.iter().enumerate() {
+        let tw = if i + 1 < rows.len() { 0.5 } else { 0.0 };
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let before = row_words(&doc);
+    assert!((before[0].last().unwrap()[1] - EDGE).abs() < 0.01, "{before:?}");
+
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = block.reflow_text.replace("eeee", "eeeeeeeeeeee");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let rows = row_words(&doc);
+    let first = &rows[0];
+    assert_eq!(first.len(), 4, "{rows:?}");
+    let letters = 16.0 * GLYPH;
+    let gaps = (first.last().unwrap()[1] - first[0][0] - letters) / 3.0;
+    assert!(gaps <= 2.5 + 0.5 + 2.5 + 0.05, "the first row's gaps are {gaps} pt wide: {rows:?}");
+    assert!(first.last().unwrap()[1] < EDGE - 5.0, "{rows:?}");
+}

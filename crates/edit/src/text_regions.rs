@@ -19,3 +19,4 @@ pub(crate) use grouping::justified_edge;
 pub(super) use grouping::{alignment_frame, beside_edge, group_blocks_around, group_reading_blocks, is_centred, row_limits};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use styled::rewrite_styled_block;
+pub(crate) use styled::{GapStretch, drawn_word_gap};

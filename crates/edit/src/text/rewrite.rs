@@ -10,8 +10,9 @@ use super::lines::{
     text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, beside_edge,
-    group_blocks_around, is_centred, justified_edge, page_blocks, parse, rewrite_changed_words, rewrite_styled_block, row_limits,
+    Dict, Document, EditError, GapStretch, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame,
+    beside_edge, drawn_word_gap, group_blocks_around, is_centred, justified_edge, page_blocks, parse, rewrite_changed_words, rewrite_styled_block,
+    row_limits,
 };
 
 /// What replacing a line did.
@@ -717,6 +718,9 @@ struct LineWriter<'a> {
     aligns: &'a [Option<crate::added::Align>],
     /// Whether `Tw` reaches every shown space.
     word_spacing_reaches_spaces: bool,
+    /// How far a row of a paragraph that keeps its own justification may stretch its gaps; `None`
+    /// when justifying was asked for, which fills every row.
+    gap_stretch: Option<&'a GapStretch>,
     width: f64,
     scale: f64,
     k: f64,
@@ -743,10 +747,13 @@ impl LineWriter<'_> {
     /// before #4199: word spacing would reach the spaces before its first word and after its
     /// last, so they are left out. Nothing to stretch over, or a paragraph drawn at `0 Tz`, isn't
     /// justified.
-    fn stretch(&self, body: &str, last: bool, justify: bool) -> f64 {
+    fn stretch(&self, index: usize, body: &str, last: bool, justify: bool) -> f64 {
         let interior = body.matches(' ').count();
         if justify && !last && interior > 0 && self.scale.abs() > 1e-6 {
-            Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64).filter(|tw| tw.is_finite()).unwrap_or(0.0)
+            let most = self.gap_stretch.map_or(f64::INFINITY, |g| g.most(index, body) * self.size.abs());
+            Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
+                .filter(|tw| tw.is_finite())
+                .map_or(0.0, |tw| tw.min(most))
         } else {
             0.0
         }
@@ -783,7 +790,7 @@ impl LineWriter<'_> {
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
         let interior = body.matches(' ').count();
-        let tw = self.stretch(body, last, line_align == Some(crate::added::Align::Justify));
+        let tw = self.stretch(index, body, last, line_align == Some(crate::added::Align::Justify));
         let (shown, visible) = self.shown(line, body, tw);
         let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
         if index > 0 {
@@ -979,12 +986,24 @@ struct SourceFont {
     space: f64,
 }
 
-fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLine, flat: &str, style: &BlockStyle) -> SourceFont {
+/// A font with no space glyph (TeX's Type 1 fonts) takes the paragraph's `drawn_gap` for its space.
+fn source_font(
+    doc: &Document,
+    fonts_res: &Dict,
+    font_name: &str,
+    first: &TextLine,
+    flat: &str,
+    style: &BlockStyle,
+    drawn_gap: Option<f64>,
+) -> SourceFont {
     let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
     let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
     let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
-    let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, fonts_res, m));
+    let space = metrics.as_ref().map_or(0.33, |m| match drawn_gap {
+        Some(gap) if m.encode(" ").is_none() => gap,
+        _ => source_space(doc, fonts_res, m),
+    });
     SourceFont { metrics, reuse, space }
 }
 
@@ -1061,7 +1080,7 @@ pub(crate) fn rewrite_block_from(
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
-    let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
+    let source = source_font(doc, &fonts_res, &font_name, first, &flat, style, drawn_word_gap(&b, &lines));
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
@@ -1175,6 +1194,7 @@ pub(crate) fn rewrite_block_from(
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
         None => type3.is_none(),
     };
+    let gap_stretch = GapStretch::of(&b, &lines);
     let writer = LineWriter {
         source_name: &font_name,
         partial_chars: partial_reuse.then_some(&source_chars),
@@ -1185,6 +1205,7 @@ pub(crate) fn rewrite_block_from(
         align,
         aligns: &style.aligns,
         word_spacing_reaches_spaces,
+        gap_stretch: (auto_justified.is_some() && style.align.is_none()).then_some(&gap_stretch),
         width,
         scale: o_state.scale,
         k,
