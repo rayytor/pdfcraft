@@ -311,7 +311,9 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
-                        Some(b)
+                        // A rectangle may name any two opposite corners (ISO 32000-1 §7.9.5):
+                        // InDesign writes drop shadows' boxes top corner second.
+                        Some([b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])])
                     })
                 }) else {
                     continue;
@@ -1913,6 +1915,56 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
 
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
+/// The `q` … `Q` around the `Do` at `target` in which a `gs` sets the soft mask it is drawn
+/// through (from `states`, the page's graphics states), when nothing else paints in that scope and
+/// no `cm` comes between its `q` and the `Do`: the indexes of that `q` and `Q`.
+fn masked_scope(doc: &Document, ops: &[Op], target: usize, states: &Dict) -> Option<(usize, usize)> {
+    let paints = |op: &Op| {
+        matches!(
+            op.op.as_slice(),
+            b"Do" | b"EI" | b"sh" | b"Tj" | b"TJ" | b"'" | b"\"" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s"
+        )
+    };
+    let (mut depth, mut masked, mut start) = (0usize, None, None);
+    for index in (0..target).rev() {
+        let op = ops.get(index)?;
+        match op.op.as_slice() {
+            b"Q" => depth += 1,
+            b"q" if depth == 0 => {
+                start = Some(index);
+                break;
+            }
+            b"q" => depth -= 1,
+            _ if depth > 0 => {}
+            b"cm" => return None,
+            b"gs" if masked.is_none() => {
+                // The last `gs` before the `Do` that names a soft mask decides; `/None` clears it.
+                let mask = op.name(0).and_then(|name| states.get(name)).and_then(|s| doc.dict(s)).and_then(|s| s.get(b"SMask").cloned());
+                if let Some(mask) = mask {
+                    masked = Some(!matches!(doc.resolve(&mask).as_name(), Some(b"None")));
+                }
+            }
+            _ if paints(op) => return None,
+            _ => {}
+        }
+    }
+    if masked != Some(true) {
+        return None;
+    }
+    let start = start?;
+    let mut depth = 0usize;
+    for (index, op) in ops.iter().enumerate().skip(target + 1) {
+        match op.op.as_slice() {
+            b"q" => depth += 1,
+            b"Q" if depth == 0 => return Some((start, index)),
+            b"Q" => depth -= 1,
+            _ if paints(op) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     if indexes.is_empty() {
         return Ok(());
@@ -1982,6 +2034,17 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             crop_ends.insert(end);
         }
         plans.remove(&image.op);
+    }
+    // A soft mask is placed by the transform in force where its `gs` is set (ISO 32000-1
+    // §11.6.5.2), so a picture drawn through one (InDesign's drop shadows) moves with the scope
+    // that sets it: moving only the `Do` left the mask behind, cutting the shadow off.
+    let states = p.dict.get(b"Resources").and_then(|r| doc.dict(r)).and_then(|r| r.get(b"ExtGState").and_then(|g| doc.dict(g))).unwrap_or_default();
+    for index in 0..ops.len() {
+        let Some(&(movement, _, _)) = plans.get(&index) else { continue };
+        let Some((start, end)) = masked_scope(doc, &ops, index, &states) else { continue };
+        plans.remove(&index);
+        crop_starts.insert(start, movement);
+        crop_ends.insert(end);
     }
     for index in 0..ops.len() {
         let Some(&(_, placement, offset)) = plans.get(&index) else { continue };

@@ -36,6 +36,18 @@ fn book_page(content: &str, bbox: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
+const PARAGRAPH: &str = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaaa bbbbb ccccc ddddd) Tj 1 0 0 1 72 688 Tm (eeeee) Tj ET\n";
+
+/// A draft that takes the paragraph two rows more.
+fn grow(doc: &mut Document) -> f64 {
+    let before = text::text_blocks(doc, 0).unwrap()[0].rect;
+    let draft = "zzzzz yyyyy xxxxx wwwww vvvvv uuuuu tttt aaaaa bbbbb ccccc ddddd eeeee";
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(doc, 0, 0, Some(draft), &style).unwrap();
+    let after = text::text_blocks(doc, 0).unwrap()[0].rect;
+    before[1] - after[1]
+}
+
 /// InDesign draws the hyphen of a word a wrap splits in a text object of its own, touching the
 /// word: that is no separate label (#594), so the row and the paragraph go on past it. (A lesson
 /// book's paragraph ended at the hyphen; its last row was another paragraph, which a rewrite of
@@ -49,4 +61,35 @@ fn a_hyphen_in_a_text_object_of_its_own_continues_its_row() {
     let blocks = text::text_blocks(&doc, 0).unwrap();
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert_eq!(blocks[0].reflow_text, "aaaaa bbbbb ccccc ddddd eeeee");
+}
+
+/// A form whose `/BBox` names its top corner first is still a picture: it is listed, and a
+/// paragraph that grows over it pushes it down.
+#[test]
+fn a_form_whose_box_names_its_top_corner_first_moves_down_under_a_growing_paragraph() {
+    let mut doc = book_page(&format!("{PARAGRAPH}q /Fm1 Do Q"), "[72 676 200 576]");
+    let images = images::page_images(&doc, 0).unwrap();
+    assert_eq!(images.len(), 1, "{images:?}");
+    assert_eq!(images[0].rect, [72.0, 576.0, 200.0, 676.0]);
+    let grown = grow(&mut doc);
+    assert!(grown > 10.0, "{grown}");
+    let moved = images::page_images(&reopen(&doc), 0).unwrap()[0].rect;
+    assert!((moved[3] - (676.0 - grown)).abs() < 0.01, "{moved:?} after growing {grown}");
+}
+
+/// A picture drawn through a soft mask (a drop shadow) moves with the scope that sets the mask:
+/// the mask is placed by the transform in force at its `gs`, so moving only the `Do` left the
+/// mask where it was and cut the shadow off.
+#[test]
+fn a_picture_drawn_through_a_soft_mask_moves_with_its_mask() {
+    let mut doc = book_page(&format!("{PARAGRAPH}q /GS1 gs /Fm1 Do Q"), "[72 576 200 676]");
+    let grown = grow(&mut doc);
+    let doc = reopen(&doc);
+    let moved = images::page_images(&doc, 0).unwrap()[0].rect;
+    assert!((moved[3] - (676.0 - grown)).abs() < 0.01, "{moved:?} after growing {grown}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+    let gs = ops.iter().position(|op| op.is("gs")).expect("gs");
+    let cm = ops.iter().position(|op| op.is("cm")).expect("a cm moves the picture");
+    assert!(cm < gs, "the move comes before the mask is set: {content}");
 }
