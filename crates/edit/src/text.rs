@@ -37,6 +37,7 @@ mod interp;
 mod lines;
 mod push;
 mod rewrite;
+mod structure;
 
 #[cfg(test)]
 use blocks::wrap;

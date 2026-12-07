@@ -194,3 +194,62 @@ fn an_indented_first_row_and_a_short_last_row_are_one_paragraph() {
     let end = after[0].1.iter().map(|b| b[2]).fold(f64::MIN, f64::max);
     assert!((end - EDGE).abs() < 0.05, "the first row is still stretched to the edge: {after:?}");
 }
+
+/// A tagged page whose content marks each of three words `/P` with its own `/MCID`. The structure
+/// tree decides: as `/Span` children of one `/P` element (InDesign) they are one paragraph; as
+/// three `/P` elements, three.
+#[test]
+fn words_tagged_p_in_the_content_are_one_paragraph_when_the_structure_tree_says_so() {
+    let page = |kids: &str, elements: &[&str]| {
+        let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm /P <</MCID 0>> BDC (aaaaa ) Tj EMC /P <</MCID 1>> BDC (bbbbb ) Tj EMC \
+                       /P <</MCID 2>> BDC (ccccc) Tj EMC ET";
+        let widths = vec!["500"; 91].join(" ");
+        let mut objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /StructParents 0 /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            format!(
+                "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+            ),
+            format!("<< /Type /StructTreeRoot /K [{kids}] /ParentTree << /Nums [0 [8 0 R 9 0 R 10 0 R]] >> >>"),
+        ];
+        objs.extend(elements.iter().map(|e| e.to_string()));
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let x = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    };
+    // Object 7 is the paragraph, 8 to 10 the spans of its words.
+    let spans = page(
+        "7 0 R",
+        &[
+            "<< /Type /StructElem /S /P /P 6 0 R /K [8 0 R 9 0 R 10 0 R] >>",
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 0 >>",
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 1 >>",
+            "<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 2 >>",
+        ],
+    );
+    let blocks = text::text_blocks(&spans, 0).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.text.trim()).collect::<Vec<_>>(), ["aaaaa bbbbb ccccc"]);
+    // Object 7 is a section, 8 to 10 three paragraphs.
+    let paragraphs = page(
+        "7 0 R",
+        &[
+            "<< /Type /StructElem /S /Sect /P 6 0 R /K [8 0 R 9 0 R 10 0 R] >>",
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>",
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 1 >>",
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 2 >>",
+        ],
+    );
+    assert_eq!(text::text_blocks(&paragraphs, 0).unwrap().len(), 3);
+}

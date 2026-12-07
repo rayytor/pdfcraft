@@ -667,6 +667,9 @@ pub(super) struct Carry {
     /// Whether the last run ended in a space read from a gap, with the next operator a `Tj` or
     /// `TJ` that may start with the space glyph that gap widened.
     pub(super) gap_space: bool,
+    /// The paragraph each marked-content identifier of the page is part of, from the structure
+    /// tree ([`super::structure::paragraph_scopes`]); empty when nobody read it.
+    pub(super) scopes: std::sync::Arc<HashMap<i64, usize>>,
 }
 
 /// The most glyph text one page's extraction produces, in bytes. A ToUnicode destination is
@@ -698,7 +701,15 @@ impl Carry {
             dash: (Vec::new(), 0.0),
             line_cap: 0,
         };
-        Carry { ts, stack: Vec::new(), marked: Vec::new(), layers: Vec::new(), text_left: MAX_PAGE_TEXT, gap_space: false }
+        Carry {
+            ts,
+            stack: Vec::new(),
+            marked: Vec::new(),
+            layers: Vec::new(),
+            text_left: MAX_PAGE_TEXT,
+            gap_space: false,
+            scopes: std::sync::Arc::default(),
+        }
     }
 }
 
@@ -718,6 +729,8 @@ type Invocation = (usize, Vec<u8>, Ts);
 
 #[derive(Default)]
 struct MarkedContent {
+    /// See [`Carry::scopes`].
+    scopes: std::sync::Arc<HashMap<i64, usize>>,
     regions: Vec<Option<usize>>,
     layers: Vec<Option<Vec<u8>>>,
     actual_text: Vec<Option<(usize, usize, String)>>,
@@ -728,7 +741,17 @@ impl MarkedContent {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
         let region = matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"));
-        self.regions.push(if region { Some(index) } else { self.regions.last().copied().flatten() });
+        // The structure tree says which paragraph a tagged sequence is part of: one paragraph's
+        // words may each be tagged `/P` in the content and still be spans of one `/P` element.
+        let mcid = || {
+            let list = match op.operands.get(1) {
+                Some(Object::Name(name)) => logical_text.and_then(|properties| properties.get(name)).and_then(|object| doc.dict(object)),
+                other => other.and_then(Object::as_dict).cloned(),
+            };
+            list.and_then(|dict| dict.get(b"MCID").and_then(Object::as_int))
+        };
+        let structured = if region && !self.scopes.is_empty() { mcid().and_then(|id| self.scopes.get(&id).copied()) } else { None };
+        self.regions.push(if region { structured.or(Some(index)) } else { self.regions.last().copied().flatten() });
         // A layer named in the resources is told apart by its name, an inline one by where it opens.
         let layer = op.is("BDC") && op.name(0) == Some(b"OC".as_slice());
         self.layers
@@ -1049,8 +1072,12 @@ pub(super) fn interpret(
     let mut stack: Vec<(Ts, Matrix, Matrix)> = std::mem::take(&mut carry.stack);
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
     let mut bt = 0usize;
-    let mut marked =
-        MarkedContent { regions: std::mem::take(&mut carry.marked), layers: std::mem::take(&mut carry.layers), ..MarkedContent::default() };
+    let mut marked = MarkedContent {
+        scopes: carry.scopes.clone(),
+        regions: std::mem::take(&mut carry.marked),
+        layers: std::mem::take(&mut carry.layers),
+        ..MarkedContent::default()
+    };
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
