@@ -241,6 +241,26 @@ fn colouring_a_word_beside_a_ligature_keeps_the_ligature() {
     assert!(blocks[0].editor_text.contains("charities"), "{blocks:?}");
 }
 
+/// A kerned row ending in the hyphen of a split word, drawn squeezed by its matrix (narrower than
+/// it is tall): colouring the split word keeps every letter, the hyphen too, where the source drew it
+/// (the row was laid out again, and positions taken along x by the matrix's height drifted).
+#[test]
+fn colouring_a_hyphenated_word_of_a_squeezed_row_keeps_every_letter() {
+    let content =
+        "BT /T1 1 Tf 9.9 0 0 10 72 700 Tm [(Man) 60 (tik ) -50 (akil) 40 ( yu) -30 (rut-)] TJ 9.9 0 0 10 72 688 Tm (meyi bilir ve sever.) Tj ET";
+    let mut doc = page(content);
+    let before = letters(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.editor_text, "Mantik akil yurut-\nmeyi bilir ve sever.", "{block:?}");
+    let at = block.reflow_text.find("yurutmeyi").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &colour(at..at + 9)).unwrap();
+    let doc = reopen(&doc);
+    // To a fiftieth of a point: kerning under half a thousandth of an em is not drawn.
+    let after = letters(&doc);
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    assert!(after.iter().zip(&before).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= 2), "{after:?}\n{before:?}");
+}
+
 /// A numbered item drawn as InDesign draws one: '3.' and two tabs (spaces read as U+0009) in a
 /// text object of their own, the text at the tab stop, and a second row opening with a tab.
 /// Colouring a word keeps every letter where it was: the two tabs share their gap (each was given

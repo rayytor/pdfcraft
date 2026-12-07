@@ -1935,19 +1935,27 @@ fn exact_rows(
     }
     let (map, _, _) = draft_origins(block, draft);
     let untouched = untouched_rows(block, draft, row_ranges);
+    let editor_chars: Vec<char> = editor.chars().collect();
     rows.iter()
         .zip(row_ranges)
         .enumerate()
         .map(|(r, (row, range))| {
-            if !untouched.get(r).copied().unwrap_or(false) || row.len() != range.len() {
+            // A row ending in the hyphen of a word the draft has whole: the wrap put the hyphen
+            // back, where the source row's is.
+            let hyphen = row.len() == range.len() + 1 && row.last().is_some_and(|c| c.0 == '-');
+            if !untouched.get(r).copied().unwrap_or(false) || (row.len() != range.len() && !hyphen) {
                 return None;
             }
             let own = block.rows.get(r)?;
-            range
-                .clone()
+            let mut at_editor: Vec<Option<usize>> = range.clone().map(|i| map.get(i).copied().flatten()).collect();
+            if hyphen {
+                at_editor.push(at_editor.last().copied().flatten().map(|e| e + 1).filter(|e| editor_chars.get(*e) == Some(&'-')));
+            }
+            at_editor
+                .iter()
                 .zip(row)
-                .map(|(i, c)| {
-                    let (line, at) = map.get(i).copied().flatten().and_then(|e| origin.get(e).copied().flatten())?;
+                .map(|(e, c)| {
+                    let (line, at) = (*e).and_then(|e| origin.get(e).copied().flatten())?;
                     // Every letter must be one its font can show.
                     let m = metrics.get(&c.2)?;
                     if !c.0.is_whitespace() && m.encode(c.0.encode_utf8(&mut [0; 4])).is_none() {
@@ -2010,8 +2018,8 @@ fn ligatures(chars: impl Iterator<Item = char>, xs: impl Iterator<Item = f64>) -
 }
 
 /// A run drawn with each character at `xs` (user space): its glyphs in one `TJ` whose numbers
-/// take each glyph from where the one before ends to where the source drew it. Its operators and
-/// the width it spans.
+/// take each glyph from where the one before ends to where the source drew it. `k` is how wide a
+/// unit of text space is along x in user space. Its operators and the width it spans.
 fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f64; 6], size: f64, k: f64) -> Result<(Vec<Op>, f64), EditError> {
     let n = pdfcraft_content::num;
     let unit = state.scale * k;
@@ -2730,8 +2738,10 @@ pub(crate) fn rewrite_styled_block(
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else if let Some(xs) = positions {
                 let xs: Vec<f64> = xs.iter().map(|p| p.0).collect();
-                let (ops, width) =
-                    exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &state, tm, size_of(source, item.1), source.origin.k)?;
+                // Along x, text space is as wide as the source's matrices make it (a row squeezed
+                // with a matrix 0.37 % narrower than it is tall drifted by a point and a half).
+                let along = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).0[0];
+                let (ops, width) = exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &state, tm, size_of(source, item.1), along)?;
                 block_ops.extend(ops);
                 segment_width = width;
             } else {
