@@ -266,6 +266,14 @@ impl CharacterPreparation<'_> {
                 }
                 let text = ch.to_string();
                 let requested = overrides.get(&index).and_then(|range| range.resource.as_deref()).or(style.resource.as_deref());
+                // A tab is a gap up to the next text, not a glyph: one the font can't show stays in
+                // the source font and is drawn as that gap (see [`SourceRun::show`]), where a
+                // substitute font couldn't show it either.
+                let tab_font = requested.unwrap_or(&source.font);
+                if ch == '\t' && resolver.metrics.get(tab_font).is_some_and(|m| !source_encodes(m, &text)) {
+                    chars.push((ch, index, tab_font.to_owned()));
+                    continue;
+                }
                 let name = if let Some(name) = outline_name.as_ref().or(program_name.as_ref()) {
                     name.clone()
                 } else if let Some(name) = &existing_thai {
@@ -597,6 +605,8 @@ struct SourceRun<'a> {
     size: f64,
     space: f64,
     matrix: [f64; 6],
+    /// How far a tab the font can't show advances, in unscaled text space.
+    tab: f64,
 }
 
 impl SourceRun<'_> {
@@ -613,19 +623,84 @@ impl SourceRun<'_> {
         let mut ops = vec![Op::new("BT", vec![])];
         ops.extend(state.ops());
         ops.push(Op::new("Tm", self.matrix.iter().map(|v| n(*v)).collect()));
-        if extra > 0.0 && !word_spacing_reaches {
-            for piece in self.text.split_inclusive(' ') {
-                ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing)?);
-                if piece.ends_with(' ') {
-                    ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * extra / self.size)])]));
-                }
+        let pieces: Vec<&str> = if source_encodes(m, "\t") { vec![self.text] } else { self.text.split('\t').collect() };
+        for (index, text) in pieces.into_iter().enumerate() {
+            if index > 0 {
+                ops.extend(self.show_tab(state)?);
             }
-        } else {
-            ops.extend(source_show(m, self.text, self.size, self.space, state.char_spacing, state.word_spacing)?);
+            if text.is_empty() {
+                continue;
+            }
+            if extra > 0.0 && !word_spacing_reaches {
+                for piece in text.split_inclusive(' ') {
+                    ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing)?);
+                    if piece.ends_with(' ') {
+                        ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * extra / self.size)])]));
+                    }
+                }
+            } else {
+                ops.extend(source_show(m, text, self.size, self.space, state.char_spacing, state.word_spacing)?);
+            }
         }
         ops.push(Op::new("ET", vec![]));
         Ok(ops)
     }
+
+    /// A tab the font can't show, as InDesign draws one: the font's space (when it has one) in an
+    /// `/ActualText` of U+0009, so the text still reads a tab, then the rest of the gap.
+    fn show_tab(&self, state: &TextState) -> Result<Vec<Op>, EditError> {
+        let m = self.metrics;
+        let mut properties = Dict::new();
+        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text("\t")));
+        let mut ops = vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)])];
+        let mut drawn = 0.0;
+        if let Some(bytes) = m.encode(" ") {
+            drawn = source_width(m, " ", self.size, self.space, state.char_spacing, state.word_spacing);
+            ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
+        }
+        let rest = -1000.0 * (self.tab - drawn) / self.size;
+        if !rest.is_finite() {
+            return Err(EditError::Invalid("the tab's advance is invalid".into()));
+        }
+        if rest.abs() > 1e-6 {
+            ops.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(rest)])]));
+        }
+        ops.push(Op::new("EMC", vec![]));
+        Ok(ops)
+    }
+}
+
+/// For each line of `block` with a tab the reading could place: the gap it spans in user space,
+/// from the end of the word before it to the start of the text after it on the same row (in the
+/// line, or the line that follows it on the row: InDesign draws a tab in a text object of its own
+/// and the text after it in another, at the tab stop). Upright text only.
+fn tab_gaps(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
+    let mut gaps = HashMap::new();
+    for &index in &block.lines {
+        let Some(line) = lines.get(index) else { continue };
+        let Some(at) = line.text.find('\t') else { continue };
+        let m = Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
+        if m[0] <= 0.0 || m[1].abs() > 1e-6 * m[0] || m[2].abs() > 1e-6 * m[0] || line.ink.len() != line.text.split_whitespace().count() {
+            continue;
+        }
+        let before = line.text.get(..at).unwrap_or_default().split_whitespace().count();
+        let start = before.checked_sub(1).and_then(|w| line.ink.get(w)).map_or(line.rect[0], |b| b[2]);
+        let baseline = line.baseline()[1];
+        let end = line.ink.get(before).map(|b| b[0]).or_else(|| {
+            block
+                .lines
+                .iter()
+                .filter_map(|other| lines.get(*other))
+                .filter(|other| (other.baseline()[1] - baseline).abs() < 0.3 * line.size.max(1.0) * m[3].abs().max(1e-6))
+                .filter_map(|other| other.ink.first().map(|b| b[0]))
+                .filter(|x| *x > start)
+                .min_by(f64::total_cmp)
+        });
+        if let Some(end) = end {
+            gaps.insert(index, end - start);
+        }
+    }
+    gaps
 }
 
 fn calibration_factors(
@@ -655,7 +730,9 @@ fn calibration_factors(
             });
             let changed_face =
                 style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some());
-            let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
+            // A tab the font can't show measures nothing in it, but the source drew a gap.
+            let tabbed = source.natural.is_none() && source.text.contains('\t');
+            let factor = if nominal > 0.0 && !changed_face && !tabbed { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
             calibration.insert(index, factor);
         }
     }
@@ -1792,6 +1869,7 @@ pub(crate) fn rewrite_styled_block(
     let auto_justified = (style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered)
         .then(|| keep_justification(block, lines, &mut styled.lines))
         .flatten();
+    let tab_gaps = tab_gaps(block, lines);
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
@@ -1837,9 +1915,20 @@ pub(crate) fn rewrite_styled_block(
     };
     let mut calibration = calibration_factors(lines, &metrics, style, &overrides, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
+    // A tab is as wide as the gap the source drew it as (it moved the text on to a tab stop); one
+    // the source didn't have is a space wide.
+    let tab_advance = |item: &(char, usize, String), space: f64| -> f64 {
+        tab_gaps.get(&item.1).copied().unwrap_or_else(|| {
+            let source = lines.get(item.1).unwrap_or(first);
+            space * size_of(source, item.1) * source.origin.state.scale * across(source)
+        })
+    };
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
+        if item.0 == '\t' && !source_encodes(m, "\t") {
+            return tab_advance(item, space_of(&item.2, m));
+        }
         source_width(
             m,
             &item.0.to_string(),
@@ -2054,7 +2143,8 @@ pub(crate) fn rewrite_styled_block(
                 // The justification's extra per space, in this run's unscaled text space.
                 let per_unit = state.scale * source.origin.k;
                 let extra = if stretch > 0.0 && per_unit.abs() > 1e-9 { stretch / per_unit } else { 0.0 };
-                let run = SourceRun { metrics: m, text: &string, size: size_of(source, item.1), space, matrix: tm };
+                let tab = if per_unit.abs() > 1e-9 { tab_advance(item, space) / per_unit } else { 0.0 };
+                let run = SourceRun { metrics: m, text: &string, size: size_of(source, item.1), space, matrix: tm, tab };
                 block_ops.extend(run.show(&mut state, extra)?);
                 segment_width += stretch * string.matches(' ').count() as f64;
             }

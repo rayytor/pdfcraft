@@ -134,7 +134,13 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
         }
         out
     };
-    let mean_gap = |w: &[[f64; 2]]| (w.len() > 1).then(|| w.windows(2).map(|p| p[1][0] - p[0][1]).sum::<f64>() / (w.len() - 1) as f64);
+    // A row's typical word gap: the median, so a tab after a list number (a gap several words
+    // wide) doesn't make a ragged row look stretched.
+    let mean_gap = |w: &[[f64; 2]]| {
+        let mut gaps: Vec<f64> = w.windows(2).map(|p| p[1][0] - p[0][1]).collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.get(gaps.len() / 2).copied()
+    };
     let mut ends = Vec::new();
     let mut gaps = Vec::new();
     let mut spaced = false;

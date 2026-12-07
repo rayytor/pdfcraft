@@ -280,3 +280,51 @@ fn growing_a_paragraph_pushes_down_one_below_whose_tab_has_actual_text() {
     let text = &after.last().unwrap().reflow_text;
     assert!(text.starts_with("1.\tfffff"), "{text:?}");
 }
+
+/// A numbered item as InDesign writes it: the number, then a tab in a text object of its own (the
+/// font's space with an `/ActualText` of U+0009), then the text at the tab stop in another. A
+/// rewrite of the row asked the font for a tab glyph it doesn't have ("the source font cannot show
+/// the replacement text"), even for the paragraph's own text unchanged; the tab is now the gap the
+/// source drew, and still reads as a tab.
+#[test]
+fn a_tab_drawn_as_a_gap_to_a_tab_stop_stays_that_gap_in_a_rewritten_row() {
+    let mut content = String::from("BT /T1 10 Tf 1 0 0 1 72 700 Tm (1.) Tj ET\n");
+    content.push_str("BT /Span << /ActualText <FEFF0009> >> BDC /T1 10 Tf 1 0 0 1 82 700 Tm ( ) Tj EMC ET\n");
+    content.push_str("BT /T1 10 Tf 1 0 0 1 100 700 Tm (aaaaa bbbbb) Tj ET\n");
+    content.push_str("BT /T1 10 Tf 1 0 0 1 100 688 Tm (ccccc ddddd eeeee) Tj ET");
+    let source = fonts_page(&content);
+    let blocks = text::text_blocks(&source, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let text = blocks[0].reflow_text.clone();
+    // No space is read in after the tab: it already parts the words.
+    assert!(text.starts_with("1.\taaaaa"), "{text:?}");
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    let mut same = source.clone();
+    text::rewrite_block(&mut same, 0, 0, Some(&text), &style).unwrap();
+    let mut doc = source.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("zz {text}")), &style).unwrap();
+    let doc = reopen(&doc);
+    let after = text::text_blocks(&doc, 0).unwrap();
+    assert!(after[0].reflow_text.starts_with("zz 1.\taaaaa bbbbb"), "{:?}", after[0].reflow_text);
+    // "zz 1." ends at 97; the tab still spans the 18 points from the number's end to the stop.
+    let rows = row_ends(&doc);
+    let words: Vec<[f64; 4]> = rows[0].1.clone();
+    let aaaaa = words.iter().find(|b| (b[2] - b[0] - 5.0 * GLYPH).abs() < 0.05 && b[0] > 97.0).expect("aaaaa");
+    assert!((aaaaa[0] - 115.0).abs() < 0.05, "{words:?}");
+    assert_eq!(rows[1], row_ends(&source)[1], "the second row is left as it was");
+}
+
+/// A ragged paragraph whose rows happen to end near one edge, the first after a list number and a
+/// tab: the tab's wide gap is not a stretched word space, so the paragraph is not justified.
+#[test]
+fn a_tab_after_a_list_number_does_not_make_a_ragged_paragraph_look_justified() {
+    let mut content = String::from("BT /T1 10 Tf\n");
+    content.push_str("1 0 0 1 72 700 Tm (1.) Tj 1 0 0 1 100 700 Tm (aaaaa bbbbb ccccc ddddd eeeee) Tj\n");
+    content.push_str("1 0 0 1 100 688 Tm (fffff ggggg hhhhh iiiii jjjjjj) Tj\n");
+    content.push_str("1 0 0 1 100 676 Tm (kkkkk) Tj\nET");
+    let doc = fonts_page(&content);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(text_regions_justified_edge(&blocks[0], &lines), None);
+}
