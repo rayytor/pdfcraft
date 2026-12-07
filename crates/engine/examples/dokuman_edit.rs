@@ -23,6 +23,7 @@
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
 //! decides how far `push_below` moves the text below).
 //! `list` prints each paragraph's number, box, font, size and the start of its text.
+//! `edit` prints each `font:` the edit drew missing letters with (`Document::font_substitutes`).
 
 use std::sync::Arc;
 
@@ -88,6 +89,11 @@ fn run() -> Result<(), String> {
                 applied = true;
             }
             eprintln!("{} apply(s) in {:.2?}", drafts.len(), started.elapsed());
+            // What the last apply said about fonts (Document::font_substitutes).
+            for notice in session.get(id).ok_or("gone")?.font_substitutes() {
+                println!("font: {notice:?}");
+                println!("font: {notice}");
+            }
             let bytes = session.save_bytes(id).map_err(|e| e.to_string())?;
             std::fs::write(out, bytes.as_slice()).map_err(|e| format!("{out}: {e}"))?;
             println!("old: {}", original.replace('\n', "⏎"));

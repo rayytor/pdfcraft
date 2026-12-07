@@ -1,11 +1,13 @@
 use super::super::interp::TextState;
 use super::grouping::{across, is_centred, justified_edge, row_rect};
 use super::{
-    BlockStyle, CraftFont, Dict, Document, EditError, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
-    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
+    Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
+    installed_fonts, japanese_glyph_from, needs_type3, no_fallback_font, no_glyph_for, note_substitute, page_dict, reveal_ops, rewritten_contents,
+    row_break, set_standard_font, source_encodes, source_family, source_program, source_show, source_space, source_width, splice, strip_subset_tag,
+    type3_faces, type3_glyph, write_type3_glyphs,
 };
+use pdfcraft_fonts::installed::{FontClass, InstalledFace, InstalledFonts, Match};
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
 // A glyph budget worth 64 full batches (15,360 glyphs with the production batch size).
@@ -33,6 +35,14 @@ struct FontResolver<'a> {
     metrics: &'a mut std::collections::BTreeMap<String, Metrics>,
     full_faces: HashMap<String, String>,
     programs: HashMap<String, Option<std::sync::Arc<Vec<u8>>>>,
+    /// The fonts installed on this computer, read when a letter is first missing.
+    installed: Option<std::sync::Arc<InstalledFonts>>,
+    /// The installed faces that may stand in for a source font (its `/BaseFont`, bold, italic).
+    candidates: HashMap<(String, bool, bool), Vec<(InstalledFace, Match)>>,
+    /// The resources of embedded installed faces: the face's name and whether it is the same font.
+    installed_resources: HashMap<String, (String, Match)>,
+    /// What stood in for which font.
+    substitutes: Vec<FontSubstitute>,
 }
 
 impl FontResolver<'_> {
@@ -89,6 +99,41 @@ impl FontResolver<'_> {
         Ok(name)
     }
 
+    /// An installed font for `ch` (`text`), which `source`'s font and the file's other fonts of
+    /// that face can't show: the same font installed on this computer, else the closest installed
+    /// font of the same kind. It is embedded whole, once per edit (and reused from the page when
+    /// the file has it already), and what stood in is noted.
+    fn installed_font(&mut self, source: &TextLine, ch: char, text: &str) -> Result<Option<String>, EditError> {
+        let installed = self.installed.get_or_insert_with(installed_fonts).clone();
+        if installed.is_empty() {
+            return Ok(None);
+        }
+        let key = (source.base_font.clone(), source.bold, source.italic);
+        if !self.candidates.contains_key(&key) {
+            let class = source_class(self.doc, self.fonts, source);
+            let found = installed.candidates(&source.base_font, source.bold, source.italic, class).into_iter().map(|(f, m)| (f.clone(), m)).collect();
+            self.candidates.insert(key.clone(), found);
+        }
+        let candidates = self.candidates.get(&key).cloned().unwrap_or_default();
+        for (face, matched) in candidates {
+            let Some(bytes) = face.bytes() else { continue };
+            if !pdfcraft_fonts::embedding::covers(&bytes, text) {
+                continue;
+            }
+            // A face the engine won't embed is passed over for the next one.
+            let Ok(name) =
+                self.embed_face(format!("installed {}", face.path.display()), &bytes, &face.postscript, "the installed font could not be loaded")
+            else {
+                continue;
+            };
+            let kind = if matched == Match::Same { SubstituteKind::SameFontInstalled } else { SubstituteKind::OtherInstalledFont };
+            note_substitute(&mut self.substitutes, &source.base_font, &face.postscript, kind, ch);
+            self.installed_resources.insert(name.clone(), (face.postscript.clone(), matched));
+            return Ok(Some(name));
+        }
+        Ok(None)
+    }
+
     fn substitute_font(&mut self, source: &TextLine) -> String {
         let family = source_family(&source.base_font);
         let base = family.base_font(source.bold, source.italic);
@@ -99,8 +144,40 @@ impl FontResolver<'_> {
         font.set(b"BaseFont".to_vec(), Object::name(base));
         font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
         self.metrics.entry(name.clone()).or_insert_with(|| Metrics::from_dict(self.doc, &font));
-        self.fonts.set(name.clone().into_bytes(), Object::Dict(font));
+        set_standard_font(self.doc, self.fonts, &name, font);
         name
+    }
+}
+
+/// The kind of letters `source`'s font has, for choosing an installed stand-in of that kind:
+/// from its name when the name says (`Times`, `Arial`, `Courier`), else from its font
+/// descriptor's flags (fixed pitch, serif), else sans-serif.
+fn source_class(doc: &Document, fonts: &Dict, source: &TextLine) -> FontClass {
+    // The family part only: `Roman` after the dash is a weight (`FrutigerLT-Roman`), not a serif.
+    let family = strip_subset_tag(&source.base_font).split([',', '-']).next().unwrap_or_default();
+    let name = family.to_ascii_lowercase();
+    match source_family(family) {
+        crate::added::Family::Courier => return FontClass::Mono,
+        crate::added::Family::Times => return FontClass::Serif,
+        _ if ["sans", "arial", "helvetica", "gothic", "verdana", "tahoma", "calibri", "segoe"].iter().any(|w| name.contains(w)) => {
+            return FontClass::Sans;
+        }
+        _ => {}
+    }
+    let font = fonts.get(source.font.as_bytes()).and_then(|f| doc.dict(f));
+    let descriptor = font.as_ref().and_then(|f| {
+        f.get(b"FontDescriptor").and_then(|d| doc.dict(d)).or_else(|| {
+            let descendant = doc.resolve(f.get(b"DescendantFonts")?).as_array()?.first()?.clone();
+            doc.dict(&descendant)?.get(b"FontDescriptor").and_then(|d| doc.dict(d))
+        })
+    });
+    let flags = descriptor.and_then(|d| d.get(b"Flags").and_then(|f| doc.resolve(f).as_int())).unwrap_or(0);
+    if flags & 1 != 0 {
+        FontClass::Mono
+    } else if flags & 2 != 0 {
+        FontClass::Serif
+    } else {
+        FontClass::Sans
     }
 }
 
@@ -126,6 +203,7 @@ const MAX_THAI_PROGRAMS: usize = 64 << 20;
 struct PreparedCharacters {
     values: Vec<StyledChar>,
     substituted: Option<String>,
+    fonts: Vec<FontSubstitute>,
     thai: ThaiShaping,
 }
 
@@ -171,7 +249,19 @@ impl CharacterPreparation<'_> {
         let mut chars = Vec::new();
         let mut substituted = None;
         let mut fallback = FallbackBuilder::new(max_glyphs);
-        let mut resolver = FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new() };
+        // Each character drawn with the built-in outlines: its source font, itself, its position.
+        let mut builtin: Vec<(String, char, usize)> = Vec::new();
+        let mut resolver = FontResolver {
+            doc,
+            fonts,
+            metrics,
+            full_faces: HashMap::new(),
+            programs: HashMap::new(),
+            installed: None,
+            candidates: HashMap::new(),
+            installed_resources: HashMap::new(),
+            substitutes: Vec::new(),
+        };
         for (range, index) in spans {
             let source = lines.get(index).unwrap_or(first);
             let span = draft.get(range.clone()).unwrap_or_default();
@@ -279,18 +369,33 @@ impl CharacterPreparation<'_> {
                 } else if let Some(name) = &existing_thai {
                     name.clone()
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
+                    // A face embedded earlier in this edit for a letter the source lacked, found
+                    // again as a font of the page: it still stands in for the source.
+                    if let Some((used, matched)) = resolver.installed_resources.get(&name).filter(|_| name != source.font).cloned() {
+                        let kind = if matched == Match::Same { SubstituteKind::SameFontInstalled } else { SubstituteKind::OtherInstalledFont };
+                        note_substitute(&mut resolver.substitutes, &source.base_font, &used, kind, ch);
+                    }
+                    name
+                } else if let Some(name) = resolver.installed_font(source, ch, &text)? {
+                    substituted = resolver.substitutes.last().map(|s| s.used.clone());
                     name
                 } else if needs_type3(&text) {
+                    builtin.push((source.base_font.clone(), ch, chars.len()));
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {
                     let name = resolver.substitute_font(source);
-                    substituted = Some(source_family(&source.base_font).base_font(source.bold, source.italic).to_owned());
+                    let used = source_family(&source.base_font).base_font(source.bold, source.italic).to_owned();
+                    note_substitute(&mut resolver.substitutes, &source.base_font, &used, SubstituteKind::BuiltIn, ch);
+                    substituted = Some(used);
                     name
                 };
                 chars.push((ch, index, name));
             }
         }
+        let mut substitutes = std::mem::take(&mut resolver.substitutes);
         drop(resolver);
+        // The letters drawn with the built-in outlines, by the face that drew each.
+        let mut outlined: HashMap<usize, (String, char)> = builtin.into_iter().map(|(base, ch, at)| (at, (base, ch))).collect();
         for group in fallback.groups {
             let written = write_type3_glyphs(doc, fonts, group.face, false, group.glyphs, fallback.per_font);
             for name in &written.names {
@@ -301,13 +406,16 @@ impl CharacterPreparation<'_> {
                 metrics.insert(name.clone(), Metrics::from_dict(doc, &font));
             }
             for position in group.positions {
+                if let Some((base, ch)) = outlined.remove(&position) {
+                    note_substitute(&mut substitutes, &base, written.family, SubstituteKind::BuiltIn, ch);
+                }
                 let item = chars.get_mut(position).ok_or_else(|| EditError::Invalid("the fallback character is missing".into()))?;
                 let (font, _) = written.codes.get(&item.0).ok_or_else(|| EditError::Invalid("the fallback glyph is missing".into()))?;
                 item.2 = written.names.get(*font).cloned().ok_or_else(|| EditError::Invalid("the fallback font is missing".into()))?;
             }
             substituted = Some(written.family.to_owned());
         }
-        Ok(PreparedCharacters { values: chars, substituted, thai })
+        Ok(PreparedCharacters { values: chars, substituted, fonts: substitutes, thai })
     }
 }
 
@@ -1948,7 +2056,7 @@ pub(crate) fn rewrite_styled_block(
     let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let draft = replacement_text(block, text, style)?;
     if has_no_effective_style_change(block, draft, style) {
-        return Ok(LineEdit { substituted: None });
+        return Ok(LineEdit::default());
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
@@ -1986,6 +2094,7 @@ pub(crate) fn rewrite_styled_block(
     let thai = prepared.thai;
     let chars = prepared.values;
     let substituted = prepared.substituted;
+    let prepared_fonts = prepared.fonts;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
         overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
@@ -2313,7 +2422,7 @@ pub(crate) fn rewrite_styled_block(
         d.set(b"Resources".to_vec(), Object::Dict(res));
     })?;
     crate::draw_on_top(doc, &p, o.ctm, &on_top)?;
-    Ok(LineEdit { substituted })
+    Ok(LineEdit { substituted, fonts: prepared_fonts })
 }
 
 #[cfg(test)]

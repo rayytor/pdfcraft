@@ -15,10 +15,80 @@ use super::{
 };
 
 /// What replacing a line did.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct LineEdit {
     /// `Some(font)` when the line's font couldn't show the new text and Helvetica was used.
     pub substituted: Option<String>,
+    /// Each font of the paragraph that lacked a letter of the new text, and the font that drew
+    /// that letter instead (the paragraph rewrite fills this in; see [`FontSubstitute`]).
+    pub fonts: Vec<FontSubstitute>,
+}
+
+/// A paragraph font couldn't show some typed letters (its embedded subset lacks them), so
+/// another font drew those letters. Letters the paragraph's font has keep that font.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontSubstitute {
+    /// The paragraph's font, without its subset tag (`TimesNewRomanPSMT`).
+    pub requested: String,
+    /// The font the letters were drawn with: an installed font's PostScript name
+    /// (`TimesNewRomanPSMT`, `LiberationSerif`), or the built-in stand-in (`Inter`, `Times-Roman`).
+    pub used: String,
+    pub kind: SubstituteKind,
+    /// The letters drawn with it, each once, in order of first appearance.
+    pub chars: String,
+}
+
+/// What kind of font drew the letters the paragraph's font lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubstituteKind {
+    /// The same font (family and style), installed on this computer, embedded into the file:
+    /// the letters look like the text around them.
+    SameFontInstalled,
+    /// No installed font matches: the closest installed font of the same kind (serif,
+    /// sans-serif or monospaced, bold and italic kept), embedded into the file. It looks different.
+    OtherInstalledFont,
+    /// No installed font could draw the letters: PdfCraft's built-in stand-in (its bundled
+    /// outlines, or a standard PDF font the viewer supplies). It looks different.
+    BuiltIn,
+}
+
+impl SubstituteKind {
+    /// Whether the letters look different from the text around them (a warning is due).
+    pub fn differs(self) -> bool {
+        self != SubstituteKind::SameFontInstalled
+    }
+}
+
+/// Adds `ch`, drawn in `used` for `requested`, to `list`: one entry per pair of fonts.
+pub(crate) fn note_substitute(list: &mut Vec<FontSubstitute>, requested: &str, used: &str, kind: SubstituteKind, ch: char) {
+    let requested = super::strip_subset_tag(requested);
+    match list.iter_mut().find(|s| s.requested == requested && s.used == used) {
+        Some(s) => {
+            if !s.chars.contains(ch) {
+                s.chars.push(ch);
+            }
+        }
+        None => list.push(FontSubstitute { requested: requested.to_owned(), used: used.to_owned(), kind, chars: ch.to_string() }),
+    }
+}
+
+/// The fonts installed on this computer that may complete a paragraph font. Unit tests see none
+/// unless they set some ([`TEST_INSTALLED_FONTS`]), so they don't depend on this computer's fonts.
+pub(crate) fn installed_fonts() -> std::sync::Arc<pdfcraft_fonts::installed::InstalledFonts> {
+    #[cfg(test)]
+    {
+        TEST_INSTALLED_FONTS.with(|f| f.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        pdfcraft_fonts::installed::InstalledFonts::system()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The installed fonts [`installed_fonts`] gives on this test's thread.
+    pub(crate) static TEST_INSTALLED_FONTS: std::cell::RefCell<std::sync::Arc<pdfcraft_fonts::installed::InstalledFonts>> = Default::default();
 }
 
 /// Replace the text of line `line` (an index into [`text_lines`]) on `page` with `text`.
@@ -126,7 +196,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 f.set(b"Subtype".to_vec(), Object::name("Type1"));
                 f.set(b"BaseFont".to_vec(), Object::name(base));
                 f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-                fonts_res.set(substitute_name.into_bytes(), Object::Dict(f));
+                set_standard_font(doc, &mut fonts_res, &substitute_name, f);
             }
         }
     }
@@ -158,7 +228,19 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
             d.set(b"Resources".to_vec(), Object::Dict(res));
         }
     })?;
-    Ok(LineEdit { substituted })
+    Ok(LineEdit { substituted, ..Default::default() })
+}
+
+/// Puts the standard-font dictionary `font` in `fonts_res` as `name`: as an object of its own, not
+/// a dictionary inside the resources, since readers that list a page's fonts by object (Poppler's
+/// `pdffonts`) fail on a font without a number. An object of the page with that dictionary already
+/// is kept.
+pub(crate) fn set_standard_font(doc: &mut Document, fonts_res: &mut Dict, name: &str, font: Dict) {
+    let same = fonts_res.get(name.as_bytes()).is_some_and(|f| matches!(f, Object::Ref(_)) && doc.dict(f).is_some_and(|d| d == font));
+    if !same {
+        let font = Object::Ref(doc.add(Object::Dict(font)));
+        fonts_res.set(name.as_bytes().to_vec(), font);
+    }
 }
 
 /// The size of the last `Tf` before operator `at`.
@@ -278,6 +360,7 @@ fn choose_rewrite_path(
     let source_requires_styled_path = has_special_text
         || registered_face
         || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
+        || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || has_multiple_runs
         || indented;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
@@ -288,6 +371,19 @@ fn choose_rewrite_path(
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
     })
+}
+
+/// Whether `text` has letters `line`'s font can't show and this computer has fonts installed
+/// that may draw them: the styled rewrite looks there for the same font (or the closest one)
+/// and keeps the letters the source font has in it, where the single-style rewrite would set
+/// them in a built-in stand-in.
+fn installed_may_complete(doc: &Document, fonts: &Dict, line: &TextLine, text: &str) -> bool {
+    let Some(metrics) = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|f| Metrics::from_dict(doc, &f)) else {
+        return false;
+    };
+    let mut seen = HashSet::new();
+    let missing = text.chars().filter(|c| !c.is_whitespace() && !row_break(*c) && seen.insert(*c)).any(|c| !source_encodes(&metrics, &c.to_string()));
+    missing && !installed_fonts().is_empty()
 }
 
 /// The source line `index` (into the page's lines) of `block`, among its `members` (in the order of `block.lines`).
@@ -446,7 +542,7 @@ struct FontInputs<'a> {
     family_requested: bool,
 }
 
-fn choose_font(inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoice, EditError> {
+fn choose_font(doc: &mut Document, inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoice, EditError> {
     if let Some(m) = inputs.source.cloned() {
         let name = inputs.font_name.to_owned();
         return Ok(FontChoice {
@@ -475,7 +571,7 @@ fn choose_font(inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoi
     // Named after its face, as the line and region rewrites name theirs: one name for every
     // stand-in would repoint the paragraphs set in an earlier one at this face (#4280).
     let name = format!("PCEd{}", base.replace('-', ""));
-    fonts_res.set(name.clone().into_bytes(), Object::Dict(f));
+    set_standard_font(doc, fonts_res, &name, f);
     let substituted = (!inputs.family_requested).then(|| base.to_string());
     let shown = name.clone();
     Ok(FontChoice {
@@ -1021,6 +1117,7 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { right_edge } else { width };
     let wrapped = wrap(&text, width + 0.5, |s| advance.of(s));
     let font = choose_font(
+        doc,
         &FontInputs {
             source: source_metrics,
             type3: type3.as_ref(),
@@ -1111,7 +1208,16 @@ pub(crate) fn rewrite_block_from(
         }
     })?;
     crate::draw_on_top(doc, &p, emit.ctm, &on_top)?;
-    Ok(LineEdit { substituted: font.substituted })
+    // The letters the paragraph's font couldn't show, and the stand-in that drew them.
+    let mut fonts = Vec::new();
+    if let Some(used) = &font.substituted {
+        let used = used.strip_suffix(" Type3").unwrap_or(used);
+        let lacking = |ch: &char| !ch.is_whitespace() && !source_chars.contains(ch);
+        for ch in flat.chars().filter(lacking) {
+            note_substitute(&mut fonts, &b.base_font, used, SubstituteKind::BuiltIn, ch);
+        }
+    }
+    Ok(LineEdit { substituted: font.substituted, fonts })
 }
 
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a

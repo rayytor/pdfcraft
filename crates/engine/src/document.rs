@@ -99,6 +99,32 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// A paragraph's font lacked letters the edit typed, and another font drew them (see
+    /// [`FontNotice`]); one notice per paragraph font and stand-in.
+    FontSubstitute(FontNotice),
+}
+
+/// Letters typed into paragraph `block` of `page` (0-based, as in
+/// [`Edit::EditTextBlock`](crate::Edit::EditTextBlock)) that the paragraph's font
+/// (`substitute.requested`) can't show were drawn with `substitute.used`. When
+/// `substitute.kind.differs()` they look different from the text around them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontNotice {
+    pub page: usize,
+    pub block: usize,
+    pub substitute: pdfcraft_edit::FontSubstitute,
+}
+
+impl std::fmt::Display for FontNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = &self.substitute;
+        let how = match s.kind {
+            pdfcraft_edit::SubstituteKind::SameFontInstalled => "the same font, installed on this computer, now embedded in the file",
+            pdfcraft_edit::SubstituteKind::OtherInstalledFont => "a different font: the paragraph's font isn't installed on this computer",
+            pdfcraft_edit::SubstituteKind::BuiltIn => "a different, built-in font: no installed font could draw them",
+        };
+        write!(f, "page {}: {} lacks \"{}\", drawn with {} ({how})", self.page + 1, s.requested, s.chars, s.used)
+    }
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -111,6 +137,7 @@ impl std::fmt::Display for EditNotice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EditNotice::Undrawn(n) => n.fmt(f),
+            EditNotice::FontSubstitute(n) => n.fmt(f),
             EditNotice::BackdropsLeftOff { pages } => {
                 let (which, own) = if pages.len() == 1 { ("page", "its") } else { ("pages", "their") };
                 write!(
@@ -267,6 +294,19 @@ impl Document {
             EditNotice::RedactionIdentification(id) => Some(*id),
             _ => None,
         })
+    }
+
+    /// The fonts the last edit used for letters a paragraph's font lacked
+    /// ([`EditNotice::FontSubstitute`]), in the order they were first needed; empty when the
+    /// paragraph's own fonts drew every letter.
+    pub fn font_substitutes(&self) -> Vec<FontNotice> {
+        self.edit_notices
+            .iter()
+            .filter_map(|n| match n {
+                EditNotice::FontSubstitute(f) => Some(f.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// How the document opens (Document Properties ▸ Initial View).

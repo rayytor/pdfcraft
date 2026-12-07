@@ -331,6 +331,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        // Letters a paragraph's font lacked, and the font that drew them.
+        notices.extend(std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);

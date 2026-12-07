@@ -1,11 +1,11 @@
 //! Geometry-based regions and mixed-style rewriting of existing text.
 
 use super::{
-    BlockStyle, CraftFont, Dict, Document, EditError, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
-    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    kept_words, needs_type3, no_fallback_font, no_glyph_for, page_dict, paragraph_separator, reveal_ops, rewritten_contents, row_break,
-    same_base_font, same_font, source_encodes, source_family, source_program, source_show, source_space, source_width, splice, strip_subset_tag,
-    type3_faces, type3_glyph, union, word_lines, write_type3_glyphs,
+    BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
+    Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
+    installed_fonts, japanese_glyph_from, kept_words, needs_type3, no_fallback_font, no_glyph_for, note_substitute, page_dict, paragraph_separator,
+    reveal_ops, rewritten_contents, row_break, same_base_font, same_font, set_standard_font, source_encodes, source_family, source_program,
+    source_show, source_space, source_width, splice, strip_subset_tag, type3_faces, type3_glyph, union, word_lines, write_type3_glyphs,
 };
 
 #[path = "text_regions/grouping.rs"]

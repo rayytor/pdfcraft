@@ -1,0 +1,141 @@
+//! Letters a paragraph's font lacks come from the same font installed on the computer, else
+//! from the closest installed font of the same kind, embedded either way, and the edit says
+//! which font stood in. The "installed" fonts here are the repository's own (`assets/fonts`:
+//! Inter, JetBrains Mono), so the tests don't depend on this computer's fonts.
+
+use super::*;
+use crate::text::{FontSubstitute, SubstituteKind, TEST_INSTALLED_FONTS};
+use pdfcraft_fonts::installed::InstalledFonts;
+
+/// A page with one paragraph, "Hello world here", in `/F1`: a WinAnsi TrueType font named
+/// `base_font`, not embedded, every glyph half an em wide.
+fn page_in(base_font: &str) -> Document {
+    let widths = vec!["500"; 224].join(" ");
+    let content = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello world here) Tj ET";
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{base_font} /FirstChar 32 /LastChar 255 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+        ),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Runs `f` with the repository's fonts as this thread's installed fonts (or none).
+fn with_installed<T>(repository_fonts: bool, f: impl FnOnce() -> T) -> T {
+    let fonts = if repository_fonts {
+        InstalledFonts::scan(&[std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts")])
+    } else {
+        InstalledFonts::default()
+    };
+    TEST_INSTALLED_FONTS.with(|t| *t.borrow_mut() = Arc::new(fonts));
+    let out = f();
+    TEST_INSTALLED_FONTS.with(|t| *t.borrow_mut() = Default::default());
+    out
+}
+
+/// The page's font resources: name, `/Subtype`, `/BaseFont`, and whether it is an object of its own.
+fn page_fonts_of(doc: &Document) -> Vec<(String, String, String, bool)> {
+    let page = &pdfcraft_model::pages(doc)[0];
+    let resources = doc.dict(page.dict.get(b"Resources").unwrap()).unwrap();
+    let fonts = doc.dict(resources.get(b"Font").unwrap()).unwrap();
+    fonts
+        .iter()
+        .map(|(name, font)| {
+            let d = doc.dict(font).unwrap();
+            let text = |key: &[u8]| String::from_utf8_lossy(d.name(key).unwrap_or_default()).into_owned();
+            (String::from_utf8_lossy(name).into_owned(), text(b"Subtype"), text(b"BaseFont"), matches!(font, Object::Ref(_)))
+        })
+        .collect()
+}
+
+fn edit(doc: &mut Document, text: &str) -> LineEdit {
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    rewrite_block(doc, 0, 0, Some(text), &style).unwrap()
+}
+
+#[test]
+fn a_letter_the_font_lacks_comes_from_the_same_font_installed_and_is_embedded() {
+    let mut doc = page_in("ABCDEF+Inter-Regular");
+    let result = with_installed(true, || edit(&mut doc, "Hello şeker world here"));
+    assert_eq!(
+        result.fonts,
+        vec![FontSubstitute {
+            requested: "Inter-Regular".into(),
+            used: "Inter-Regular".into(),
+            kind: SubstituteKind::SameFontInstalled,
+            chars: "ş".into()
+        }]
+    );
+    assert!(!result.fonts[0].kind.differs());
+    let fonts = page_fonts_of(&doc);
+    assert!(fonts.iter().any(|(_, subtype, base, own)| subtype == "Type0" && base == "Inter-Regular" && *own), "{fonts:?}");
+    // The letters the paragraph's font has stay in it.
+    let text = text_lines(&doc, 0).unwrap();
+    assert_eq!(text.iter().map(|l| l.text.as_str()).collect::<String>().replace(' ', ""), "Helloşekerworldhere");
+    assert!(text.iter().any(|l| l.font == "F1"), "{text:?}");
+}
+
+#[test]
+fn the_same_font_is_embedded_once_and_found_again_after_saving() {
+    let mut doc = page_in("ABCDEF+Inter-Regular");
+    with_installed(true, || edit(&mut doc, "Hello şeker world here"));
+    let mut saved = reopen(&doc);
+    let again = with_installed(true, || edit(&mut saved, "Hello şeker ğüzel world here"));
+    let type0: Vec<_> = page_fonts_of(&saved).into_iter().filter(|(_, subtype, _, _)| subtype == "Type0").collect();
+    assert_eq!(type0.len(), 1, "the embedded face is reused: {type0:?}");
+    let programs = saved.scan_objects().filter(|(_, o)| matches!(&**o, Object::Stream(s) if s.dict.get(b"PCFullFont").is_some())).count();
+    assert_eq!(programs, 1, "one copy of the program");
+    assert!(again.fonts.iter().all(|f| f.kind == SubstituteKind::SameFontInstalled), "{:?}", again.fonts);
+}
+
+#[test]
+fn a_font_not_installed_takes_the_closest_installed_one_of_its_kind_and_says_so() {
+    let mut doc = page_in("ABCDEF+FrutigerLT-Roman");
+    let result = with_installed(true, || edit(&mut doc, "Hello şeker world here"));
+    assert_eq!(result.fonts.len(), 1, "{:?}", result.fonts);
+    let f = &result.fonts[0];
+    assert_eq!((f.requested.as_str(), f.used.as_str(), f.kind), ("FrutigerLT-Roman", "Inter-Regular", SubstituteKind::OtherInstalledFont));
+    assert!(f.kind.differs());
+    let fonts = page_fonts_of(&doc);
+    assert!(fonts.iter().all(|(_, _, _, own)| *own), "every font is an object of its own: {fonts:?}");
+}
+
+#[test]
+fn a_monospaced_font_takes_a_monospaced_stand_in() {
+    let mut doc = page_in("ABCDEF+CourierNewPSMT");
+    let result = with_installed(true, || edit(&mut doc, "Hello şeker world here"));
+    assert_eq!(result.fonts.first().map(|f| (f.used.as_str(), f.kind)), Some(("JetBrainsMono-Regular", SubstituteKind::OtherInstalledFont)));
+}
+
+#[test]
+fn with_no_installed_font_the_built_in_stand_in_is_used_and_said() {
+    let mut doc = page_in("ABCDEF+Inter-Regular");
+    let result = with_installed(false, || edit(&mut doc, "Hello şeker world here"));
+    assert_eq!(result.fonts.len(), 1, "{:?}", result.fonts);
+    assert_eq!((result.fonts[0].kind, result.fonts[0].chars.as_str()), (SubstituteKind::BuiltIn, "ş"));
+}
+
+#[test]
+fn letters_the_font_has_add_no_font_and_report_nothing() {
+    let mut doc = page_in("ABCDEF+Inter-Regular");
+    let before = page_fonts_of(&doc);
+    let result = with_installed(true, || edit(&mut doc, "Hello wide world here"));
+    assert!(result.fonts.is_empty(), "{:?}", result.fonts);
+    assert_eq!(page_fonts_of(&doc), before);
+}
