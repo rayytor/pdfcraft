@@ -36,6 +36,41 @@ fn page_in(base_font: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
+/// A page showing `content` with `/F1` and `/F2`, two font objects of one font (`ABCDEF+Times`):
+/// `/F1` a WinAnsi TrueType font, `/F2` a two-byte (Type 0) one whose code 1 is `ğ`, as a lesson
+/// book keeps its Turkish letters.
+fn two_subsets_page(content: &str) -> Document {
+    let widths = vec!["500"; 224].join(" ");
+    let font = format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 255 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+    );
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        font,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Times /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>".into(),
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Times /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [1 [500]] /DW 500 >>".into(),
+        format!("<< /Length {} >>\nstream\n{TO_UNICODE}\nendstream", TO_UNICODE.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+const TO_UNICODE: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <011F> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+
 /// Runs `f` with the repository's fonts as this thread's installed fonts (or none).
 fn with_installed<T>(repository_fonts: bool, f: impl FnOnce() -> T) -> T {
     let fonts = if repository_fonts {
@@ -138,4 +173,32 @@ fn letters_the_font_has_add_no_font_and_report_nothing() {
     let result = with_installed(true, || edit(&mut doc, "Hello wide world here"));
     assert!(result.fonts.is_empty(), "{:?}", result.fonts);
     assert_eq!(page_fonts_of(&doc), before);
+}
+
+#[test]
+fn rows_a_rewrite_set_a_hair_narrower_or_wider_stay_one_paragraph() {
+    // Each run of a rewritten paragraph is scaled to keep its source run's width (`Tz` 99.97,
+    // 100.01): read back, the rows are still one paragraph. Rows set really narrower are not.
+    let rows = |a: &str, b: &str| {
+        format!("BT /F1 10 Tf {a} Tz 1 0 0 1 72 700 Tm (aaaa bbbb cccc) Tj ET BT /F1 10 Tf {b} Tz 1 0 0 1 72 688 Tm (dddd eeee ffff) Tj ET")
+    };
+    let hair = two_subsets_page(&rows("100.0136", "99.9706"));
+    assert_eq!(text_blocks(&hair, 0).unwrap().len(), 1, "{:?}", text_blocks(&hair, 0).unwrap());
+    let condensed = two_subsets_page(&rows("100", "80"));
+    assert_eq!(text_blocks(&condensed, 0).unwrap().len(), 2);
+}
+
+#[test]
+fn a_word_continued_in_another_font_object_of_its_face_stays_in_its_row() {
+    // "gençli" in one subset, "ğ" in another, "i!" in the first again, each in a text object of
+    // its own and touching, as a rewrite writes a word whose letters two subsets hold (a justified
+    // row's word spacing set only where there are spaces).
+    let content = "BT /F1 10 Tf 0.05 Tw 1 0 0 1 72 700 Tm (Ey gencli) Tj ET BT /F2 10 Tf 0 Tw 1 0 0 1 117.05 700 Tm <0001> Tj ET \
+                   BT /F1 10 Tf 0.05 Tw 1 0 0 1 122.05 700 Tm (i! Birinci) Tj ET";
+    let doc = two_subsets_page(content);
+    let runs = text_lines(&doc, 0).unwrap();
+    assert_eq!(runs.len(), 3, "three runs: {runs:?}");
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].text.trim(), "Ey gencliği! Birinci");
 }

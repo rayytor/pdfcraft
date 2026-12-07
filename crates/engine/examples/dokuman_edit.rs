@@ -22,7 +22,8 @@
 //! the previous draft, apply the next. Without it the final text is applied once.
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
 //! decides how far `push_below` moves the text below).
-//! `list` prints each paragraph's number, box, font, size and the start of its text.
+//! `list` prints each paragraph's number, box, font, size and the start of its text; `lines`
+//! (same arguments) each text run's font, style, size, box and text.
 //! `edit` prints each `font:` the edit drew missing letters with (`Document::font_substitutes`).
 
 use std::sync::Arc;
@@ -38,7 +39,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: list IN PAGE | edit IN PAGE PARA OUT OP [--typed]";
+    let usage = "usage: list IN PAGE | lines IN PAGE | edit IN PAGE PARA OUT OP [--typed]";
     let cmd = args.first().ok_or(usage)?;
     let path = args.get(1).ok_or(usage)?;
     let page: usize = args.get(2).ok_or(usage)?.parse::<usize>().map_err(|e| e.to_string())?.checked_sub(1).ok_or("pages count from 1")?;
@@ -61,6 +62,16 @@ fn run() -> Result<(), String> {
                     b.size,
                     b.rows.len(),
                     start.replace('\n', "⏎")
+                );
+            }
+            Ok(())
+        }
+        "lines" => {
+            // Each text line (run) of the page: font resource, /BaseFont, bold, italic, size, box, text.
+            for (i, l) in session.get(id).ok_or("gone")?.text_lines(page).iter().enumerate() {
+                println!(
+                    "{i:4} {} {} b={} i={} {:.2} [{:.1} {:.1} {:.1} {:.1}] {:?}",
+                    l.font, l.base_font, l.bold, l.italic, l.size, l.rect[0], l.rect[1], l.rect[2], l.rect[3], l.text
                 );
             }
             Ok(())

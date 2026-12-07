@@ -337,10 +337,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join, and
                 // so does a hyphen drawn in a text object of its own after the word a row wrap
-                // splits (InDesign), which is no label.
+                // splits (InDesign), which is no label. Nor is a word whose letters come from two
+                // font objects of one face (two subsets, or a face added for letters a subset
+                // lacks), each in a text object of its own as a rewrite writes them.
                 && (prev.origin.bt_op == line.origin.bt_op
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
+                    || prev.font != line.font
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace)
                     || is_hyphen(&line.text))
@@ -426,8 +429,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
-                // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                // The rewrite sets every row in the first one's horizontal scale. A rewrite of
+                // its own sets each run a hair narrower or wider (`Tz` 99.97, 100.01) to keep the
+                // width its source run had; rows that differ by that little are one paragraph.
+                && (prev.origin.state.scale - first.origin.state.scale).abs() <= prev.origin.state.scale.abs().max(first.origin.state.scale.abs()) * 0.005
                 && aligned
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
                 && gap > first.size.min(prev.size) * 0.8
