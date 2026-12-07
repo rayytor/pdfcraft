@@ -22,6 +22,7 @@
 //! the previous draft, apply the next. Without it the final text is applied once.
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
 //! decides how far `push_below` moves the text below).
+//! `dump IN PAGE [LAST]` prints every paragraph's whole reflow text, pages PAGE to LAST.
 //! `list` prints each paragraph's number, box, font, size and the start of its text; `lines`
 //! (same arguments) each text run's font, style, size, box and text.
 //! `edit` prints each `font:` the edit drew missing letters with (`Document::font_substitutes`).
@@ -63,6 +64,28 @@ fn run() -> Result<(), String> {
                     b.rows.len(),
                     start.replace('\n', "⏎")
                 );
+            }
+            Ok(())
+        }
+        "dump" => {
+            // Every paragraph's whole reflow text, pages PAGE to LAST (default: PAGE), a hard
+            // line end shown as ⏎: what a rewrap keeps and what it rejoins.
+            let last: usize = args.get(3).map_or(Ok(page + 1), |a| a.parse::<usize>()).map_err(|e| e.to_string())?;
+            let doc = session.get(id).ok_or("gone")?;
+            for p in page..last.min(doc.info.pages.len()) {
+                for (i, b) in doc.text_blocks(p).iter().enumerate() {
+                    println!(
+                        "p{} {:3} rows={} [{:.1} {:.1} {:.1} {:.1}] | {}",
+                        p + 1,
+                        i + 1,
+                        b.rows.len(),
+                        b.rect[0],
+                        b.rect[1],
+                        b.rect[2],
+                        b.rect[3],
+                        b.reflow_text.replace('\n', "⏎")
+                    );
+                }
             }
             Ok(())
         }
