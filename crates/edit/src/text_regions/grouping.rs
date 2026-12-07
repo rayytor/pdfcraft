@@ -519,6 +519,12 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
                 // the source recorded it; a line already ending in whitespace is left alone so a
                 // row whose own text kept a trailing space isn't doubled.
                 Some(gap) if !out.ends_with(char::is_whitespace) => out.push_str(&" ".repeat(gap)),
+                // Spaces a row ends in are one word gap when the text rejoins: a row drawn with
+                // two after its last word showed them in the middle of a row once re-wrapped.
+                Some(gap) if out.ends_with("  ") => {
+                    out.truncate(out.trim_end_matches(' ').len());
+                    out.push_str(&" ".repeat(gap.max(1)));
+                }
                 Some(_) => {}
                 None => out.push('\n'),
             }

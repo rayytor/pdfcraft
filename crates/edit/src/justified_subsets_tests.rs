@@ -395,3 +395,23 @@ fn rows_the_edit_does_not_reach_keep_the_source_wraps_and_hyphens() {
     let doc = reopen(&doc);
     assert_eq!(row_texts(&doc), ["aaaaa bbbbb zzzzz", "yyyyy xxxxx ccccc dddd", "eeeee", "fffff ggggg hhhhh ii-", "iii jjjjj"]);
 }
+
+/// A row drawn with two spaces after its last word: the reflow text has one there, so a re-wrap
+/// that puts the next word on the same row doesn't show a double gap, and the row is still kept as
+/// it was when the edit is elsewhere.
+#[test]
+fn spaces_a_row_ends_in_are_one_word_gap_in_the_reflow_text() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaaa bbbbb ccccc dddd  ) Tj 1 0 0 1 72 688 Tm (eeeee fffff ggggg hhhhh) Tj ET";
+    let source = fonts_page(content);
+    let text = text::text_blocks(&source, 0).unwrap()[0].reflow_text.clone();
+    assert_eq!(text, "aaaaa bbbbb ccccc dddd eeeee fffff ggggg hhhhh");
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    let mut doc = source.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&text.replacen("hhhhh", "hhhhh i", 1)), &style).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(row_ends(&doc)[0], row_ends(&source)[0], "the first row is kept");
+    let mut doc = source.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&text.replacen("aaaaa ", "", 1)), &style).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(row_texts(&doc), ["bbbbb ccccc dddd eeeee", "fffff ggggg hhhhh"]);
+}

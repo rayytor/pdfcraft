@@ -1529,6 +1529,9 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
             (i, j) = (i + 1, j + 1);
         } else if a == '\n' && i > 0 && old.get(i - 1) == Some(&' ') {
             i += 1;
+        } else if a == ' ' && i > 0 && old.get(i - 1) == Some(&' ') && ends_row(&old, i) {
+            // More spaces than one at the end of a row, which the reflow text has as one.
+            i += 1;
         } else if a == '-' && old.get(i + 1) == Some(&'\n') {
             i += 2;
         } else {
@@ -1544,6 +1547,8 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
             (i, j) = (i - 1, j - 1);
         } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ') {
             i -= 1;
+        } else if a == ' ' && old.get(i) == Some(&' ') && ends_row(&old, i - 1) {
+            i -= 1;
         } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&'-') && i - 2 >= front_old {
             i -= 2;
         } else if a == '\n' && b == ' ' {
@@ -1554,6 +1559,11 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         }
     }
     (map, front_new, j)
+}
+
+/// Whether `text` from `at` on is spaces up to a row's end.
+fn ends_row(text: &[char], at: usize) -> bool {
+    text.get(at..).unwrap_or_default().iter().take_while(|c| **c != '\n').all(|c| *c == ' ')
 }
 
 /// The source's rows as ranges of the paragraph's editor text, if they are the block's rows.
