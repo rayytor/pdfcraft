@@ -198,3 +198,22 @@ fn a_mark_drawn_raised_stays_raised_when_the_row_is_rewritten() {
     assert!((mark.baseline()[1] - row.baseline()[1] - 4.0).abs() < 0.01, "{lines:?}");
     assert!(mark.rect[0] > 157.0 + 20.0, "{lines:?}");
 }
+
+/// A list label, its letter, two spaces and a tab in a text object of its own, and the item's text
+/// at the tab stop in another: a word typed into the item keeps its first row starting at the tab
+/// stop, under which its other rows hang (the spaces were counted twice, inside the tab's gap too).
+#[test]
+fn typing_into_an_item_after_a_label_with_spaces_and_a_tab_keeps_the_tab_stop() {
+    // The tab is a space read as U+0009 (InDesign's way: the font has no tab).
+    let content = "BT /T1 12 Tf 1 0 0 1 72 700 Tm (a  ) Tj /Span << /ActualText (\\t) >> BDC ( ) Tj EMC ET \
+                   BT /T1 10 Tf 1 0 0 1 100 700 Tm (Listen to the audio and) Tj 1 0 0 1 100 688 Tm (read the passage aloud.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert!(block.editor_text.starts_with("a  \tListen"), "{block:?}");
+    let draft = block.editor_text.replacen("Listen", "Listen now", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let first = lines.iter().find(|l| l.text.contains("Listen")).expect("the first row");
+    assert!((first.visible_left() - 100.0).abs() < 0.01, "{lines:?}");
+}

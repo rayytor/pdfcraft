@@ -889,7 +889,7 @@ impl SourceRun<'_> {
 }
 
 /// For each line of `block` with a tab the reading could place: the gap it spans in user space,
-/// from the end of the word before it to the start of the text after it on the same row (in the
+/// from where the tab starts (else the end of the word before it) to the start of the text after it on the same row (in the
 /// line, or the line that follows it on the row: InDesign draws a tab in a text object of its own
 /// and the text after it in another, at the tab stop). Upright text only.
 fn tab_gaps(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
@@ -902,7 +902,10 @@ fn tab_gaps(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
             continue;
         }
         let before = line.text.get(..at).unwrap_or_default().split_whitespace().count();
-        let start = before.checked_sub(1).and_then(|w| line.ink.get(w)).map_or(line.rect[0], |b| b[2]);
+        // From where the tab starts, when the reading told: spaces between the word and the tab
+        // are drawn as spaces again (a list label's 'a  ⇥' moved its text right by them).
+        let tab_x = (line.char_x.len() == line.text.chars().count()).then(|| line.char_x.get(line.text[..at].chars().count()).copied()).flatten();
+        let start = tab_x.unwrap_or_else(|| before.checked_sub(1).and_then(|w| line.ink.get(w)).map_or(line.rect[0], |b| b[2]));
         let baseline = line.baseline()[1];
         let end = line.ink.get(before).map(|b| b[0]).or_else(|| {
             block
