@@ -15,14 +15,21 @@
 //! - `prepend=TEXT`     put TEXT at the start (`prepend=This sentence was added by the test. `)
 //! - `replace=OLD=NEW`  replace the first OLD with NEW (`\\n` in either stands for a line break)
 //! - `same`             apply the paragraph's own text unchanged
+//! - `color=WORD=RRGGBB` colour the first WORD (hex RGB), text unchanged
+//! - `bold=WORD`, `unbold=WORD`, `italic=WORD`, `unitalic=WORD`  set or clear bold/italic on it
+//! - `size=WORD=+3`     its size plus (or minus) points
 //!
-//! Several edits can be given joined with ` && ` (applied in order).
+//! Several edits can be given joined with ` && ` (applied in order); formatting OPs find their
+//! WORD in the text the text OPs give, and send one `RangeStyle` each, built as Dokuman's
+//! `Draft::ranges` builds them: a property is sent only for the letters whose source look
+//! differs from the one asked for (bold on an already bold word sends nothing).
 //!
 //! `--typed` types the change one character at a time as Dokuman does on each key press: undo
 //! the previous draft, apply the next. Without it the final text is applied once.
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
 //! decides how far `push_below` moves the text below).
 //! `dump IN PAGE [LAST]` prints every paragraph's whole reflow text, pages PAGE to LAST.
+//! `editor IN PAGE PARA` prints one paragraph's editor and reflow text, rows and spans.
 //! `list` prints each paragraph's number, box, font, size and the start of its text; `lines`
 //! (same arguments) each text run's font, style, size, box and text.
 //! `edit` prints each `font:` the edit drew missing letters with (`Document::font_substitutes`).
@@ -89,6 +96,14 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        "editor" => {
+            // One paragraph's editor text and reflow text, quoted (`editor IN PAGE PARA`).
+            let para: usize =
+                args.get(3).ok_or(usage)?.parse::<usize>().map_err(|e| e.to_string())?.checked_sub(1).ok_or("paragraphs count from 1")?;
+            let b = blocks.get(para).ok_or("no such paragraph")?;
+            println!("editor: {:?}\nreflow: {:?}\nrows: {:?}\nspans: {:?}", b.editor_text, b.reflow_text, b.rows, b.spans);
+            Ok(())
+        }
         "lines" => {
             // Each text line (run) of the page: font resource, /BaseFont, bold, italic, size, box, text.
             for (i, l) in session.get(id).ok_or("gone")?.text_lines(page).iter().enumerate() {
@@ -107,10 +122,29 @@ fn run() -> Result<(), String> {
             let typed = args.iter().any(|a| a == "--typed");
             let block = blocks.get(para).ok_or("no such paragraph")?;
             let original = block.reflow_text.clone();
-            let target = change(&original, op)?;
+            let (text_ops, format_ops): (Vec<&str>, Vec<&str>) = op.split(" && ").partition(|o| !is_format(o));
+            let target = if text_ops.is_empty() { original.clone() } else { change(&original, &text_ops.join(" && "))? };
+            let looks = looks(block, &session.get(id).ok_or("gone")?.text_lines(page), &original);
+            let ranges = format_ranges(&original, &target, &looks, &format_ops)?;
+            for r in &ranges {
+                eprintln!(
+                    "range {:?} {:?}: size {:?} color {:?} bold {:?} italic {:?}",
+                    r.range,
+                    &target[r.range.clone()],
+                    r.size,
+                    r.color,
+                    r.bold,
+                    r.italic
+                );
+            }
             // The drafts the key presses produce, the last one being the target.
             let drafts: Vec<String> = if typed { typing(&original, &target) } else { vec![target.clone()] };
-            let layout = session.get(id).ok_or("gone")?.text_edit_layout(page, para, &target, &BlockStyle::default())?;
+            let style = |draft: &str| BlockStyle {
+                push_below: true,
+                ranges: if draft == target { ranges.clone() } else { Vec::new() },
+                ..Default::default()
+            };
+            let layout = session.get(id).ok_or("gone")?.text_edit_layout(page, para, &target, &style(&target))?;
             eprintln!("box before {:?}, draft measured {:?}", layout.source_rect, layout.draft_rect);
             let started = std::time::Instant::now();
             let mut applied = false;
@@ -118,8 +152,7 @@ fn run() -> Result<(), String> {
                 if applied {
                     session.undo(id).map_err(|e| e.to_string())?;
                 }
-                let style = BlockStyle { push_below: true, ..Default::default() };
-                session.apply(id, Edit::EditTextBlock { page, block: para, text: draft.clone(), style }).map_err(|e| e.to_string())?;
+                session.apply(id, Edit::EditTextBlock { page, block: para, text: draft.clone(), style: style(draft) }).map_err(|e| e.to_string())?;
                 applied = true;
             }
             eprintln!("{} apply(s) in {:.2?}", drafts.len(), started.elapsed());
@@ -136,6 +169,129 @@ fn run() -> Result<(), String> {
         }
         _ => Err(usage.into()),
     }
+}
+
+/// How a character of the source text looks: bold, italic, colour, size.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    bold: bool,
+    italic: bool,
+    color: [f64; 3],
+    size: f64,
+}
+
+fn is_format(op: &str) -> bool {
+    ["color=", "bold=", "unbold=", "italic=", "unitalic=", "size="].iter().any(|p| op.starts_with(p))
+}
+
+/// Each character of `reflow` (the text Dokuman edits) and its source look, as Dokuman's
+/// `formats_from_runs` works it out: the paragraph's runs are byte ranges of `editor_text`, and the
+/// two texts are matched by their characters other than white space and soft hyphens.
+fn looks(block: &pdfcraft_engine::TextBlock, lines: &[pdfcraft_engine::TextLine], reflow: &str) -> Vec<Look> {
+    let counts = |c: char| !c.is_whitespace() && c != '\u{ad}';
+    let runs: Vec<(std::ops::Range<usize>, Look)> = block
+        .spans
+        .iter()
+        .filter_map(|(r, l)| {
+            let l = lines.get(*l)?;
+            Some((r.clone(), Look { bold: l.bold, italic: l.italic, color: l.color, size: l.size }))
+        })
+        .collect();
+    let look = |at: usize| {
+        runs.iter()
+            .find(|(r, _)| r.contains(&at))
+            .or_else(|| runs.iter().rev().find(|(r, _)| r.start <= at))
+            .or(runs.first())
+            .map(|(_, f)| *f)
+            .unwrap_or(Look { bold: false, italic: false, color: [0.0; 3], size: block.size })
+    };
+    let mut source = block.editor_text.char_indices().filter(|&(_, c)| counts(c));
+    let mut last = look(0);
+    reflow
+        .chars()
+        .map(|c| {
+            if counts(c)
+                && let Some((at, _)) = source.next()
+            {
+                last = look(at);
+            }
+            last
+        })
+        .collect()
+}
+
+/// The ranges the formatting OPs ask for, in `target`, as Dokuman's `Draft::ranges` sends them.
+/// Characters the text OPs kept keep their source look; added ones look like the one before.
+fn format_ranges(original: &str, target: &str, looks: &[Look], ops: &[&str]) -> Result<Vec<pdfcraft_engine::RangeStyle>, String> {
+    // Source look of each target character: the common prefix and suffix keep theirs.
+    let (a, b): (Vec<char>, Vec<char>) = (original.chars().collect(), target.chars().collect());
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let fallback = Look { bold: false, italic: false, color: [0.0; 3], size: 10.0 };
+    let original_look: Vec<Look> = (0..b.len())
+        .map(|i| {
+            let k = if i < prefix {
+                i
+            } else if i >= b.len() - suffix {
+                a.len() - (b.len() - i)
+            } else {
+                prefix.saturating_sub(1)
+            };
+            looks.get(k).copied().unwrap_or(fallback)
+        })
+        .collect();
+    let mut wanted = original_look.clone();
+    for op in ops {
+        let (kind, rest) = op.split_once('=').ok_or("format OP needs =")?;
+        let (word, value) = match rest.split_once('=') {
+            Some((w, v)) => (w, Some(v)),
+            None => (rest, None),
+        };
+        let at = target.find(word).ok_or_else(|| format!("{word:?} is not in the paragraph"))?;
+        let first = target[..at].chars().count();
+        for w in &mut wanted[first..first + word.chars().count()] {
+            match kind {
+                "bold" => w.bold = true,
+                "unbold" => w.bold = false,
+                "italic" => w.italic = true,
+                "unitalic" => w.italic = false,
+                "color" => {
+                    let hex = value.ok_or("color=WORD=RRGGBB")?;
+                    let n = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+                    w.color = [((n >> 16) & 255) as f64 / 255.0, ((n >> 8) & 255) as f64 / 255.0, (n & 255) as f64 / 255.0];
+                }
+                "size" => w.size += value.ok_or("size=WORD=+N")?.parse::<f64>().map_err(|e| e.to_string())?,
+                _ => return Err(format!("unknown format {kind:?}")),
+            }
+        }
+    }
+    let mut out: Vec<pdfcraft_engine::RangeStyle> = Vec::new();
+    for (((at, c), f), o) in target.char_indices().zip(&wanted).zip(&original_look) {
+        let run = pdfcraft_engine::RangeStyle {
+            range: at..at + c.len_utf8(),
+            bold: (f.bold != o.bold).then_some(f.bold),
+            italic: (f.italic != o.italic).then_some(f.italic),
+            color: (f.color != o.color).then_some(f.color),
+            size: ((f.size - o.size).abs() > 0.01).then_some(f.size),
+            family: None,
+            resource: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+        };
+        if run.bold.is_none() && run.italic.is_none() && run.color.is_none() && run.size.is_none() {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && last.range.end == at
+            && (last.bold, last.italic, last.color, last.size) == (run.bold, run.italic, run.color, run.size)
+        {
+            last.range.end = run.range.end;
+            continue;
+        }
+        out.push(run);
+    }
+    Ok(out)
 }
 
 fn change(text: &str, op: &str) -> Result<String, String> {
