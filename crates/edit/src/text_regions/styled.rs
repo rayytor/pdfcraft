@@ -2520,6 +2520,11 @@ pub(crate) fn rewrite_styled_block(
     let source_wraps = if same_widths { SourceWraps::of(block, draft) } else { SourceWraps::none() };
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
     let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure, &source_wraps, hyphen)?;
+    // How wide the spaces each row opens with are drawn.
+    let openings = rows
+        .iter()
+        .map(|row| measure(row.get(..row.iter().take_while(|c| c.0 == ' ').count()).unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2618,9 +2623,11 @@ pub(crate) fn rewrite_styled_block(
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
-        // Where the source row's letters start, past an indent drawn with spaces, unless this row
-        // still opens with those spaces.
-        let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).filter(|_| !row.first().is_some_and(|c| c.0 == ' '));
+        // Where the source row's letters start, past an indent drawn with spaces; a row that still
+        // opens with spaces starts as far before that as they are now wide (a space the source
+        // drew as a wide gap, with the item's first word in it, is a space wide again).
+        let opening = openings.get(row_index).copied().unwrap_or(0.0);
+        let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).map(|x| x - opening);
         let left = if style.width.is_none() && asked.is_none() { letters.unwrap_or(original_rect[0]) } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());

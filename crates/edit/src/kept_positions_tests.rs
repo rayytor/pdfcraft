@@ -274,3 +274,22 @@ fn colouring_a_word_of_an_item_with_tabs_keeps_its_letters() {
     let doc = reopen(&doc);
     assert_eq!(letters(&doc), before);
 }
+
+/// A row opening with a space the source drew as a wide gap (an item's first word sits in it,
+/// drawn apart): a word typed into the row keeps its first letter where it was, not a space's
+/// width from the row's left edge, on top of that word.
+#[test]
+fn typing_in_a_row_opening_with_a_wide_space_keeps_its_first_letter() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm [( ) -2500 (alpha beta gamma)] TJ \
+                   1 0 0 1 72 688 Tm (delta epsilon zeta eta theta iota kappa.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert!(block.editor_text.starts_with(" alpha"), "{block:?}");
+    let first = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text.contains("alpha")).map(|l| l.visible_left());
+    let before = first(&doc).unwrap();
+    assert!((before - 102.0).abs() < 0.01, "{before}");
+    let draft = block.editor_text.replacen("beta", "very beta", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(first(&doc).map(|x| (x * 100.0).round()), Some(10200.0), "{:?}", text::text_lines(&doc, 0).unwrap());
+}
