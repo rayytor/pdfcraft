@@ -25,6 +25,7 @@ mod regions;
 #[path = "text_session.rs"]
 mod session;
 pub use fallback::strip_subset_tag;
+pub(crate) use regions::justified_edge;
 use regions::{alignment_frame, group_blocks, is_centred, rewrite_changed_words, rewrite_styled_block};
 pub use session::TextSession;
 
@@ -137,6 +138,13 @@ pub struct TextLine {
     /// Chinese/Japanese word split), from `/PCSoft`'s `/N`; 1 when the marker carried none
     /// (#2529). Meaningless otherwise.
     soft_gap: usize,
+    /// Its width in user space as its glyphs and text state lay it out, without its TJ kerning
+    /// (the sum of its runs' [`interp::Shown::natural`] and the gaps between them). `None` when
+    /// a run's can't be told.
+    natural: Option<f64>,
+    /// Some of its runs (not only spaces) are drawn with another font resource than the first:
+    /// several subsets of one face, which all go by the same name (InDesign).
+    mixed_fonts: bool,
 }
 
 impl TextLine {

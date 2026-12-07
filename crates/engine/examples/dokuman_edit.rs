@@ -63,7 +63,8 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "edit" => {
-            let para: usize = args.get(3).ok_or(usage)?.parse::<usize>().map_err(|e| e.to_string())?.checked_sub(1).ok_or("paragraphs count from 1")?;
+            let para: usize =
+                args.get(3).ok_or(usage)?.parse::<usize>().map_err(|e| e.to_string())?.checked_sub(1).ok_or("paragraphs count from 1")?;
             let out = args.get(4).ok_or(usage)?;
             let op = args.get(5).ok_or(usage)?;
             let typed = args.iter().any(|a| a == "--typed");

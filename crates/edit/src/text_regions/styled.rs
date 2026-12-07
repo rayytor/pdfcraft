@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::grouping::{across, is_centred, justified_edge, row_rect};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -563,6 +563,71 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
     Ok(())
 }
 
+/// [`justified_edge`] of the paragraph, and when it is justified, every line laid out with the
+/// word spacing of its last row, which no wrap stretched: a row's own `Tw` was its old stretch,
+/// and the rows are stretched again where they wrap now.
+fn keep_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [TextLine]) -> Option<f64> {
+    let edge = justified_edge(block, lines)?;
+    let base = block.rows.last().and_then(|row| row.first()).and_then(|i| lines.get(*i)).map_or(0.0, |l| l.origin.state.word_spacing);
+    for line in styled {
+        line.origin.state.word_spacing = base;
+    }
+    Some(edge)
+}
+
+/// What each space of `row` widens by to stretch it `extra` further (user space): the spaces of
+/// runs drawn from their font's own codes share it (`shaped(at)`: a shaped run keeps its positions).
+fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -> f64 {
+    let mut spaces = 0usize;
+    let mut at = 0;
+    while at < row.len() {
+        let end = styled_run_end(row, at);
+        if !shaped(at) {
+            spaces += row.get(at..end).unwrap_or_default().iter().filter(|c| c.0 == ' ').count();
+        }
+        at = end;
+    }
+    if spaces > 0 && extra > 0.0 { extra / spaces as f64 } else { 0.0 }
+}
+
+/// A run of a rewritten row shown in a font of the page.
+struct SourceRun<'a> {
+    metrics: &'a Metrics,
+    text: &'a str,
+    size: f64,
+    space: f64,
+    matrix: [f64; 6],
+}
+
+impl SourceRun<'_> {
+    /// Its text object, each space widened by `extra` (unscaled text space) for justification.
+    /// Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3); other spaces are each
+    /// followed by a TJ adjustment.
+    fn show(&self, state: &mut TextState, extra: f64) -> Result<Vec<Op>, EditError> {
+        let n = pdfcraft_content::num;
+        let m = self.metrics;
+        let word_spacing_reaches = m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len)));
+        if extra > 0.0 && word_spacing_reaches {
+            state.word_spacing += extra;
+        }
+        let mut ops = vec![Op::new("BT", vec![])];
+        ops.extend(state.ops());
+        ops.push(Op::new("Tm", self.matrix.iter().map(|v| n(*v)).collect()));
+        if extra > 0.0 && !word_spacing_reaches {
+            for piece in self.text.split_inclusive(' ') {
+                ops.extend(source_show(m, piece, self.size, self.space, state.char_spacing, state.word_spacing)?);
+                if piece.ends_with(' ') {
+                    ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * extra / self.size)])]));
+                }
+            }
+        } else {
+            ops.extend(source_show(m, self.text, self.size, self.space, state.char_spacing, state.word_spacing)?);
+        }
+        ops.push(Op::new("ET", vec![]));
+        Ok(ops)
+    }
+}
+
 fn calibration_factors(
     lines: &[TextLine],
     metrics: &std::collections::BTreeMap<String, Metrics>,
@@ -573,15 +638,21 @@ fn calibration_factors(
     let mut calibration = HashMap::new();
     for (index, source) in lines.iter().enumerate() {
         if let Some(metrics) = metrics.get(&source.font) {
-            let nominal = source_width(
-                metrics,
-                &source.text,
-                source.origin.state.font.as_ref().map_or(1.0, |(_, size)| *size),
-                space_of(&source.font, metrics),
-                source.origin.state.char_spacing,
-                source.origin.state.word_spacing,
-            ) * source.origin.state.scale
-                * across(source);
+            // What the line's own glyphs and text state lay out, when the reading could tell: a
+            // line joined from runs of several subsets (or several spacings) is not measured right
+            // in its first run's font and state, and a wrong measure here stretches every letter of
+            // the rewrite (Dokuman). Otherwise its text in its font.
+            let nominal = source.natural.filter(|w| *w > 0.0).unwrap_or_else(|| {
+                source_width(
+                    metrics,
+                    &source.text,
+                    source.origin.state.font.as_ref().map_or(1.0, |(_, size)| *size),
+                    space_of(&source.font, metrics),
+                    source.origin.state.char_spacing,
+                    source.origin.state.word_spacing,
+                ) * source.origin.state.scale
+                    * across(source)
+            });
             let changed_face =
                 style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some());
             let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
@@ -1339,18 +1410,44 @@ fn shape_source(doc: &Document, fonts: &Dict, thai: &ThaiShaping, name: &str, te
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
     let old: Vec<char> = block.editor_text.chars().collect();
     let new: Vec<char> = draft.chars().collect();
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let suffix = old.iter().rev().zip(new.iter().rev()).take(old.len().min(new.len()).saturating_sub(prefix)).take_while(|(a, b)| a == b).count();
-    // The source character a draft character is, if the edit left it alone.
-    let origin = |i: usize| {
-        if i < prefix {
-            Some(i)
-        } else if i >= new.len().saturating_sub(suffix) {
-            (old.len() + i).checked_sub(new.len())
+    // The source character a draft character is, if the edit left it alone: the same characters
+    // from the start and from the end. The draft may be the paragraph's reflow text, where a
+    // wrap is one space instead of the editor text's newline (after the space the row ended in,
+    // if it showed one), and a hyphen a wrap split a word at is gone (Dokuman sends that text).
+    let (old_len, new_len) = (old.len(), new.len());
+    let mut map: Vec<Option<usize>> = vec![None; new_len];
+    let (mut i, mut j) = (0, 0);
+    while let (Some(&a), Some(&b)) = (old.get(i), new.get(j)) {
+        if a == b || (a == '\n' && b == ' ') {
+            map[j] = Some(i);
+            (i, j) = (i + 1, j + 1);
+        } else if a == '\n' && i > 0 && old.get(i - 1) == Some(&' ') {
+            i += 1;
+        } else if a == '-' && old.get(i + 1) == Some(&'\n') {
+            i += 2;
         } else {
-            None
+            break;
         }
-    };
+    }
+    let (front_old, front_new) = (i, j);
+    let (mut i, mut j) = (old_len, new_len);
+    while i > front_old && j > front_new {
+        let (Some(&a), Some(&b)) = (old.get(i - 1), new.get(j - 1)) else { break };
+        if a == b {
+            map[j - 1] = Some(i - 1);
+            (i, j) = (i - 1, j - 1);
+        } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ') {
+            i -= 1;
+        } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&'-') && i - 2 >= front_old {
+            i -= 2;
+        } else if a == '\n' && b == ' ' {
+            map[j - 1] = Some(i - 1);
+            (i, j) = (i - 1, j - 1);
+        } else {
+            break;
+        }
+    }
+    let origin = |i: usize| map.get(i).copied().flatten();
     let mut source_rows = Vec::new();
     let mut start = 0;
     for (i, ch) in old.iter().enumerate() {
@@ -1368,7 +1465,13 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
         .enumerate()
         .map(|(r, range)| {
             source_rows.get(r).is_some_and(|source| {
-                !range.is_empty() && range.len() == source.len() && range.clone().zip(source.clone()).all(|(i, j)| origin(i) == Some(j))
+                // A wrap trims the spaces a row ends in; the source row may still show them.
+                let trailing = old.get(source.clone()).unwrap_or_default().iter().rev().take_while(|c| **c == ' ').count();
+                let trimmed = source.start..source.end - trailing;
+                !range.is_empty()
+                    && [source.clone(), trimmed]
+                        .iter()
+                        .any(|source| range.len() == source.len() && range.clone().zip(source.clone()).all(|(i, j)| origin(i) == Some(j)))
             })
         })
         .collect()
@@ -1680,12 +1783,19 @@ pub(crate) fn rewrite_styled_block(
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
     let sources = draft_sources(block, draft, style)?;
-    let styled = apply_range_styles(first, lines, sources, &ranges, style);
+    let mut styled = apply_range_styles(first, lines, sources, &ranges, style);
+    let p = page_dict(doc, page)?;
+    let crop = p.crop(doc);
+    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A justified paragraph keeps its justification (Dokuman): its rows wrap to the edge they were
+    // stretched to, not to its box, which reaches past it by the stretched space each row ends in.
+    let auto_justified = (style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered)
+        .then(|| keep_justification(block, lines, &mut styled.lines))
+        .flatten();
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
-    let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
@@ -1777,13 +1887,12 @@ pub(crate) fn rewrite_styled_block(
     // A row is drawn from where the same row of the source starts (see `left` below), so an
     // indented first row has that much less room before the paragraph's right edge (Dokuman).
     // Centred text, an explicit width or alignment lay rows out across the whole width.
-    let crop = p.crop(doc);
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let indents: Vec<f64> = if style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
         block.rows.iter().map(|row| row_rect(row, lines).map_or(0.0, |r| (r[0] - block.rect[0]).clamp(0.0, width / 2.0))).collect()
     } else {
         Vec::new()
     };
+    let width = auto_justified.map_or(width, |edge| (edge - block.rect[0]).max(1.0));
     let row_width = |row: usize| width - indents.get(row).copied().unwrap_or(0.0);
     let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
@@ -1889,6 +1998,11 @@ pub(crate) fn rewrite_styled_block(
                 crate::added::Align::Right => available - w,
                 _ => 0.0,
             };
+        // A justified row that a wrap ends is stretched to the edge by widening its spaces, those
+        // of runs drawn from their font's own codes (a shaped run keeps its positions).
+        let edge = auto_justified.filter(|_| asked.is_none());
+        let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
+        let stretch = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
@@ -1936,18 +2050,13 @@ pub(crate) fn rewrite_styled_block(
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else {
-                block_ops.push(Op::new("BT", vec![]));
-                block_ops.extend(state.ops());
-                block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
-                block_ops.extend(source_show(
-                    m,
-                    &string,
-                    size_of(source, item.1),
-                    spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m)),
-                    state.char_spacing,
-                    state.word_spacing,
-                )?);
-                block_ops.push(Op::new("ET", vec![]));
+                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
+                // The justification's extra per space, in this run's unscaled text space.
+                let per_unit = state.scale * source.origin.k;
+                let extra = if stretch > 0.0 && per_unit.abs() > 1e-9 { stretch / per_unit } else { 0.0 };
+                let run = SourceRun { metrics: m, text: &string, size: size_of(source, item.1), space, matrix: tm };
+                block_ops.extend(run.show(&mut state, extra)?);
+                segment_width += stretch * string.matches(' ').count() as f64;
             }
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
             // own style for the underline. Stroke each run of one underline style separately.

@@ -1,0 +1,154 @@
+//! A justified paragraph drawn the way InDesign writes it (Dokuman): each row stretched to one
+//! right edge with word spacing (`Tw`), a row's first word in its own run with no spacing, some
+//! letters in a second subset of the same font (one `/BaseFont`, another resource), and the first
+//! row ending in a stretched space. Typing one character must change only the row it lands in, in
+//! the same letters, still stretched to the edge.
+
+use super::*;
+
+const EDGE: f64 = 272.0;
+const LEFT: f64 = 72.0;
+/// Every glyph of both subsets is half an em wide: 5 points at 10 Tf.
+const GLYPH: f64 = 5.0;
+
+/// `rows`: each row's runs, as (font, text); the rows but the last are stretched to `EDGE`.
+fn subsets_page(rows: &[&[(&str, &str)]], stretch: bool) -> Document {
+    let mut content = String::from("BT\n");
+    let mut y = 700.0;
+    for (index, row) in rows.iter().enumerate() {
+        let text: String = row.iter().map(|(_, t)| *t).collect();
+        let body = text.trim_end();
+        let spaces = body.matches(' ').count();
+        let last = index + 1 == rows.len();
+        // Word spacing that brings the row's last letter to the edge.
+        let tw = if !stretch || last || spaces == 0 { 0.0 } else { (EDGE - LEFT - body.chars().count() as f64 * GLYPH) / spaces as f64 };
+        content.push_str(&format!("1 0 0 1 {LEFT} {y} Tm\n"));
+        for (run, (font, piece)) in row.iter().enumerate() {
+            // The first run of a row is set without word spacing, as InDesign writes a word that
+            // opens a row.
+            let spacing = if run == 0 { 0.0 } else { tw };
+            content.push_str(&format!("/{font} 10 Tf {spacing} Tw ({piece}) Tj\n"));
+        }
+        y -= 12.0;
+    }
+    content.push_str("ET");
+    let widths = vec!["500"; 91].join(" ");
+    let font = |tag: &str| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{tag}+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+        )
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R /C1 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        font("ABCDEF"),
+        // The same name: InDesign's second subset of one face.
+        font("ABCDEF"),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+fn paragraph() -> Document {
+    subsets_page(
+        &[
+            // Ends in a stretched space, so the paragraph's box reaches past the edge (as the book's).
+            &[("T1", "aaaaa"), ("T1", " bbbbb ccccc ddddd eeeee fffff ")],
+            &[("T1", "ggggg"), ("C1", " hhhhh"), ("T1", " iiiii jjjjj kkkkk lllll")],
+            // The first word in two subsets: `m` from one, the rest from the other, touching.
+            &[("T1", "m"), ("C1", "mmmmmm"), ("T1", " nnnnn ooooo ppppp qqqqq")],
+            &[("T1", "rrrrrrrrrr sssss")],
+        ],
+        true,
+    )
+}
+
+/// Each row's word boxes, in row order (the lines on one baseline joined).
+fn row_ends(doc: &Document) -> Vec<(f64, Vec<[f64; 4]>)> {
+    let lines = text::text_lines(doc, 0).unwrap();
+    let mut rows: Vec<(f64, Vec<[f64; 4]>)> = Vec::new();
+    for line in lines {
+        let y = line.baseline()[1];
+        match rows.iter_mut().find(|(b, _)| (b - y).abs() < 0.5) {
+            Some((_, ink)) => ink.extend(line.ink.iter().copied()),
+            None => rows.push((y, line.ink.clone())),
+        }
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows
+}
+
+#[test]
+fn a_row_wrap_inside_a_word_drawn_from_two_subsets_is_not_a_kept_line_break() {
+    let doc = paragraph();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 4);
+    assert!(!blocks[0].reflow_text.contains('\n'), "every row is a wrap: {:?}", blocks[0].reflow_text);
+}
+
+#[test]
+fn typing_in_a_justified_paragraph_of_several_subsets_keeps_letters_edges_and_other_rows() {
+    let mut doc = paragraph();
+    let before = row_ends(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = block.reflow_text.replacen("hhhhh", "hhhhhz", 1);
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    // No letter is stretched or squeezed: a run measured in its first run's font and spacing came
+    // out up to 1.7 times as wide.
+    let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+    for op in ops.iter().filter(|op| op.is("Tz")) {
+        assert_eq!(op.operands.first().and_then(|o| o.as_f64()), Some(100.0), "{content}");
+    }
+    let after = row_ends(&doc);
+    assert_eq!(after.len(), 4, "{after:?}");
+    let end = |row: &(f64, Vec<[f64; 4]>)| row.1.iter().map(|b| b[2]).fold(f64::MIN, f64::max);
+    // The rows the edit doesn't reach are drawn as they were.
+    for r in [0, 2, 3] {
+        assert_eq!(before[r].1, after[r].1, "row {r}");
+    }
+    // The edited row is still stretched to the edge, in letters of their own width.
+    assert!((end(&after[1]) - EDGE).abs() < 0.05, "{after:?}");
+    let first_word = after[1].1.iter().min_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+    assert!((first_word[2] - first_word[0] - 5.0 * GLYPH).abs() < 0.05, "{first_word:?}");
+    assert!((before[1].0 - after[1].0).abs() < 0.01, "the row keeps its baseline");
+    let text: String = text::text_blocks(&doc, 0).unwrap()[0].text.clone();
+    assert!(text.contains("hhhhhz iiiii"), "{text}");
+}
+
+/// The edge a justified paragraph is stretched to is told from its rows; ragged rows that happen
+/// to end together, with the font's own space between their words, are not justified.
+#[test]
+fn only_stretched_rows_make_a_justified_paragraph() {
+    let doc = paragraph();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let edge = text_regions_justified_edge(&block, &lines).expect("justified");
+    assert!((edge - EDGE).abs() < 0.05, "{edge}");
+    // The same rows with plain spaces: none reaches the edge but by its letters.
+    let ragged = subsets_page(&[&[("T1", "aaaaa bbbbb")], &[("T1", "ccccc ddddd")], &[("T1", "eeeee")]], false);
+    let lines = text::text_lines(&ragged, 0).unwrap();
+    let block = text::text_blocks(&ragged, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 3, "{block:?}");
+    assert_eq!(text_regions_justified_edge(&block, &lines), None);
+}
+
+fn text_regions_justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    text::justified_edge(block, lines)
+}

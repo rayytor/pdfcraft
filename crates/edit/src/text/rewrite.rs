@@ -11,7 +11,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, group_blocks,
-    is_centred, parse, rewrite_changed_words, rewrite_styled_block,
+    is_centred, justified_edge, parse, rewrite_changed_words, rewrite_styled_block,
 };
 
 /// What replacing a line did.
@@ -268,7 +268,7 @@ fn choose_rewrite_path(
             || !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty()
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
-        || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
+        || members.iter().any(|line| line.mixed_fonts || line.font != first.font || line.size != first.size || line.color != first.color);
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
@@ -899,6 +899,8 @@ pub(crate) fn rewrite_block_from(
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style)?;
+    // Asked for, justification of a mixed-style paragraph is refused rather than left-aligned; a
+    // paragraph that is justified already keeps that by itself (`justified_edge`).
     if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
@@ -959,7 +961,17 @@ pub(crate) fn rewrite_block_from(
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
-    let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
+    // A justified paragraph keeps its justification and wraps to the edge its rows were stretched
+    // to (Dokuman), not to its box, which reaches past it by the space each row ends in.
+    let auto_justified = (upright && !rtl && !centred && style.width.is_none() && style.align.is_none() && style.aligns.is_empty())
+        .then(|| justified_edge(&b, &lines))
+        .flatten();
+    let width = auto_justified.map_or(width, |edge| (edge - b.rect[0]).max(1.0));
+    let align = if centred {
+        Some(crate::added::Align::Center)
+    } else {
+        style.align.or(rtl.then_some(crate::added::Align::Right)).or(auto_justified.map(|_| crate::added::Align::Justify))
+    };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
@@ -981,7 +993,9 @@ pub(crate) fn rewrite_block_from(
         size,
         space: source.space,
         char_spacing: o_state.char_spacing,
-        word_spacing: o_state.word_spacing,
+        // Rows are drawn without word spacing but a justified row's stretch (`block_ops`), so a
+        // justified paragraph is measured without its first row's old stretch too.
+        word_spacing: if align == Some(crate::added::Align::Justify) { 0.0 } else { o_state.word_spacing },
         scale: o_state.scale,
         k,
     };

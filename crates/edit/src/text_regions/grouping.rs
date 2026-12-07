@@ -111,6 +111,69 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         .is_some_and(|left| (centre - page_centre).abs() < size && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5))
 }
 
+/// Where the rows of a justified paragraph end (user space, upright text): `None` when the
+/// paragraph is not justified. It is when every row a wrap ends (not the last, nor one before a
+/// kept line break) reaches one right edge, and its word gaps show the stretch: they differ from
+/// row to row, or a row is set with word spacing (`Tw`). Ragged rows ending together by chance
+/// have the gaps of the font's own space. The edge is the median of those rows' ends.
+pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    if block.rows.len() < 2 || block.invisible || block.rotation.abs() > 0.01 {
+        return None;
+    }
+    let size = block.size.max(1.0);
+    // Each row's words (boxes that touch joined, see `first_word_width`) and right end.
+    let words = |row: &[usize]| -> Vec<[f64; 2]> {
+        let mut boxes: Vec<[f64; 2]> = row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ink.iter().map(|b| [b[0], b[2]])).collect();
+        boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for b in boxes {
+            match out.last_mut() {
+                Some(last) if b[0] - last[1] <= size * 0.1 => last[1] = last[1].max(b[1]),
+                _ => out.push(b),
+            }
+        }
+        out
+    };
+    let mean_gap = |w: &[[f64; 2]]| (w.len() > 1).then(|| w.windows(2).map(|p| p[1][0] - p[0][1]).sum::<f64>() / (w.len() - 1) as f64);
+    let mut ends = Vec::new();
+    let mut gaps = Vec::new();
+    let mut spaced = false;
+    for (index, row) in block.rows.iter().enumerate() {
+        let w = words(row);
+        let wrapped = index + 1 < block.rows.len() && break_gap(block, lines, index + 1).is_some();
+        if let Some(gap) = mean_gap(&w) {
+            gaps.push(gap);
+        }
+        if !wrapped {
+            continue;
+        }
+        // A row of one word has nothing to stretch: it says nothing about the edge.
+        if w.len() < 2 {
+            continue;
+        }
+        ends.push(w.last().map_or(f64::NAN, |b| b[1]));
+        spaced |= row.iter().filter_map(|i| lines.get(*i)).any(|l| {
+            let state = &l.origin.state;
+            state.word_spacing * state.scale * across(l) > size * 0.02
+        });
+    }
+    if ends.is_empty() || ends.iter().any(|e| !e.is_finite()) {
+        return None;
+    }
+    ends.sort_by(f64::total_cmp);
+    let edge = *ends.get(ends.len() / 2)?;
+    let tolerance = size * 0.12;
+    let reaching = ends.iter().filter(|e| (**e - edge).abs() <= tolerance).count();
+    // A row or two may hang punctuation out or stop short; most reach the edge.
+    if reaching * 4 < ends.len() * 3 {
+        return None;
+    }
+    let spread = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    let stretched = spaced || (gaps.len() >= 2 && spread > size * 0.03);
+    // One wrapped row alone could end anywhere; only its spacing says it was stretched.
+    (stretched && (ends.len() >= 2 || spaced)).then_some(edge)
+}
+
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
     group_layout(lines, true)
 }
@@ -478,16 +541,27 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
     // A wrap moved the next row's first word down because it did not fit in the room left on
     // this one: a ragged-right line may stop well short of the edge and still be a wrap (#Dokuman).
     // Short rows define the right edge by their own letters.
-    let first_word = block
-        .rows
-        .get(row_index)
-        .into_iter()
-        .flatten()
-        .filter_map(|i| lines.get(*i))
-        .flat_map(|l| l.ink.iter())
-        .min_by(|a, b| a[0].total_cmp(&b[0]))
-        .map_or(next[2] - next[0], |w| w[2] - w[0]);
+    let first_word =
+        first_word_width(block.rows.get(row_index).into_iter().flatten().filter_map(|i| lines.get(*i)), size).unwrap_or(next[2] - next[0]);
     (width >= size * 8.0 && first_word + size * 0.25 > slack).then_some(1)
+}
+
+/// How wide the first word of a row is drawn: from its leftmost word box to the end of the boxes
+/// that touch it. A word drawn in pieces (a letter from another subset of the font, as InDesign
+/// writes Turkish `ş` or `ı`) is several word boxes with no gap between them.
+fn first_word_width<'a>(lines: impl Iterator<Item = &'a TextLine>, size: f64) -> Option<f64> {
+    let mut boxes: Vec<[f64; 4]> = lines.flat_map(|l| l.ink.iter().copied()).collect();
+    boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let first = *boxes.first()?;
+    let mut end = first[2];
+    for b in boxes.iter().skip(1) {
+        // A word space is about a quarter of an em; kerning and subset joins are far less.
+        if b[0] - end > size * 0.1 {
+            break;
+        }
+        end = end.max(b[2]);
+    }
+    Some(end - first[0])
 }
 
 /// The size an OCR phrase is set in. Recognize text sizes each word from its own box and a guess

@@ -451,6 +451,11 @@ pub(super) struct Shown {
     pub(super) glyph_count: usize,
     /// Advance in text space, including spacing and TJ adjustments.
     pub(super) advance: f64,
+    /// The width in user space its glyphs and drawn text state give (see [`drawn_state`]), with
+    /// the TJ numbers that read as word gaps but not the kerning ones: what laying the same text
+    /// out again in the same font and state takes. `None` when it can't be told (an
+    /// `/ActualText` span stands for other glyphs; vertical text).
+    pub(super) natural: Option<f64>,
     pub(super) tracking: f64,
     /// The text matrix where it starts (text space), and the state there and at its `BT`.
     pub(super) tm: Matrix,
@@ -771,6 +776,7 @@ impl MarkedContent {
                     first.end_x = first.rect[2];
                     first.end_y = first.baseline;
                     first.advance = (first.end_x - first.start_x) / first.tm.then(&first.state.ctm).0[0].abs().max(1e-6);
+                    first.natural = None;
                     shown.push(first);
                 }
             }
@@ -841,6 +847,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
     let mut glyph_count = 0_usize;
+    // The run's width laid out again from its text state, in text space (see `Shown::natural`).
+    let drawn_spacing = drawn_state(ts, tracking).char_spacing;
+    let mut natural = 0.0;
     for p in &pieces {
         match p {
             Object::String(s) => {
@@ -894,6 +903,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     in_word = !blank;
                     let w = m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
                     x_text += w * ts.scale;
+                    natural += (w - ts.char_spacing + drawn_spacing) * ts.scale;
                 }
             }
             other => {
@@ -917,6 +927,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
                         text.push(' ');
                         gap_space = true;
+                    }
+                    // A word gap is part of the layout; a smaller number is kerning.
+                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 {
+                        natural += dx;
                     }
                     // Tracking and kerning keep a word together; a larger jump
                     // ends it (whatever the sign of the size or `Tz`).
@@ -972,6 +986,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         // Vertical text: the TJ adjustment that undoes the run is n = -1000 y / size; the
         // preview divides by size × `Tz`, so `Tz` is put back here.
         advance: if vertical.is_some() { y_text * ts.scale } else { x_text },
+        natural: vertical.is_none().then(|| natural * trm0.0[0].hypot(trm0.0[1])).filter(|w| w.is_finite()),
         tracking: 0.0,
         tm: Matrix([
             tm.0[0],
