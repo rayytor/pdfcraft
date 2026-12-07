@@ -1954,13 +1954,10 @@ fn exact_rows(
                         return None;
                     }
                     let source = lines.get(line).filter(|_| own.contains(&line))?;
-                    // A letter starting where the one before it does is part of one glyph with
-                    // it (a ligature 'ti'): the letters drawn apart would sit on each other.
-                    let x = *source.char_x.get(at)?;
-                    let shared = at > 0 && !c.0.is_whitespace() && source.char_x.get(at - 1) == Some(&x);
-                    (!shared).then_some((x, source.origin.baseline))
+                    source.char_x.get(at).map(|x| (*x, source.origin.baseline))
                 })
-                .collect()
+                .collect::<Option<Vec<_>>>()
+                .filter(|xs| ligatures_encode(row, xs, metrics))
         })
         .collect()
 }
@@ -1983,6 +1980,35 @@ fn raised_lines(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
     out
 }
 
+/// Letters that start where the one before them does are one glyph (a ligature 'ti'): drawn
+/// apart they would sit on each other, so a row keeps its positions only where its font has a
+/// glyph for each such group of letters.
+fn ligatures_encode(row: &[StyledChar], xs: &[(f64, f64)], metrics: &std::collections::BTreeMap<String, Metrics>) -> bool {
+    ligatures(row.iter().map(|c| c.0), xs.iter().map(|p| p.0)).iter().all(|group| {
+        group.len() < 2
+            || row.get(group.clone()).is_some_and(|cs| {
+                let text: String = cs.iter().map(|c| c.0).collect();
+                cs.windows(2).all(|w| w[0].2 == w[1].2) && metrics.get(&cs[0].2).is_some_and(|m| m.encode_ligature(&text).is_some())
+            })
+    })
+}
+
+/// The groups of characters drawn as one glyph: consecutive letters (not white space) starting
+/// at the same x.
+fn ligatures(chars: impl Iterator<Item = char>, xs: impl Iterator<Item = f64>) -> Vec<std::ops::Range<usize>> {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut last: Option<(char, f64)> = None;
+    for (i, (c, x)) in chars.zip(xs).enumerate() {
+        let joined = last.is_some_and(|(p, px)| !p.is_whitespace() && !c.is_whitespace() && px == x);
+        match groups.last_mut() {
+            Some(group) if joined => group.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+        last = Some((c, x));
+    }
+    groups
+}
+
 /// A run drawn with each character at `xs` (user space): its glyphs in one `TJ` whose numbers
 /// take each glyph from where the one before ends to where the source drew it. Its operators and
 /// the width it spans.
@@ -1995,8 +2021,9 @@ fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f6
     let mut array = Vec::new();
     let mut pen = xs.first().copied().unwrap_or(0.0);
     let start = pen;
-    for (c, x) in chars.iter().zip(xs) {
-        let Some(bytes) = m.encode(c.encode_utf8(&mut [0; 4])) else { continue };
+    for group in ligatures(chars.iter().copied(), xs.iter().copied()) {
+        let (Some(text), Some(x)) = (chars.get(group.clone()).map(|cs| cs.iter().collect::<String>()), xs.get(group.start)) else { continue };
+        let Some(bytes) = (if group.len() > 1 { m.encode_ligature(&text) } else { m.encode(&text) }) else { continue };
         // Kerning finer than a thousandth of an em is dropped; glyphs that follow on unmoved
         // share one string.
         let number = -(x - pen) / unit * 1000.0 / size;

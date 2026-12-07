@@ -1219,6 +1219,29 @@ impl Metrics {
     /// The bytes that show `text` in this font, or `None` if some character has no code or
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
+    /// The code of the one glyph whose ToUnicode text is `text`, several characters (a ligature
+    /// such as 'fi' or 'ti'), in the bytes [`encode`](Self::encode) gives; `None` when no single
+    /// code reads as it.
+    pub fn encode_ligature(&self, text: &str) -> Option<Vec<u8>> {
+        if self.past_allowance || text.chars().count() < 2 {
+            return None;
+        }
+        // Ligatures are explicit entries, ranges whose destination has several units (each code of
+        // a short one), or encoding names ('fi'); the code's text, whichever declares it, decides.
+        let u = &self.unicode;
+        let ranged = u.ranges.iter().filter(|r| r.units.len() >= 2 && r.hi - r.lo < 256).flat_map(|r| r.lo..=r.hi);
+        let code = u
+            .explicit
+            .keys()
+            .copied()
+            .chain(ranged)
+            .chain(u.encoding.iter().filter(|(_, t)| t.as_str() == text).map(|(code, _)| *code))
+            .filter(|code| u.text(*code).as_deref() == Some(text))
+            .min()?;
+        let bytes = code.to_be_bytes();
+        Some(bytes[4 - self.code_len.clamp(1, 4)..].to_vec())
+    }
+
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
         // A refused read cannot establish the mappings or glyphs needed to write new text.
         // Empty text needs neither and remains usable for erasing existing text.

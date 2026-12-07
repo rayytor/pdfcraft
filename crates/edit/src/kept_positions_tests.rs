@@ -218,10 +218,11 @@ fn typing_into_an_item_after_a_label_with_spaces_and_a_tab_keeps_the_tab_stop() 
     assert!((first.visible_left() - 100.0).abs() < 0.01, "{lines:?}");
 }
 
-/// A ligature, one glyph read as 't' and 'i': colouring a word on its row doesn't draw the two
-/// letters apart at the glyph's one place, on top of each other ('charities' read 'charit es').
+/// A ligature, one glyph read as 't' and 'i': colouring a word on its row draws it as that one
+/// glyph again, every letter where the source drew it (the two letters drawn apart at the glyph's
+/// one place sat on each other: 'charities' read 'charit es').
 #[test]
-fn colouring_a_word_beside_a_ligature_does_not_stack_its_letters() {
+fn colouring_a_word_beside_a_ligature_keeps_the_ligature() {
     // Code 0x80 is the ligature 'ti', as wide as two letters.
     let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (Also, chari\\200es support people) Tj 1 0 0 1 72 688 Tm (and then it stops.) Tj ET";
     let widths = std::iter::repeat_n("500", 96).chain(std::iter::once("1000")).collect::<Vec<_>>().join(" ");
@@ -229,27 +230,15 @@ fn colouring_a_word_beside_a_ligature_does_not_stack_its_letters() {
                 1 beginbfrange <20> <7F> <0020> endbfrange 1 beginbfchar <80> <00740069> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
     let font = format!("/FirstChar 32 /LastChar 128 /Widths [{widths}] /Encoding /WinAnsiEncoding /ToUnicode 6 0 R");
     let mut doc = build(content, &font, "", vec![format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())]);
+    let before = letters(&doc);
     let block = text::text_blocks(&doc, 0).unwrap().remove(0);
     assert!(block.editor_text.contains("charities"), "{block:?}");
     let at = block.editor_text.find("support").unwrap();
     text::rewrite_block(&mut doc, 0, 0, Some(&block.editor_text), &colour(at..at + 7)).unwrap();
     let doc = reopen(&doc);
-    let lines = text::text_lines(&doc, 0).unwrap();
-    let mut starts: Vec<(i64, i64)> = Vec::new();
-    for line in &lines {
-        let n = line.text.chars().count();
-        assert_eq!(line.char_x.len(), n, "{lines:?}");
-        for (c, x) in line.text.chars().zip(&line.char_x) {
-            if !c.is_whitespace() {
-                starts.push(((line.baseline()[1] * 100.0).round() as i64, (x * 100.0).round() as i64));
-            }
-        }
-    }
-    let count = starts.len();
-    starts.sort_unstable();
-    starts.dedup();
-    assert_eq!(starts.len(), count, "two letters drawn at one place: {lines:?}");
-    assert!(text::text_blocks(&doc, 0).unwrap()[0].editor_text.contains("charities"));
+    assert_eq!(letters(&doc), before);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks[0].editor_text.contains("charities"), "{blocks:?}");
 }
 
 /// A numbered item drawn as InDesign draws one: '3.' and two tabs (spaces read as U+0009) in a
