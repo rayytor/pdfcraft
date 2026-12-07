@@ -710,6 +710,18 @@ fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -
 /// source's wraps hold to that would need more (a word the source split with a hyphen now
 /// whole on the next row) is left a little short of the edge rather than gappy.
 pub(crate) const MAX_GAP_STRETCH: f64 = 0.25;
+/// A justified row that a stretch of up to this much per word gap (in ems) brings to the edge is
+/// stretched all the way, past [`MAX_GAP_STRETCH`]: a loose row reads as justified text, a short
+/// one in the middle of a paragraph as a mistake. A row needing more stays short, stretched by
+/// [`GapStretch::most`] at most.
+pub(crate) const LOOSE_GAP_STRETCH: f64 = 0.6;
+
+/// How far each word gap of a justified row is widened when `needed` (per gap, user space) brings
+/// it to the edge: all of it up to [`LOOSE_GAP_STRETCH`] ems of `em`, else at most `most`.
+pub(crate) fn gap_widening(needed: f64, most: f64, em: f64) -> f64 {
+    if needed <= LOOSE_GAP_STRETCH * em { needed } else { needed.min(most) }
+}
+
 /// How far they may shrink, in ems: a row the source set tighter than its spaces (TeX shrinks
 /// word gaps to fit a row) still reaches no further than the edge.
 const MAX_GAP_SHRINK: f64 = 0.12;
@@ -2465,10 +2477,8 @@ pub(crate) fn rewrite_styled_block(
         let em = anchor.size.abs();
         let text: String = row.iter().map(|c| c.0).collect();
         let most = em * gap_stretch.most(row_index, &text);
-        let stretch = edge
-            .filter(|_| wrapped)
-            .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)))
-            .clamp(-em * shrink, most);
+        let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
+        let stretch = if needed > 0.0 { gap_widening(needed, most, em) } else { needed.max(-em * shrink) };
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };

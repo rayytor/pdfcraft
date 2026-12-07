@@ -167,3 +167,60 @@ fn words_one_space_apart_in_a_font_without_a_space_need_no_actual_text() {
     text::rewrite_block(&mut doc, 0, 0, Some("aaaa  bbbb"), &text::BlockStyle::default()).unwrap();
     assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "aaaa  bbbb");
 }
+
+/// A justified paragraph with an indented first row and a long last row has rows centred near its
+/// middle, but its edges are each ragged on one side only: it is no centred paragraph. Typed in, it
+/// stayed justified only until its rows were taken for centred ones and each set in the middle
+/// (tracemonkey p2: a row stuck out past the column's left edge).
+#[test]
+fn an_indented_justified_paragraph_is_not_taken_for_a_centred_one() {
+    // Row 1 starts 12 pt in; rows 1 to 3 end at 184 (word spacing), the last at 164.5.
+    let rows = [
+        (84.0, 4.1667, "aaaa bbbb cccc dddd"),
+        (72.0, 0.5, "eeee ffff gggg hhhh iiii"),
+        (72.0, 0.5, "nnnn oooo pppp qqqq rrrr"),
+        (72.0, 0.0, "jjjj kkkk llll mmmmm"),
+    ];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, (x, tw, row)) in rows.iter().enumerate() {
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {x} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 4, "{block:?}");
+    let draft = format!("zz {}", block.reflow_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let rows = row_words(&doc);
+    assert!((rows[0][0][0] - 84.0).abs() < 0.01, "the first row keeps its indent: {rows:?}");
+    for row in &rows[1..] {
+        assert!((row[0][0] - LEFT).abs() < 0.01, "a row starts at the left edge: {rows:?}");
+    }
+    for row in &rows[..rows.len() - 1] {
+        let end = row.last().unwrap()[1];
+        assert!((end - 184.0).abs() < 0.3, "a wrapped row ends at the edge, not at {end}: {rows:?}");
+    }
+}
+
+/// A row an edit leaves a third of an em per gap short of a justified edge is stretched all the
+/// way to it: a loose row reads as justified text, a short one in the middle of it as a mistake.
+#[test]
+fn a_row_left_a_little_short_of_a_justified_edge_is_stretched_to_it() {
+    const EDGE: f64 = 184.0;
+    let rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, row) in rows.iter().enumerate() {
+        let tw = if i + 1 < rows.len() { 0.5 } else { 0.0 };
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    // "eeee" no longer fits on the first row, which is left 9.5 pt short: 3.2 pt for each gap.
+    let draft = block.reflow_text.replace("bbbb", "bbbbbbb");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let rows = row_words(&doc);
+    assert_eq!(rows[0].len(), 4, "{rows:?}");
+    let end = rows[0].last().unwrap()[1];
+    assert!((end - EDGE).abs() < 0.3, "the first row ends at {end}: {rows:?}");
+}

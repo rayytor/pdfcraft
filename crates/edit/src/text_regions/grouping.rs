@@ -98,7 +98,8 @@ pub(crate) fn alignment_frame(lines: &[TextLine], blocks: &[TextBlock], block: &
 
 /// Whether a block reads as centred, and so must keep its centre when it grows or wraps.
 ///
-/// Several ragged rows whose left edges disagree while their centres agree are centred. A one row
+/// Several rows whose centres agree, with a row standing in from both edges about equally, are
+/// centred, unless the paragraph is justified. A one row
 /// block cannot say that: all of its left edges are the same, so the ragged test never fires and a
 /// centred title would be taken for left-aligned and grow to the right (#2581). Fall back to the
 /// page instead — a lone row sitting on the page's own centre, and not on the edge the rest of the
@@ -108,9 +109,18 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
     if block.rows.len() > 1 {
-        let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
-        return left_span > size * 0.5
-            && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
+        // Both edges ragged about one axis: some row stands in from the left and from the right
+        // edge by about as much. An indented first row that reaches the right edge, and a short
+        // last row starting at the left one, are each ragged on one side only: a justified or
+        // left-aligned paragraph whose rows happen to centre near its middle is not centred.
+        let rects: Vec<[f64; 4]> = block.rows.iter().filter_map(|row| row_rect(row, lines)).collect();
+        let left = rects.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let right = rects.iter().map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max);
+        let inset = |r: &[f64; 4]| (r[0] - left > size * 0.5 && right - r[2] > size * 0.5).then_some(((r[0] - left) - (right - r[2])).abs());
+        return rects.len() == block.rows.len()
+            && rects.iter().filter_map(inset).any(|asymmetry| asymmetry < size)
+            && rects.iter().all(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size)
+            && justified_edge(block, lines).is_none();
     }
     lefts
         .first()
