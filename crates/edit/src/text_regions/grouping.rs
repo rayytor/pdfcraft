@@ -364,7 +364,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let aligned = (pr[0] - frame[0]).abs() < tol
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
-                || hanging;
+                || hanging
+                || (block.rows.len() == 1 && indented_opening(pr, frame, first, lines, tol));
             // Once a paragraph has two rows, its own leading is the measured baseline gap. A
             // blank line is about twice that, so a wider gap is the next paragraph (#2517). A
             // single row uses the text object's TL when it has one: a gap equal to that TL
@@ -544,6 +545,29 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<
     let first_word =
         first_word_width(block.rows.get(row_index).into_iter().flatten().filter_map(|i| lines.get(*i)), size).unwrap_or(next[2] - next[0]);
     (width >= size * 8.0 && first_word + size * 0.25 > slack).then_some(1)
+}
+
+/// Whether a lone row `pr` is the indented first row of a paragraph whose next row, `frame`, is
+/// also its last (Dokuman): `frame` starts a little further left, at the left edge other rows of
+/// the page share, and `pr` reaches the right edge those rows end at, so its last word wrapped.
+/// Two rows of a paragraph whose rows but the first and last meet the edge are matched by the
+/// right edges already; without a row between, only the column says so.
+fn indented_opening(pr: [f64; 4], frame: [f64; 4], first: &TextLine, lines: &[TextLine], tol: f64) -> bool {
+    let indent = pr[0] - frame[0];
+    if !(indent > tol * 0.5 && indent <= tol * 5.0 && frame[2] < pr[2]) {
+        return false;
+    }
+    // The right edge of the column: where the page's other rows that start at this row's left edge end.
+    let edge = lines
+        .iter()
+        .filter(|l| {
+            same_plane(l, first)
+                && (l.frame_rect()[0] - frame[0]).abs() < tol * 0.5
+                && (l.frame_origin().1 - first.frame_origin().1).abs() > tol * 0.5
+        })
+        .map(|l| l.frame_rect()[2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    edge.is_finite() && edge - frame[0] > indent * 4.0 && (pr[2] - edge).abs() < tol
 }
 
 /// How wide the first word of a row is drawn: from its leftmost word box to the end of the boxes

@@ -32,6 +32,11 @@ fn subsets_page(rows: &[&[(&str, &str)]], stretch: bool) -> Document {
         y -= 12.0;
     }
     content.push_str("ET");
+    fonts_page(&content)
+}
+
+/// A page showing `content`, with fonts `/T1` and `/C1`: two subsets of one Times, every glyph half an em wide.
+fn fonts_page(content: &str) -> Document {
     let widths = vec!["500"; 91].join(" ");
     let font = |tag: &str| {
         format!(
@@ -151,4 +156,41 @@ fn only_stretched_rows_make_a_justified_paragraph() {
 
 fn text_regions_justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
     text::justified_edge(block, lines)
+}
+
+/// Typing into a two-row paragraph whose first row is indented and reaches the column's edge, and
+/// whose second row is its last: the two rows are one paragraph (they were two, so the first row
+/// was edited alone and kept its width), and the measured draft doesn't take in the paragraph below
+/// (whose lines the rewrite moves by a rounding error), which pushed it down by its own height.
+#[test]
+fn an_indented_first_row_and_a_short_last_row_are_one_paragraph() {
+    // A paragraph of two rows, then one of three: all stretched to the edge at 272 but last rows.
+    let row = |x: f64, y: f64, text: &str, last: bool| {
+        let spaces = text.matches(' ').count();
+        let tw = if last { 0.0 } else { (EDGE - x - text.chars().count() as f64 * GLYPH) / spaces as f64 };
+        format!("1 0 0 1 {x} {y} Tm {tw} Tw ({text}) Tj\n")
+    };
+    let mut content = String::from("BT /T1 10 Tf\n");
+    content.push_str(&row(92.0, 700.0, "aaaaa bbbbb ccccc ddddd eeeee", false));
+    content.push_str(&row(LEFT, 688.0, "fffff ggggg", true));
+    content.push_str(&row(92.0, 676.0, "hhhhh iiiii jjjjj kkkkk lllll", false));
+    content.push_str(&row(LEFT, 664.0, "mmmmm nnnnn ooooo ppppp qqqqq rrr", false));
+    content.push_str(&row(LEFT, 652.0, "sssss", true));
+    content.push_str("ET");
+    let mut doc = fonts_page(&content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.rows.len()).collect::<Vec<_>>(), [2, 3], "{blocks:?}");
+    assert_eq!(blocks[0].reflow_text.trim_end(), "aaaaa bbbbb ccccc ddddd eeeee fffff ggggg");
+    let draft = blocks[0].reflow_text.replacen("bbbbb", "bbbbb zz", 1);
+    let layout = text::text_edit_layout(&doc, 0, 0, &draft, &text::BlockStyle::default()).unwrap();
+    let measured = layout.draft_rect.unwrap();
+    assert!((measured[1] - blocks[0].rect[1]).abs() < 0.5, "{measured:?} for {:?}", blocks[0].rect);
+    let below = row_ends(&doc)[2..].to_vec();
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let after = row_ends(&doc);
+    assert_eq!(after.len(), 5, "the paragraph still fits in two rows: {after:?}");
+    assert_eq!(after[2..].to_vec(), below, "the paragraph below stays where it was");
+    let end = after[0].1.iter().map(|b| b[2]).fold(f64::MIN, f64::max);
+    assert!((end - EDGE).abs() < 0.05, "the first row is still stretched to the edge: {after:?}");
 }

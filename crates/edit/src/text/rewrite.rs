@@ -269,8 +269,17 @@ fn choose_rewrite_path(
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.mixed_fonts || line.font != first.font || line.size != first.size || line.color != first.color);
-    let source_requires_styled_path =
-        has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
+    // Rows that start at different places (an indented first row) are each laid out from their own
+    // start only by the styled path; the single-style one starts every row where the first does.
+    let row_starts: Vec<f64> =
+        block.rows.iter().filter_map(|row| row.iter().filter_map(|i| members_line(block, members, *i)).map(|l| l.rect[0]).reduce(f64::min)).collect();
+    let indented = upright
+        && row_starts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - row_starts.iter().copied().fold(f64::INFINITY, f64::min) > first.size * 0.5;
+    let source_requires_styled_path = has_special_text
+        || registered_face
+        || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
+        || has_multiple_runs
+        || indented;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
@@ -279,6 +288,11 @@ fn choose_rewrite_path(
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
     })
+}
+
+/// The source line `index` (into the page's lines) of `block`, among its `members` (in the order of `block.lines`).
+fn members_line<'a>(block: &TextBlock, members: &[&'a TextLine], index: usize) -> Option<&'a TextLine> {
+    block.lines.iter().position(|i| *i == index).and_then(|at| members.get(at).copied())
 }
 
 /// The paragraph's text for writing back: explicit line breaks stay (#1443), and so does each typed

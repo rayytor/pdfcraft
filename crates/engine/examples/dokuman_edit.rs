@@ -20,6 +20,8 @@
 //!
 //! `--typed` types the change one character at a time as Dokuman does on each key press: undo
 //! the previous draft, apply the next. Without it the final text is applied once.
+//! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
+//! decides how far `push_below` moves the text below).
 //! `list` prints each paragraph's number, box, font, size and the start of its text.
 
 use std::sync::Arc;
@@ -73,6 +75,8 @@ fn run() -> Result<(), String> {
             let target = change(&original, op)?;
             // The drafts the key presses produce, the last one being the target.
             let drafts: Vec<String> = if typed { typing(&original, &target) } else { vec![target.clone()] };
+            let layout = session.get(id).ok_or("gone")?.text_edit_layout(page, para, &target, &BlockStyle::default())?;
+            eprintln!("box before {:?}, draft measured {:?}", layout.source_rect, layout.draft_rect);
             let started = std::time::Instant::now();
             let mut applied = false;
             for draft in &drafts {
