@@ -710,10 +710,16 @@ pub(crate) fn source_width(metrics: &Metrics, text: &str, size: f64, space: f64,
             .map(|(c, len)| metrics.width(*c) * size + char_spacing + if metrics.is_space(*c, *len) { word_spacing } else { 0.0 })
             .sum();
     }
+    // A word the font can't show whole (a thin space it has no code for, say) still counts
+    // the letters it can: leaving the word out measured a header row at half its width, and the
+    // rewrite stretched its letters to twice theirs to fill it.
+    let shown = |b: Vec<u8>| metrics.codes(&b).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum::<f64>();
     let words: f64 = text
         .split(' ')
-        .filter_map(|w| metrics.encode(w))
-        .map(|b| metrics.codes(&b).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum::<f64>())
+        .map(|w| match metrics.encode(w) {
+            Some(b) => shown(b),
+            None => w.chars().filter_map(|c| metrics.encode(c.encode_utf8(&mut [0; 4]))).map(shown).sum(),
+        })
         .sum();
     words + text.matches(' ').count() as f64 * (space * size + char_spacing + word_spacing)
 }
@@ -789,5 +795,37 @@ mod tests {
         assert_eq!(runs[1], Type3Run { name: "PCLat".into(), bytes: vec![2], spacing: Some(0.0) }, "the selector draws at spacing zero");
         let runs = type3_encode(&fallback, "\u{FE0F}").expect("a lone selector keeps its empty glyph rather than failing");
         assert_eq!(runs, vec![Type3Run { name: "PCLat".into(), bytes: vec![2], spacing: Some(0.0) }]);
+    }
+
+    /// A word with one character its font has no code for (a thin space in a header, which
+    /// InDesign draws through `/ActualText`) still measures its other letters: leaving the whole
+    /// word out measured a header row at half its width, and the rewrite stretched it to twice.
+    #[test]
+    fn a_word_with_a_character_the_font_cannot_show_still_measures_its_letters() {
+        let mut font = pdfcraft_cos::Dict::new();
+        font.set(b"Type".to_vec(), pdfcraft_cos::Object::name("Font"));
+        font.set(b"Subtype".to_vec(), pdfcraft_cos::Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name("Helvetica"));
+        font.set(b"Encoding".to_vec(), pdfcraft_cos::Object::name("WinAnsiEncoding"));
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 3\n0000000000 65535 f \n");
+        for o in offsets {
+            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf)).unwrap();
+        let m = Metrics::from_dict(&doc, &font);
+        assert!(m.encode("\u{2009}").is_none(), "WinAnsi has no thin space");
+        let plain = source_width(&m, "4. Tema/Eşlik ve", 9.0, 0.278, 0.0, 0.0);
+        let thin = source_width(&m, "4. Tema\u{2009}/\u{2009}Eşlik ve", 9.0, 0.278, 0.0, 0.0);
+        assert!(plain > 50.0, "{plain}");
+        assert!((thin - plain).abs() < 0.01, "{thin} against {plain}");
     }
 }
