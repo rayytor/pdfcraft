@@ -1545,9 +1545,8 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         if a == b {
             map[j - 1] = Some(i - 1);
             (i, j) = (i - 1, j - 1);
-        } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ') {
-            i -= 1;
-        } else if a == ' ' && old.get(i) == Some(&' ') && ends_row(&old, i - 1) {
+        } else if (a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ')) || (a == ' ' && old.get(i) == Some(&' ') && ends_row(&old, i - 1)) {
+            // A wrap's newline after a space, or one of the spaces a row ends in past the first.
             i -= 1;
         } else if a == '\n' && i >= 2 && old.get(i - 2) == Some(&'-') && i - 2 >= front_old {
             i -= 2;
