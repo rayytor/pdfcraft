@@ -179,3 +179,22 @@ fn typing_in_a_row_opening_with_a_tab_keeps_its_letters_after_the_tab() {
     let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(words(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), words(&draft));
 }
+
+/// A degree sign drawn raised by its own position (a smaller size, its own `Tm`), not a text rise:
+/// a word typed before it moves it along the row, still raised as far above the row's baseline.
+#[test]
+fn a_mark_drawn_raised_stays_raised_when_the_row_is_rewritten() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (turned through 70) Tj /T1 7 Tf 1 0 0 1 157 704 Tm (o) Tj \
+                   /T1 10 Tf 1 0 0 1 162 700 Tm ( about its corner) Tj 1 0 0 1 72 688 Tm (and then it stops.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 2, "{block:?}");
+    let draft = block.editor_text.replacen("turned", "turned right", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let mark = lines.iter().find(|l| l.text.trim() == "o").expect("the mark");
+    let row = lines.iter().find(|l| l.text.contains("70")).expect("its row");
+    assert!((mark.baseline()[1] - row.baseline()[1] - 4.0).abs() < 0.01, "{lines:?}");
+    assert!(mark.rect[0] > 157.0 + 20.0, "{lines:?}");
+}

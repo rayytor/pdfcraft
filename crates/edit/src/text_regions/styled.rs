@@ -1952,6 +1952,24 @@ fn exact_rows(
         .collect()
 }
 
+/// How far each of the block's lines sits above (or below) its source row's baseline, that of the
+/// row's first line, for lines drawn raised or lowered by their own position rather than a text
+/// rise (a superscript, a degree sign): less than the height of the row's first line.
+fn raised_lines(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
+    let mut out = HashMap::new();
+    for row in &block.rows {
+        let Some(anchor) = row.first().and_then(|i| lines.get(*i)) else { continue };
+        for i in row {
+            let Some(line) = lines.get(*i) else { continue };
+            let up = line.origin.baseline - anchor.origin.baseline;
+            if up.abs() > 0.01 && up.abs() < anchor.rect[3] - anchor.rect[1] {
+                out.insert(*i, up);
+            }
+        }
+    }
+    out
+}
+
 /// A run drawn with each character at `xs` (user space): its glyphs in one `TJ` whose numbers
 /// take each glyph from where the one before ends to where the source drew it. Its operators and
 /// the width it spans.
@@ -2563,6 +2581,7 @@ pub(crate) fn rewrite_styled_block(
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
+    let raised = raised_lines(block, lines);
     let mut baseline = first.origin.baseline;
     for (row_index, row) in rows.iter().enumerate() {
         let anchor = block.rows.get(row_index).and_then(|r| r.first()).and_then(|i| lines.get(*i));
@@ -2631,8 +2650,10 @@ pub(crate) fn rewrite_styled_block(
             state.scale *= positions.map_or(factor, |_| 1.0);
             x = positions.and_then(|xs| xs.first()).map_or(x, |p| p.0);
             // On its own source line's baseline too: a bullet in a symbol font sits lower or
-            // higher than the words beside it.
-            let run_baseline = positions.and_then(|xs| xs.first()).map_or(baseline, |p| p.1);
+            // higher than the words beside it. Elsewhere as far above or below the row's as in the
+            // source (a degree sign drawn raised).
+            let lifted = baseline + raised.get(&item.1).copied().unwrap_or(0.0);
+            let run_baseline = positions.and_then(|xs| xs.first()).map_or(lifted, |p| p.1);
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
             }
