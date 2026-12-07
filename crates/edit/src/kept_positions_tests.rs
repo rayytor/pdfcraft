@@ -13,21 +13,26 @@ fn page(content: &str) -> Document {
 
 /// [`page`], `/T1` with `descriptor` (a font descriptor's entries) when not empty.
 fn page_with(content: &str, descriptor: &str) -> Document {
+    let descriptor = if descriptor.is_empty() {
+        String::new()
+    } else {
+        format!(" /FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+Times {descriptor} >>")
+    };
     let widths = vec!["500"; 91].join(" ");
-    let objs: Vec<String> = vec![
+    build(content, &format!("/FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding{descriptor}"), "", Vec::new())
+}
+
+/// A page showing `content` with font `/T1` (a TrueType font with `font`'s entries) and
+/// `fonts` (more font resources); `more` are objects 6 on.
+fn build(content: &str, font: &str, fonts: &str, more: Vec<String>) -> Document {
+    let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R {fonts} >> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        format!(
-            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding{} >>",
-            if descriptor.is_empty() {
-                String::new()
-            } else {
-                format!(" /FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+Times {descriptor} >>")
-            }
-        ),
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times {font} >>"),
     ];
+    objs.extend(more);
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -110,4 +115,31 @@ fn a_bold_word_reaching_lower_does_not_push_the_text_below() {
     let doc = reopen(&doc);
     assert!(text::text_lines(&doc, 0).unwrap().iter().any(|l| l.bold && l.text == "Esligi"));
     assert_eq!(body(&doc), before);
+}
+
+/// Rows that open with a tab: the tab's advance is the rewrite's to set, so a row starts at its
+/// box's left edge, not at its first letter (a word typed into the row moved its letters right by
+/// the tab's width, and the longest row's last word wrapped onto a new row).
+#[test]
+fn typing_in_a_row_opening_with_a_tab_keeps_its_letters_after_the_tab() {
+    // Code 9 is a tab 15 pt wide, the rest of the font half an em.
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (\\tLack of social relations) Tj \
+                   1 0 0 1 72 688 Tm (\\tNot travelling a lot) Tj \
+                   1 0 0 1 72 676 Tm (\\tHaving difficulty in asking for help) Tj ET";
+    let widths = std::iter::once("1500").chain(std::iter::repeat_n("500", 113)).collect::<Vec<_>>().join(" ");
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <00> <FF> endcodespacerange \
+                2 beginbfrange <09> <09> <0009> <20> <7A> <0020> endbfrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let font = format!("/FirstChar 9 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding /ToUnicode 6 0 R");
+    let mut doc = build(content, &font, "", vec![format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())]);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 3, "{block:?}");
+    assert!(block.editor_text.starts_with('\t'), "{block:?}");
+    let draft = block.editor_text.replacen("Having", "Having some", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let row = lines.iter().find(|l| l.text.contains("Having")).expect("the typed row");
+    assert_eq!(row.ink.first().map(|w| w[0]), Some(87.0), "{lines:?}");
+    let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(words(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), words(&draft));
 }

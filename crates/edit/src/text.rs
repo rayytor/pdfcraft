@@ -181,10 +181,11 @@ impl TextLine {
 
     /// Where the line's letters start along x: past the spaces it opens with, which set an
     /// indent (a lesson book's list item whose rows after the first start with four spaces, so
-    /// they stand under the item's text and not under its number). Its box's left edge otherwise.
+    /// they stand under the item's text and not under its number). Its box's left edge otherwise,
+    /// also for a line opening with a tab: the rewrite sets a tab's advance itself.
     pub(crate) fn visible_left(&self) -> f64 {
         match self.ink.first() {
-            Some(word) if self.text.starts_with(char::is_whitespace) => word[0].max(self.rect[0]),
+            Some(word) if self.text.starts_with(' ') => word[0].max(self.rect[0]),
             _ => self.rect[0],
         }
     }
