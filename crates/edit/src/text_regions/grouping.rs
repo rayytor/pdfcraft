@@ -537,6 +537,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // had; rows that differ by that little (2 %) are one paragraph.
                 && (prev.origin.state.scale - first.origin.state.scale).abs() <= prev.origin.state.scale.abs().max(first.origin.state.scale.abs()) * 0.02
                 && aligned
+                // A row starting where the row above ends, or further right, doesn't continue it:
+                // it is something beside it a little lower (a formula's letter after the words
+                // that name it), which the right-edge match would otherwise take in.
+                && frame[0] < pr[2]
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
                 && gap > first.size.min(prev.size) * 0.8
                 && gap < max_gap

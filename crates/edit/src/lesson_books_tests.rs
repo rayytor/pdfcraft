@@ -140,3 +140,16 @@ fn a_tagged_hyphen_is_in_the_paragraph_its_structure_element_is() {
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert_eq!(blocks[0].reflow_text, "aaaaa bbbbb ccccc ddddd eeeee");
 }
+
+/// A formula's letter drawn after the words that name it, a little lower ('… birleştirilirse'
+/// and then 'F' of 'FM'): it ends near where the row ends, but it starts past the row's end, so
+/// it is no row of that paragraph.
+#[test]
+fn a_letter_beside_the_end_of_a_row_and_a_little_lower_is_not_its_next_row() {
+    let content = "BT /T1 10 Tf 1 0 0 1 56.7 218 Tm (Cc ve Gg noktalari birlestirilirse ) Tj ET \
+                   BT /T1 10 Tf 1 0 0 1 235.2 209.4 Tm (F) Tj ET";
+    let doc = book_page(content, "[0 0 1 1]");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let words = blocks.iter().find(|b| b.text.contains("noktalari")).expect("the row");
+    assert_eq!(words.rows.len(), 1, "{blocks:?}");
+}
