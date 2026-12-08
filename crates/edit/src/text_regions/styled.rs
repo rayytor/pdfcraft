@@ -731,9 +731,9 @@ pub(crate) const MAX_GAP_STRETCH: f64 = 0.25;
 pub(crate) const LOOSE_GAP_STRETCH: f64 = 0.6;
 
 /// How far each word gap of a justified row is widened when `needed` (per gap, user space) brings
-/// it to the edge: all of it up to [`LOOSE_GAP_STRETCH`] ems of `em`, else at most `most`.
-pub(crate) fn gap_widening(needed: f64, most: f64, em: f64) -> f64 {
-    if needed <= LOOSE_GAP_STRETCH * em { needed } else { needed.min(most) }
+/// it to the edge: all of it up to `loose` ems of `em` ([`GapStretch::loose`]), else at most `most`.
+pub(crate) fn gap_widening(needed: f64, most: f64, em: f64, loose: f64) -> f64 {
+    if needed <= loose * em { needed } else { needed.min(most) }
 }
 
 /// How far they may shrink, in ems: a row the source set tighter than its spaces (TeX shrinks
@@ -802,6 +802,8 @@ pub(crate) fn drawn_word_gap(block: &TextBlock, lines: &[TextLine]) -> Option<f6
 /// reaching the edge; a row an edit leaves far short of it is not drawn with gaps several spaces wide.
 pub(crate) struct GapStretch {
     rows: Vec<f64>,
+    /// The widest gap of each source row, past the paragraph's own, in ems.
+    widest: Vec<f64>,
     words: std::collections::HashSet<String>,
 }
 
@@ -809,8 +811,9 @@ impl GapStretch {
     pub(crate) fn of(block: &TextBlock, lines: &[TextLine]) -> Self {
         let own = drawn_word_gap(block, lines).unwrap_or(0.0);
         let rows = block.rows.iter().map(|row| median(row_gaps(row, lines)).map_or(0.0, |gap| gap - own)).collect();
+        let widest = block.rows.iter().map(|row| row_gaps(row, lines).into_iter().fold(0.0, f64::max) - own).collect();
         let words = block.rows.iter().map(|row| row.iter().filter_map(|i| lines.get(*i)).map(|l| words_of(&l.text)).collect()).collect();
-        GapStretch { rows, words }
+        GapStretch { rows, widest, words }
     }
 
     /// The most row `index`, showing `text`, may stretch each gap, in ems.
@@ -820,6 +823,15 @@ impl GapStretch {
         }
         // A little over the source row's own, which its ends measured.
         self.rows.get(index).map_or(MAX_GAP_STRETCH, |s| (s + 0.05).max(MAX_GAP_STRETCH))
+    }
+
+    /// How far any row may stretch each gap to reach the edge, in ems: [`LOOSE_GAP_STRETCH`], or
+    /// as wide as the widest word gap the source itself drew in a row stretched to the edge (its
+    /// last row aside), so no row is looser than the paragraph's own loose rows and none is left
+    /// short among them.
+    pub(crate) fn loose(&self) -> f64 {
+        let rows = self.widest.len().saturating_sub(1);
+        self.widest.iter().take(rows).fold(LOOSE_GAP_STRETCH, |most, s| most.max(*s))
     }
 }
 
@@ -2718,7 +2730,7 @@ pub(crate) fn rewrite_styled_block(
         let text: String = row.iter().map(|c| c.0).collect();
         let most = em * gap_stretch.most(row_index, &text);
         let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
-        let stretch = if needed > 0.0 { gap_widening(needed, most, em) } else { needed.max(-em * shrink) };
+        let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };

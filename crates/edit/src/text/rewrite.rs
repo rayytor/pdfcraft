@@ -10,9 +10,9 @@ use super::lines::{
     text_lines,
 };
 use super::{
-    Dict, Document, EditError, GapStretch, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame,
-    beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, justified_edge, page_blocks, parse, rewrite_changed_words,
-    rewrite_styled_block, row_limits,
+    Dict, Document, EditError, GapStretch, HashMap, HashSet, LOOSE_GAP_STRETCH, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession,
+    alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, justified_edge, page_blocks, parse,
+    rewrite_changed_words, rewrite_styled_block, row_limits,
 };
 
 /// What replacing a line did.
@@ -865,7 +865,7 @@ impl LineWriter<'_> {
             let most = self.gap_stretch.map_or(f64::INFINITY, |g| g.most(index, body) * self.size.abs());
             Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
                 .filter(|tw| tw.is_finite())
-                .map_or(0.0, |tw| gap_widening(tw, most, self.size.abs()))
+                .map_or(0.0, |tw| gap_widening(tw, most, self.size.abs(), self.gap_stretch.map_or(LOOSE_GAP_STRETCH, GapStretch::loose)))
         } else {
             0.0
         }

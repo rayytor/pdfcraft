@@ -142,6 +142,36 @@ fn a_row_left_far_short_of_a_justified_edge_is_not_stretched_into_wide_gaps() {
     assert!(first.last().unwrap()[1] < EDGE - 5.0, "{rows:?}");
 }
 
+/// The same paragraph with a loose row of its own: "ffff gggg hhhh" stretched to the edge with
+/// gaps over two ems wide. The first row, which the longer word leaves 24 pt short, is stretched
+/// to the edge too, its gaps narrower than that row's: a short row among the source's loose ones
+/// read as a mistake (a legal opinion's row left at 85% after a word was made larger and bold).
+#[test]
+fn a_row_left_short_in_a_paragraph_with_looser_rows_reaches_the_edge() {
+    const EDGE: f64 = 184.0;
+    // Row two: 12 letters (60 pt) and two gaps of 26 pt (2.5 pt spaces widened by 23.5).
+    let rows = [("aaaa bbbb cccc dddd eeee", 0.5), ("ffff gggg hhhh", 23.5), ("iiii jjjj kkkk llll mmmm", 0.5), ("nnnn oo", 0.0)];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, (row, tw)) in rows.iter().enumerate() {
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let before = row_words(&doc);
+    assert!(before[..3].iter().all(|r| (r.last().unwrap()[1] - EDGE).abs() < 0.01), "{before:?}");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1);
+
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = block.reflow_text.replace("eeee", "eeeeeeeeeeee");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let rows = row_words(&doc);
+    let first = &rows[0];
+    assert_eq!(first.len(), 4, "{rows:?}");
+    assert!((first.last().unwrap()[1] - EDGE).abs() < 0.5, "the first row ends at {}: {rows:?}", first.last().unwrap()[1]);
+    let gaps = first.windows(2).map(|w| w[1][0] - w[0][1]).fold(0.0, f64::max);
+    assert!(gaps < 26.0, "{gaps}: {rows:?}");
+}
+
 /// TeX shrinks the word gaps of a tight row to 0.17 em (`-170` in its `TJ`), under the fifth of an
 /// em that read as a space: the words of such a row ran together ("withnestedloops"). A kern of
 /// a tenth of an em stays inside its word.

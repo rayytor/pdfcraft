@@ -36,8 +36,8 @@ mod session;
 pub use fallback::strip_subset_tag;
 pub(crate) use regions::justified_edge;
 use regions::{
-    GapStretch, alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, rewrite_changed_words,
-    rewrite_styled_block, row_limits,
+    GapStretch, LOOSE_GAP_STRETCH, alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred,
+    rewrite_changed_words, rewrite_styled_block, row_limits,
 };
 pub use session::TextSession;
 
