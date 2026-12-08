@@ -15521,3 +15521,101 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// Dokuman's Reflow through the session: the text moves out from under an added picture, follows
+/// it when it moves (the move and the new room are one batch, one undo step), and goes back
+/// exactly where it was when the picture is brought to the front again. Undo walks back each step.
+#[test]
+fn text_makes_room_for_an_added_picture_and_gets_it_back() {
+    let mut content = String::from("BT /F1 10 Tf");
+    for i in 0..12 {
+        content.push_str(&format!(" 1 0 0 1 72 {} Tm (Row {i:02} of the paragraph with some words) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mut s = Session::new();
+    let id = s.open("rows.pdf", None, Arc::new(bytes), None).unwrap();
+    let lines = |s: &Session| -> Vec<(String, [f64; 4])> {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_edit::text_lines(cos, 0).unwrap().into_iter().map(|l| (l.text.trim().to_owned(), l.rect)).collect()
+    };
+    let covered =
+        |s: &Session, r: [f64; 4]| lines(s).into_iter().filter(|(_, l)| l[0].max(r[0]) < l[2].min(r[2]) && l[1].max(r[1]) < l[3].min(r[3])).count();
+    let original = lines(&s);
+
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 20, 10);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header().unwrap().write_image_data(&[200; 600]).unwrap();
+    }
+    let at = [60.0, 620.0, 300.0, 680.0];
+    s.apply(id, Edit::AddImage { page: 0, rect: Some(at), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
+    assert!(covered(&s, at) > 0, "in front, the picture covers rows");
+    let base = s.get(id).unwrap().page_layout(0).unwrap();
+    let wrap = |around: Vec<usize>| Edit::WrapText { page: 0, base: Some(base.clone()), around };
+
+    s.apply(id, wrap(vec![0])).unwrap();
+    assert_eq!(covered(&s, at), 0, "no row is under the picture");
+    let wrapped = lines(&s);
+    assert_eq!(wrapped.iter().map(|l| &l.0).collect::<Vec<_>>(), original.iter().map(|l| &l.0).collect::<Vec<_>>());
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Wrap text around picture"));
+
+    // Moved down: one step moves the picture and makes the room there instead.
+    let lower = [60.0, 560.0, 300.0, 600.0];
+    let AddedContent::Image(mut image) = s.get(id).unwrap().added()[0].content.clone() else { panic!("an image") };
+    image.rect = lower;
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "Move picture".into(),
+            edits: vec![Edit::UpdateContent { page: 0, index: 0, content: AddedContent::Image(image) }, wrap(vec![0])],
+        },
+    )
+    .unwrap();
+    assert_eq!(covered(&s, lower), 0);
+    let moved = lines(&s);
+    for (text, rect) in moved.iter().filter(|(_, r)| r[1] > 600.0) {
+        let was = &original.iter().find(|(t, _)| t == text).unwrap().1;
+        assert_eq!(rect, was, "{text:?} above the picture's new place is back where it was");
+    }
+
+    // To the front: the text is where it was before the picture came.
+    s.apply(id, wrap(Vec::new())).unwrap();
+    assert_eq!(lines(&s), original);
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Bring picture to front"));
+
+    s.undo(id).unwrap();
+    assert_eq!(lines(&s), moved);
+    s.undo(id).unwrap();
+    assert_eq!(lines(&s), wrapped);
+    s.undo(id).unwrap();
+    assert_eq!(lines(&s), original);
+    s.redo(id).unwrap();
+    assert_eq!(lines(&s), wrapped);
+
+    // Without a layout to go back to, room is made on the page as it is.
+    s.redo(id).unwrap();
+    s.redo(id).unwrap();
+    assert!(covered(&s, lower) > 0, "in front again, the picture covers rows");
+    s.apply(id, Edit::WrapText { page: 0, base: None, around: vec![0] }).unwrap();
+    assert_eq!(covered(&s, lower), 0);
+}

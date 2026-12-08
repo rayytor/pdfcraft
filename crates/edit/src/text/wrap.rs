@@ -111,11 +111,14 @@ pub fn restore_layout(doc: &mut Document, page: usize, base: &PageLayout) -> Res
     Ok(())
 }
 
-/// [`restore_layout`] of `base`, then [`make_room`] around the added pictures `added` (their
-/// indexes among the page's added items) where they are now. With none, the text is simply put
-/// back.
-pub fn wrap_around_added(doc: &mut Document, page: usize, base: &PageLayout, added: &[usize]) -> Result<(), EditError> {
-    restore_layout(doc, page, base)?;
+/// [`restore_layout`] of `base` (when given), then [`make_room`] around the added pictures `added`
+/// (their indexes among the page's added items) where they are now. With none, the text is
+/// simply put back. Without `base`, room is made on the page as it is (after a paragraph next to
+/// a picture was typed into).
+pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayout>, added: &[usize]) -> Result<(), EditError> {
+    if let Some(base) = base {
+        restore_layout(doc, page, base)?;
+    }
     if added.is_empty() {
         return Ok(());
     }

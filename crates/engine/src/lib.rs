@@ -100,6 +100,7 @@ pub use pdfcraft_edit::added::{
     text_width as added_text_width,
 };
 pub use pdfcraft_edit::paragraph_align;
+pub use pdfcraft_edit::text::PageLayout;
 pub use pdfcraft_edit::{
     Added, AddedImage, AddedText, Align as TextAlign, Background, ColourTarget, ColoursConverted, Content as AddedContent, ConvertColours,
     Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, Ink as TextInk, MarkKind, PrinterMarks, Watermark,
