@@ -11588,6 +11588,35 @@ fn a_letter_the_paragraphs_font_lacks_is_drawn_with_a_font_the_edit_names() {
     assert!(s.get(id).unwrap().font_substitutes().is_empty(), "undo leaves nothing to say");
 }
 
+/// A text editor replaces its last draft with the next one in one step: the document holds the
+/// new draft, the history one step for both, and undo goes back to the page as it was. A draft
+/// the engine refuses leaves the last one in place; only an edit of page content is replaced.
+#[test]
+fn replace_last_puts_the_next_draft_in_place_of_the_last_one() {
+    let (mut s, id) = session_with(1);
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let text = |s: &Session| s.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text.clone();
+    s.apply(id, edit("Page 12")).unwrap();
+    s.replace_last(id, edit("Page 123")).unwrap();
+    assert_eq!(text(&s), "Page 123");
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1, "one step for both drafts");
+    assert!(s.get(id).unwrap().dirty);
+    assert!(s.replace_last(id, Edit::EditTextBlock { page: 0, block: 7, text: "x".into(), style: Default::default() }).is_err());
+    assert_eq!(text(&s), "Page 123", "a refused draft leaves the last one");
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(s.get(reopened).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text, "Page 123");
+    s.undo(id).unwrap();
+    assert_eq!(text(&s), "Page 1");
+    assert!(!s.get(id).unwrap().dirty, "undo goes back to the file as opened");
+    s.redo(id).unwrap();
+    assert_eq!(text(&s), "Page 123");
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert!(s.replace_last(id, edit("Page 9")).is_err(), "rotating pages is no edit of page content");
+    assert_eq!(text(&s), "Page 123");
+}
+
 /// #4199, #3797: the spaces typed into a paragraph are all there after saving and reopening.
 #[test]
 fn edited_text_keeps_every_space_typed_through_save_and_reopen() {

@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pdfcraft_content::{Matrix, Op};
 use pdfcraft_cos::{Document, Object};
 
+use super::fallback::drop_unused_fallback_fonts;
+
 use super::{
     BlockKey, BlockStyle, EditError, LineEdit, Read, TextSession, content_streams, joined, page_dict, rewrite_block_unchecked, rewritten_contents,
     splice, text_blocks, translate_blocks,
@@ -37,16 +39,27 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let draft = text.unwrap_or(&source.editor_text);
     // Grown by rows, not by a font that reaches lower (a word set in a bold stand-in with a
     // deeper descent pushed the text below down by three points): the lowest baseline's move.
-    let grown = if upright {
-        let layout = TextSession::open(doc, page, block)?.layout(draft, &plain)?;
-        match layout.baselines {
+    let (grown, drafted) = if upright {
+        let (layout, drafted) = TextSession::open(doc, page, block)?.layout_kept(draft, &plain)?;
+        let grown = match layout.baselines {
             Some((source_lowest, draft_lowest)) => source_lowest - draft_lowest,
             None => layout.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]),
-        }
+        };
+        (grown, drafted)
     } else {
-        0.0
+        (0.0, None)
     };
     if !(grown.is_finite() && grown > MIN_GROWTH) {
+        // Nothing below moves: the layout already wrote this draft into a copy of `doc`, as the
+        // rewrite would (the same rewrite of the same document), so it is kept rather than
+        // written a second time.
+        if text.is_some()
+            && let Some((mut written, edit)) = drafted
+        {
+            drop_unused_fallback_fonts(&mut written, page);
+            *doc = written;
+            return Ok(edit);
+        }
         return rewrite_block_unchecked(doc, page, block, text, &plain);
     }
     let mut work = doc.clone();

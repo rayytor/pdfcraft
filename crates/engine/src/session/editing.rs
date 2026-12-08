@@ -422,6 +422,56 @@ impl Session {
         Ok(label)
     }
 
+    /// Apply `edit` in place of the last edit of document `id`: as [`Session::undo`] and then
+    /// [`Session::apply`], without showing the document as it was between the two (a text editor
+    /// replacing the draft it applied a moment ago with the next one: the in-between refresh is
+    /// work nobody sees). Only an edit of page content (text, pictures, added content) can be
+    /// replaced, and so the page's other parts are as they were. When `edit` fails, the last edit
+    /// stays as it was and the error is returned.
+    pub fn replace_last(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
+        let doc = self.doc_mut(id)?;
+        let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
+        if !matches!(editor.undo.last(), Some((_, _, _, Scope::Content))) {
+            return Err(EditError::Invalid("only an edit of page content can be replaced".into()));
+        }
+        let Some((label, prev, keys, scope)) = editor.undo.pop() else { return Err(EditError::NothingToUndo) };
+        let current = std::mem::replace(&mut editor.cos, prev);
+        let current_keys = std::mem::replace(&mut editor.keys, keys);
+        let redo = std::mem::take(&mut editor.redo);
+        let depth = editor.undo.len();
+        Self::adopt_keys(doc);
+        let applied = self.apply(id, edit);
+        let Err(e) = applied else {
+            // An edit that changes nothing (a draft of OCR text the same as the scan's words)
+            // leaves no step: the last edit is then taken back, as by an undo, and shown so.
+            let doc = self.doc_mut(id)?;
+            if doc.editor.as_ref().is_some_and(|editor| editor.undo.len() == depth) {
+                doc.edit_notices.clear();
+                guard(|| Self::refresh_scoped(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
+                Self::sync_dirty(doc);
+                doc.generation += 1;
+            }
+            return Ok(());
+        };
+        // Put the last edit back. The failed edit either left the document as it was before the
+        // last edit or showed it so after rolling back: either way it is shown again as it was.
+        let doc = self.doc_mut(id)?;
+        if let Some(editor) = doc.editor.as_mut() {
+            let prev = std::mem::replace(&mut editor.cos, current);
+            let keys = std::mem::replace(&mut editor.keys, current_keys);
+            editor.undo.push((label, prev, keys, scope));
+            editor.redo = redo;
+        }
+        Self::adopt_keys(doc);
+        let refreshed = guard(|| Self::refresh_scoped(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        if refreshed.is_err() && !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
+            Self::show_released(doc);
+        }
+        Self::sync_dirty(doc);
+        doc.generation += 1;
+        Err(e)
+    }
+
     /// Redo the last edit of document `id` that [`Session::undo`] took back. Returns its label.
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
@@ -613,6 +663,12 @@ impl Session {
     /// from undo/redo, re-reads both: always correct, rarely paid). The cached display
     /// appearances are kept: content edits leave every annotation dictionary alone.
     fn refresh_content(doc: &mut Document, edit: Option<&Edit>) -> Result<(), EditError> {
+        // A content edit (or its undo) leaves every annotation and form field as it was, so when
+        // they needed no display copy before it, they need none after: the working file is shown
+        // as it is, without going through every page's comments and every field again (tens of
+        // milliseconds per typed letter on a long document). Signatures and XFA forms (whose data
+        // a content edit may write) are looked at again as before.
+        let plain = Arc::ptr_eq(&doc.display, &doc.bytes) && doc.signatures.is_empty() && doc.info.xfa.is_none();
         Self::release_working(doc);
         sync_xfa_state(doc);
         let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
@@ -629,7 +685,7 @@ impl Session {
         }
         doc.info.file_size = bytes.len();
         let mut signatures = if doc.signatures.is_empty() { Vec::new() } else { signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache) };
-        doc.display = display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions);
+        doc.display = if plain { bytes.clone() } else { display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions) };
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         doc.bytes = bytes;

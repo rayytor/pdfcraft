@@ -431,13 +431,55 @@ fn fill_color(fill: &[Op]) -> [f64; 3] {
 
 /// The lines of text on a page (0-based), in content order.
 pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, &page_dict(doc, page)?, true, false)
+    remembered_lines(doc, page, false)
 }
 
 /// [`text_lines`] with every show of invisible text a line of its own, however alike its
 /// neighbours: an OCR layer's words, which an edit can keep or change one by one.
 pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, &page_dict(doc, page)?, true, true)
+    remembered_lines(doc, page, true)
+}
+
+/// How many pages' lines [`remembered_lines`] keeps on each thread.
+const REMEMBERED_PAGES: usize = 4;
+
+/// A page's lines as last read, with what the document read as then ([`pdfcraft_cos::ReadState`])
+/// and the `invisible_apart` they were read with.
+type RememberedLines = (pdfcraft_cos::ReadState, usize, bool, Vec<TextLine>);
+
+thread_local! {
+    /// The lines of the pages read last, newest last. One paragraph edit reads its page's lines
+    /// several times over before it changes anything (the check of the letters it must keep, the
+    /// paragraph's layout, the push of what lies below, the rewrite itself): reading them once
+    /// takes a typed letter from about 60 ms to about 30 ms on a busy page.
+    static REMEMBERED: std::cell::RefCell<Vec<RememberedLines>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`text_lines_in`] of page `page` with `/ActualText`, from what this thread read last when the
+/// document still reads the same (a clone, or a snapshot undo restored, does; every change makes
+/// it read differently, see [`pdfcraft_cos::ReadState`]).
+fn remembered_lines(doc: &Document, page: usize, invisible_apart: bool) -> Result<Vec<TextLine>, EditError> {
+    let found = REMEMBERED.with(|r| {
+        let mut r = r.borrow_mut();
+        let at = r.iter().position(|(state, p, apart, _)| *p == page && *apart == invisible_apart && state.matches(doc))?;
+        let entry = r.remove(at);
+        let lines = entry.3.clone();
+        r.push(entry);
+        Some(lines)
+    });
+    if let Some(lines) = found {
+        return Ok(lines);
+    }
+    let state = doc.read_state();
+    let lines = text_lines_in(doc, &page_dict(doc, page)?, true, invisible_apart)?;
+    REMEMBERED.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.len() >= REMEMBERED_PAGES {
+            r.remove(0);
+        }
+        r.push((state, page, invisible_apart, lines.clone()));
+    });
+    Ok(lines)
 }
 
 /// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the

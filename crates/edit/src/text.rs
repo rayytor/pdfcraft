@@ -51,9 +51,40 @@ mod push;
 mod rewrite;
 
 /// The paragraphs `lines` (read from `page` of `doc`) make, judging each row that ends early by
-/// what the page draws beside it ([`group_blocks_around`]).
+/// what the page draws beside it ([`group_blocks_around`]). `lines` must be [`text_lines`] of
+/// that page: what they make is remembered against the document's state, like the lines.
 pub(crate) fn page_blocks(doc: &Document, page: usize, lines: &[TextLine]) -> Vec<TextBlock> {
-    group_blocks_around(lines, &|| push::drawn_boxes(doc, page))
+    let found = REMEMBERED_BLOCKS.with(|r| {
+        let mut r = r.borrow_mut();
+        let at = r.iter().position(|(state, p, _)| *p == page && state.matches(doc))?;
+        let entry = r.remove(at);
+        let blocks = entry.2.clone();
+        r.push(entry);
+        Some(blocks)
+    });
+    if let Some(blocks) = found {
+        return blocks;
+    }
+    let state = doc.read_state();
+    let blocks = group_blocks_around(lines, &|| push::drawn_boxes(doc, page));
+    REMEMBERED_BLOCKS.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.len() >= REMEMBERED_BLOCK_PAGES {
+            r.remove(0);
+        }
+        r.push((state, page, blocks.clone()));
+    });
+    blocks
+}
+
+/// How many pages' paragraphs [`page_blocks`] keeps on each thread.
+const REMEMBERED_BLOCK_PAGES: usize = 4;
+
+thread_local! {
+    /// The paragraphs of the pages grouped last, newest last, with what the document read as
+    /// then: a paragraph edit groups its page's lines several times before it changes anything.
+    static REMEMBERED_BLOCKS: std::cell::RefCell<Vec<(pdfcraft_cos::ReadState, usize, Vec<TextBlock>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 mod structure;
 
@@ -65,7 +96,7 @@ pub use blocks::{
 };
 use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
-use editor::{builtin_thai_choice, layout_draft};
+use editor::{builtin_thai_choice, layout_draft, layout_draft_kept};
 use fallback::{
     MAX_TYPE3_GLYPHS, Type3Glyph, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_encodes,
     source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, write_type3_glyphs,

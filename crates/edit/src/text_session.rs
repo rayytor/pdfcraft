@@ -4,7 +4,8 @@
 //! that document has changed since.
 
 use super::{
-    BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, layout_draft, rewrite_block_from, text_lines,
+    BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, layout_draft, layout_draft_kept,
+    rewrite_block_from, text_lines,
 };
 
 /// One paragraph being edited: the document as it was opened, and the page's lines then.
@@ -49,6 +50,13 @@ impl TextSession {
     /// Lays a draft out without writing it: the rewrite Apply runs, on a copy of the opened document.
     pub fn layout(&self, text: &str, style: &BlockStyle) -> Result<TextEditLayout, EditError> {
         layout_draft(&self.base, self.page, &self.lines, &self.source, self.block, text, style)
+    }
+
+    /// [`Self::layout`], with the copy of the opened document the draft was written into and what
+    /// writing it did (`None` when nothing was written): what [`Self::commit`] of the same draft
+    /// would make of that document.
+    pub(crate) fn layout_kept(&self, text: &str, style: &BlockStyle) -> Result<(TextEditLayout, Option<(Document, LineEdit)>), EditError> {
+        layout_draft_kept(&self.base, self.page, &self.lines, &self.source, self.block, text, style)
     }
 
     /// Writes the draft into `doc`, which must still be the document the session was opened on.

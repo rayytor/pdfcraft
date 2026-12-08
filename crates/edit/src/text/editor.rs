@@ -1,7 +1,7 @@
 use super::blocks::{BlockStyle, TextBlock};
 use super::fallback::MAX_TYPE3_GLYPHS;
 use super::lines::{page_dict, text_lines};
-use super::rewrite::rewrite_block_from;
+use super::rewrite::{LineEdit, rewrite_block_from};
 use super::{DecodeBudget, Dict, Document, EditError, Object, TextLine, TextSession};
 
 /// An embedded source font or an approved bundled document-font choice.
@@ -122,8 +122,23 @@ pub(crate) fn layout_draft(
     text: &str,
     style: &BlockStyle,
 ) -> Result<TextEditLayout, EditError> {
+    layout_draft_kept(doc, page, lines, source, block, text, style).map(|(layout, _)| layout)
+}
+
+/// [`layout_draft`], with the copy of `doc` the draft was written into and what writing it did
+/// (`None` when the draft is the paragraph as it is and nothing was written): the rewrite itself,
+/// so a caller that keeps it need not write the draft a second time.
+pub(crate) fn layout_draft_kept(
+    doc: &Document,
+    page: usize,
+    lines: &[TextLine],
+    source: &TextBlock,
+    block: usize,
+    text: &str,
+    style: &BlockStyle,
+) -> Result<(TextEditLayout, Option<(Document, LineEdit)>), EditError> {
     if text == source.editor_text && (BlockStyle { push_below: false, ..style.clone() }) == BlockStyle::default() {
-        return Ok(TextEditLayout { source_rect: source.rect, draft_rect: Some(source.rect), overflow: false, baselines: None });
+        return Ok((TextEditLayout { source_rect: source.rect, draft_rect: Some(source.rect), overflow: false, baselines: None }, None));
     }
     // Subtract the untouched runs by value, rather than by operator offsets: a rewrite may
     // split BT/ET or add font resources. A multiset also handles coincident repeated text.
@@ -143,7 +158,7 @@ pub(crate) fn layout_draft(
     }
     let near = |a: f64, b: f64| (a - b).abs() < 0.01;
     let mut draft = doc.clone();
-    rewrite_block_from(&mut draft, page, lines.to_vec(), block, Some(text), style, MAX_TYPE3_GLYPHS)?;
+    let written = rewrite_block_from(&mut draft, page, lines.to_vec(), block, Some(text), style, MAX_TYPE3_GLYPHS)?;
     let mut rect: Option<[f64; 4]> = None;
     let mut lowest: Option<f64> = None;
     for line in text_lines(&draft, page)? {
@@ -177,5 +192,8 @@ pub(crate) fn layout_draft(
     let upright = source.rotation.abs() < 0.01;
     let overflow = rect
         .is_some_and(|r| r[0] < source.rect[0] - 0.5 || r[1] < source.rect[1] - 0.5 || r[2] > source.rect[2] + 0.5 || r[3] > source.rect[3] + 0.5);
-    Ok(TextEditLayout { source_rect: source.rect, draft_rect: rect, overflow, baselines: source_lowest.zip(lowest).filter(|_| upright) })
+    Ok((
+        TextEditLayout { source_rect: source.rect, draft_rect: rect, overflow, baselines: source_lowest.zip(lowest).filter(|_| upright) },
+        Some((draft, written)),
+    ))
 }
