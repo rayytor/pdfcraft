@@ -407,3 +407,17 @@ fn a_row_between_two_rewritten_rows_stays_in_reading_order() {
     assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
     assert_eq!(blocks[0].reflow_text.split_whitespace().collect::<Vec<_>>(), block.reflow_text.split_whitespace().collect::<Vec<_>>());
 }
+
+/// A question's last row ends at its question mark, well short of the edge, and the data under
+/// it opens the next row; a minus sign drawn as a short bar stands just after the question's
+/// row. The stroke is no picture the text flows around: the question's row still ends the
+/// sentence's line, so typing in the question does not pull the data up onto it.
+#[test]
+fn a_short_bar_beside_a_short_row_does_not_make_it_a_wrap() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd eeee ffff) Tj 1 0 0 1 72 688 Tm (gggg hhhh iiii jjjj kkkk llll) Tj \
+                   1 0 0 1 72 676 Tm (mmmm nnnn?) Tj 1 0 0 1 72 664 Tm (\\(Oo = 24 g/mol\\)) Tj ET 130 669.5 5 1 re f";
+    let doc = page(content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let block = blocks.iter().find(|b| b.reflow_text.contains("nnnn?")).expect("the question");
+    assert!(block.reflow_text.contains("nnnn?\n(Oo"), "{:?}", block.reflow_text);
+}

@@ -258,7 +258,13 @@ pub(crate) fn row_limits(block: &TextBlock, lines: &[TextLine], drawn: &[[f64; 4
             things
                 .iter()
                 .filter(|(o, drawn)| {
+                    // A mark smaller than a letter (a minus sign drawn as a stroke) is no picture
+                    // the text wraps around.
+                    let mark = *drawn && (o[2] - o[0]).max(o[3] - o[1]) < size;
                     let near = *drawn && o[2] <= block.rect[2] + size * 2.0 && o[1] < r[3] + reach && o[3] > r[1] - reach;
+                    if mark {
+                        return false;
+                    }
                     o[0] >= r[2] - size * 0.25 && o[0] < block.rect[2] - size && (overlap(o) > (r[3] - r[1]) * 0.25 || near)
                 })
                 .map(|(o, _)| o[0])
