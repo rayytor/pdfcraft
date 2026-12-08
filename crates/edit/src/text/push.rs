@@ -36,7 +36,9 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let blocks = text_blocks(doc, page)?;
     let source = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     let upright = source.rotation.abs() < 0.01;
-    let draft = text.unwrap_or(&source.editor_text);
+    // Flowing around a picture, the paragraph is laid out from its text with its wraps rejoined,
+    // as the rewrite lays it out.
+    let draft = text.unwrap_or(if style.flow_around.is_empty() { &source.editor_text } else { &source.reflow_text });
     // Grown by rows, not by a font that reaches lower (a word set in a bold stand-in with a
     // deeper descent pushed the text below down by three points): the lowest baseline's move.
     let (grown, drafted) = if upright {

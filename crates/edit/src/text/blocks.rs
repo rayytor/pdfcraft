@@ -588,6 +588,10 @@ pub struct BlockStyle {
     /// When the rewritten paragraph needs more height than it had, move what lies under it in
     /// its column down to make room (Dokuman; see `text/push.rs`). Not a change of formatting.
     pub push_below: bool,
+    /// Added pictures (indexes among the page's added items) the paragraph's rows flow around
+    /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
+    /// a margin away, and the text goes on below it. Not a change of formatting.
+    pub flow_around: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

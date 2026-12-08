@@ -465,6 +465,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let Some(prev_row) = block.rows.last() else { return false };
             let Some(prev) = prev_row.first().and_then(|i| lines.get(*i)) else { return false };
             let Some(pr) = frame_row_rect(prev_row, lines) else { return false };
+            // A row a rewrite marked as the wrap of the row before it (`/PCSoft`), inside the same
+            // marked paragraph, goes on with it however the two sit: a paragraph flowing around a
+            // picture (Dokuman) has rows beside it on one line, or below it past an empty stretch.
+            let last = block.lines.last().and_then(|i| lines.get(*i));
+            if first.soft_break && first.scope.is_some() && last.is_some_and(|l| l.scope == first.scope && same_plane(l, first)) {
+                return true;
+            }
             let gap = prev.frame_origin().1 - first.frame_origin().1;
             let tol = prev.size.max(first.size).max(1.0);
             // The block opens with a list marker and this row sits further right: the item's text

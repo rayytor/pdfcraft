@@ -8,6 +8,8 @@ use super::{
     source_show, source_space, source_width, splice, strip_subset_tag, type3_faces, type3_glyph, union, word_lines, write_type3_glyphs,
 };
 
+#[path = "text_regions/flow.rs"]
+mod flow;
 #[path = "text_regions/grouping.rs"]
 mod grouping;
 #[path = "text_regions/ocr_words.rs"]
@@ -15,6 +17,7 @@ mod ocr_words;
 #[path = "text_regions/styled.rs"]
 mod styled;
 
+pub(crate) use flow::margin as flow_margin;
 pub(crate) use grouping::justified_edge;
 pub(super) use grouping::{alignment_frame, beside_edge, group_blocks_around, group_reading_blocks, is_centred, row_limits};
 pub(super) use ocr_words::rewrite_changed_words;

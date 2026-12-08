@@ -1,4 +1,5 @@
 use super::super::interp::TextState;
+use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
@@ -705,6 +706,22 @@ fn keep_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [TextL
     Some(edge)
 }
 
+/// [`keep_justification`], and for a paragraph that flows around a picture (`flowing`) and does
+/// so already, whose rows beside the picture end short of its right edge, from the rows that
+/// reach that edge only.
+fn keep_flow_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [TextLine], flowing: bool) -> Option<f64> {
+    if let Some(edge) = keep_justification(block, lines, styled) {
+        return Some(edge);
+    }
+    if !flowing {
+        return None;
+    }
+    let size = block.size.max(1.0);
+    let rows: Vec<Vec<usize>> = block.rows.iter().filter(|row| row_rect(row, lines).is_some_and(|r| r[2] >= block.rect[2] - size)).cloned().collect();
+    let reaching = TextBlock { rows, ..block.clone() };
+    keep_justification(&reaching, lines, styled)
+}
+
 /// What each space of `row` widens by to stretch it `extra` further (user space): the spaces of
 /// runs drawn from their font's own codes share it (`shaped(at)`: a shaped run keeps its positions).
 fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -> f64 {
@@ -1038,7 +1055,10 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
     // The ranges are byte offsets of `text`: another text is used in its place only where every
     // offset stays valid, a space and a line break swapped at most. (The reflow text may differ
     // from the editor text in more: a wrapped row's indent spaces left out, a split word's hyphen.)
+    // Flowing around a picture, the paragraph's own text has its wraps rejoined: its rows break anew.
+    let flowing = !style.flow_around.is_empty() && text.is_none_or(|t| t == block.reflow_text || t == block.text);
     let draft = match text {
+        _ if flowing => &block.reflow_text,
         Some(text) if text != block.text => text,
         Some(text) if resized && same_offsets(&block.reflow_text, text) => &block.reflow_text,
         Some(text) if !same_offsets(&block.editor_text, text) => text,
@@ -1149,6 +1169,43 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
 /// row, and from where a row after it starts where a source row did, the rest. So they keep the
 /// source's rows, a word the source split with a hyphen too (drawn with `hyphen`'s font, if one), where
 /// measuring would wrap them differently.
+/// Wraps `chars` into rows; rows flowing around pictures take the room `flowed` gives them, and
+/// a part of a line too narrow for its word is left empty and the rows wrapped again.
+fn wrap_flowing(
+    chars: &[StyledChar],
+    flow: &mut Option<Flow>,
+    flowed: impl Fn(&Option<Flow>, usize) -> Option<(Slot, f64)>,
+    unflowed_width: impl Fn(usize) -> f64,
+    measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
+    source: &SourceWraps,
+    hyphen: impl Fn(&StyledChar) -> Option<String>,
+) -> Result<WrappedStyledRows, EditError> {
+    let mut tries = 0;
+    loop {
+        let row_width = |row: usize| flowed(flow, row).map_or_else(|| unflowed_width(row), |(s, start)| s.right - start);
+        let wrapped = wrap_styled_rows(chars, row_width, &measure, source, &hyphen)?;
+        // A word wider than the room beside a picture: that room takes no text, and the rows are
+        // laid out again.
+        let mut over = None;
+        for (row, items) in wrapped.0.iter().enumerate() {
+            if let Some((s, start)) = flowed(flow, row).filter(|(s, _)| !s.free)
+                && measure(items)? > s.right - start + 0.5
+            {
+                over = Some(row);
+                break;
+            }
+        }
+        match (over, flow.as_mut()) {
+            (Some(row), Some(f)) if tries < MAX_FLOW_TRIES => {
+                f.block(row);
+                tries += 1;
+            }
+            (Some(_), Some(_)) => return Err(EditError::Invalid("a word is too wide for the room beside the picture".into())),
+            _ => return Ok(wrapped),
+        }
+    }
+}
+
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: impl Fn(usize) -> f64,
@@ -1949,6 +2006,30 @@ impl SourceWraps {
     fn none() -> Self {
         Self { starts: Default::default(), before: 0, after: usize::MAX }
     }
+
+    /// These wraps for the rows above the first that `flow` moves or shortens.
+    fn until_flow(self, flow: Option<&Flow>) -> Self {
+        match flow {
+            Some(f) => self.until_row(f.leading_free()),
+            None => self,
+        }
+    }
+
+    /// These wraps for the source's first `rows` rows only: from the start of row `rows` on, rows
+    /// break anew (beside a picture the text flows around) and never take up the source's wraps
+    /// again.
+    fn until_row(self, rows: usize) -> Self {
+        let cut = match rows.checked_sub(1) {
+            None => return Self::none(),
+            Some(n) => self.starts.keys().nth(n).copied(),
+        };
+        let Some(cut) = cut else {
+            // The source has no more rows than these: all of its wraps hold.
+            return Self { after: usize::MAX, ..self };
+        };
+        let starts = self.starts.into_iter().filter(|(at, _)| *at <= cut).collect();
+        Self { starts, before: self.before.min(cut + 1), after: usize::MAX }
+    }
 }
 
 /// Whether every range only colours or underlines its text: the letters keep their widths.
@@ -2140,7 +2221,8 @@ fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f6
 
 /// Whether `style` changes nothing but the text (and alignment of single rows, and pushing below).
 fn plain_text(style: &BlockStyle) -> bool {
-    BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, ..style.clone() } == BlockStyle::default()
+    BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, flow_around: Vec::new(), ..style.clone() }
+        == BlockStyle::default()
 }
 
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
@@ -2460,9 +2542,89 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// How far apart the paragraph's rows are: the last step between two of them.
+fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
+    block
+        .rows
+        .windows(2)
+        .filter_map(|rows| {
+            let (a, b) = (main_line(&rows[0], lines)?, main_line(&rows[1], lines)?);
+            Some((a.origin.baseline - b.origin.baseline).abs())
+        })
+        .rfind(|v| *v > 0.0)
+        .unwrap_or(first.size * 1.5)
+}
+
+/// The edges `beside` that still hold: none for a paragraph without indents, or one that flows
+/// around the pictures `around`, which give its rows their room instead.
+fn kept_beside<'a>(beside: &'a [Option<f64>], indents: &[f64], around: &[[f64; 4]]) -> &'a [Option<f64>] {
+    if indents.is_empty() || !around.is_empty() { &[] } else { beside }
+}
+
+/// The indent of flowing row `row` at the column's left edge: the first row's for the first, the
+/// least of the others' for the rest.
+fn flow_indent(indents: &[f64], row: usize) -> f64 {
+    let least = if row == 0 { indents.first().copied() } else { indents.iter().skip(1).copied().reduce(f64::min) };
+    least.unwrap_or(0.0)
+}
+
+/// At most this many times a row beside a picture is found too narrow for its word and the
+/// paragraph laid out again.
+const MAX_FLOW_TRIES: usize = 256;
+
+/// Where the rows of `block`, `width` wide, go around the pictures `around` (user space): on the
+/// lines its rows are on, and below them a line every leading.
+///
+/// A paragraph that flows around a picture already has rows on one line (beside the picture on
+/// both sides) and lines without a row (where it had no room beside it): its lines are its rows'
+/// baselines, one each, and the lines a leading apart in the gaps between them.
+fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, width: f64, first: &TextLine, around: &[[f64; 4]]) -> Flow {
+    let (mut ascent, mut descent) = (first.size * 0.8, first.size * 0.2);
+    let mut rows: Vec<f64> = Vec::new();
+    for row in &block.rows {
+        let Some(main) = main_line(row, lines) else { continue };
+        let baseline = main.origin.baseline;
+        if let Some(r) = row_rect(row, lines) {
+            ascent = ascent.max(r[3] - baseline);
+            descent = descent.max(baseline - r[1]);
+        }
+        if rows.last().is_none_or(|last| last - baseline > first.size * 0.3) {
+            rows.push(baseline);
+        }
+    }
+    // The leading: the least step between two lines.
+    let leading = rows.windows(2).map(|p| p[0] - p[1]).fold(f64::INFINITY, f64::min);
+    let leading = if leading.is_finite() { leading } else { source_leading(block, lines, first) };
+    let mut baselines: Vec<f64> = Vec::new();
+    for b in rows {
+        if let Some(last) = baselines.last().copied() {
+            let missing = ((last - b) / leading).round() as usize;
+            for k in 1..missing.min(super::flow::MAX_GAP_LINES) {
+                baselines.push(last - leading * k as f64);
+            }
+        }
+        baselines.push(b);
+    }
+    // Another size or line spacing sets the rows a leading apart from the first.
+    if style.line_spacing.is_some() || style.size.is_some() {
+        baselines.truncate(1);
+    }
+    let shape = FlowShape {
+        left: block.rect[0],
+        right: block.rect[0] + width,
+        size: first.size,
+        ascent,
+        descent,
+        baselines,
+        step: if style.line_spacing.is_some() || style.size.is_some() { row_step(style, first.size, leading) } else { leading },
+    };
+    Flow::new(shape, around)
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
-/// `beside` gives, by source row, the right edge something beside the row keeps it to.
+/// `beside` gives, by source row, the right edge something beside the row keeps it to; `around`,
+/// the boxes of pictures the rows flow around ([`BlockStyle::flow_around`]), which replace it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rewrite_styled_block(
     doc: &mut Document,
@@ -2473,6 +2635,7 @@ pub(crate) fn rewrite_styled_block(
     style: &BlockStyle,
     max_glyphs: usize,
     beside: &[Option<f64>],
+    around: &[[f64; 4]],
 ) -> Result<LineEdit, EditError> {
     let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let draft = replacement_text(block, text, style)?;
@@ -2489,7 +2652,7 @@ pub(crate) fn rewrite_styled_block(
     // A justified paragraph keeps its justification (Dokuman): its rows wrap to the edge they were
     // stretched to, not to its box, which reaches past it by the stretched space each row ends in.
     let auto_justified = (style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered)
-        .then(|| keep_justification(block, lines, &mut styled.lines))
+        .then(|| keep_flow_justification(block, lines, &mut styled.lines, !around.is_empty()))
         .flatten();
     let tab_gaps = tab_gaps(block, lines);
     let drawn_gap = drawn_word_gap(block, lines);
@@ -2613,9 +2776,22 @@ pub(crate) fn rewrite_styled_block(
     let width = auto_justified.map_or(width, |edge| (edge - block.rect[0]).max(1.0));
     // A source row that something beside it kept short (a picture the text flows around) has the
     // room up to that only; the others, and rows the source didn't have, the paragraph's width.
-    let beside = if indents.is_empty() { &[] } else { beside };
-    let row_width = |row: usize| {
-        let indent = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
+    let beside = kept_beside(beside, &indents, around);
+    let indent_of = |row: usize| indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
+    // Flowing, a row at the column's left edge has the first row's indent when it is the first,
+    // and the least of the others' else (a row the source had beside a picture stood further in).
+    let flow_indent = |row: usize| flow_indent(&indents, row);
+    // Rows flowing around pictures (Dokuman's Wrap Text Around) take the room their lines leave
+    // beside them, from the first row a picture moves or shortens on.
+    let mut flow = (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, first, around));
+    // Such a row's room, and where it starts: a row at the column's left edge keeps its indent.
+    let flowed = |flow: &Option<Flow>, row: usize| -> Option<(Slot, f64)> {
+        let f = flow.as_ref().filter(|f| row >= f.leading_free())?;
+        let s = f.slot(row);
+        Some((s, if s.left <= block.rect[0] + 0.01 { s.left + flow_indent(row) } else { s.left }))
+    };
+    let unflowed_width = |row: usize| {
+        let indent = indent_of(row);
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -2631,9 +2807,10 @@ pub(crate) fn rewrite_styled_block(
                 && r.bold.is_none()
                 && r.italic.is_none()
         });
-    let source_wraps = SourceWraps::around(block, draft, style, same_widths);
+    let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure, &source_wraps, hyphen)?;
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap) =
+        wrap_flowing(&chars, &mut flow, flowed, unflowed_width, measure, &source_wraps, hyphen)?;
     // How wide the spaces each row opens with are drawn.
     let openings = rows
         .iter()
@@ -2657,6 +2834,10 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
+    // Flowing around a picture every row is drawn anew, those above it with each letter where
+    // it was (`exact` below): the paragraph is then one marked paragraph, its rows joined by the
+    // wrap markers between them, and is read again as one however its rows sit.
+    kept.iter_mut().for_each(|k| *k &= flow.is_none());
     // The rewritten rows are drawn together, after the last of them: a kept row between two of
     // them would come before the one above it in reading order, and be read as a paragraph apart.
     let rewritten = kept.iter().position(|k| !*k).zip(kept.iter().rposition(|k| !*k));
@@ -2669,7 +2850,8 @@ pub(crate) fn rewrite_styled_block(
     // would make a kept following row depend on that position.
     // A row whose words a colour change leaves as they were is drawn with each letter where the
     // source drew it (its kerning and spacing kept), not laid out again from the fonts' widths.
-    let exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && plain_ranges(style));
+    let mut exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && plain_ranges(style));
+    exact.iter_mut().skip(flow.as_ref().map_or(usize::MAX, Flow::leading_free)).for_each(|e| *e = None);
     let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
@@ -2696,15 +2878,7 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let source_leading = block
-        .rows
-        .windows(2)
-        .filter_map(|rows| {
-            let (a, b) = (main_line(&rows[0], lines)?, main_line(&rows[1], lines)?);
-            Some((a.origin.baseline - b.origin.baseline).abs())
-        })
-        .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5);
+    let source_leading = source_leading(block, lines, first);
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let largest =
@@ -2728,6 +2902,8 @@ pub(crate) fn rewrite_styled_block(
         {
             baseline = main.origin.baseline;
         }
+        baseline = flow.as_ref().map_or(baseline, |f| f.baseline(f.slot(row_index).line));
+        let slot = flowed(&flow, row_index);
         let anchor = anchor.unwrap_or(first);
         if kept.get(row_index).copied().unwrap_or(false) {
             // Kept rows only occur without spacing or size changes, so this is the step below.
@@ -2749,6 +2925,8 @@ pub(crate) fn rewrite_styled_block(
         let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).map(|x| x - opening);
         let left = if style.width.is_none() && asked.is_none() { letters.unwrap_or(original_rect[0]) } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
+        // Beside a picture: the room the line leaves there.
+        let (left, available) = slot.map_or((left, available), |(s, start)| (start, s.right - start));
         let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());
         let mut x = left
             + match align {
@@ -2760,10 +2938,15 @@ pub(crate) fn rewrite_styled_block(
         // of runs drawn from their font's own codes (a shaped run keeps its positions).
         // A row with something beside it is stretched only to the room it has there.
         let edge = auto_justified.filter(|_| asked.is_none()).map(|edge| beside.get(row_index).copied().flatten().map_or(edge, |b| edge.min(b)));
+        let edge = match slot {
+            Some((s, _)) => auto_justified.filter(|_| asked.is_none()).map(|edge| edge.min(s.right)),
+            None => edge,
+        };
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
         let em = anchor.size.abs();
         let text: String = row.iter().map(|c| c.0).collect();
-        let most = em * gap_stretch.most(row_index, &text);
+        // Beside a picture a row is stretched all the way: the text's edge there is straight.
+        let most = if slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
         let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         let mut pos = 0;
