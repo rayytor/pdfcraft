@@ -354,3 +354,40 @@ fn typing_in_a_labelled_item_whose_rows_centre_by_chance_keeps_them_left_aligned
     assert!(starts.len() >= 3, "{lines:?}");
     assert!(starts.values().all(|x| (x - 317.5).abs() < 0.01), "{starts:?} {lines:?}");
 }
+
+/// Bold on the four-letter words at `starts` of the paragraph's reflow text.
+fn bold(starts: &[usize]) -> text::BlockStyle {
+    let ranges = starts.iter().map(|at| text::RangeStyle { bold: Some(true), color: None, ..colour(*at..at + 4).ranges.remove(0) }).collect();
+    text::BlockStyle { ranges, push_below: true, ..Default::default() }
+}
+
+/// Each row's words, top row first.
+fn row_texts(doc: &Document) -> Vec<String> {
+    let mut rows: std::collections::BTreeMap<i64, Vec<(f64, String)>> = std::collections::BTreeMap::new();
+    for l in text::text_lines(doc, 0).unwrap() {
+        rows.entry(-(l.baseline()[1] * 10.0).round() as i64).or_default().push((l.rect[0], l.text.trim().to_owned()));
+    }
+    rows.into_values()
+        .map(|mut parts| {
+            parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            parts.into_iter().map(|p| p.1).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+        })
+        .collect()
+}
+
+/// A ragged paragraph whose first row ends short of the widest: "ee" would fit on it, but the
+/// source wrapped before it. A word made bold in the third row leaves the rows above it, and the
+/// rows after it, wrapped where they were.
+#[test]
+fn a_word_made_bold_leaves_the_other_rows_wrapped_as_they_were() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd) Tj 1 0 0 1 72 688 Tm (ee ffff gggg hhhh iiii) Tj \
+                   1 0 0 1 72 676 Tm (jjjj kkkk llll mmm) Tj 1 0 0 1 72 664 Tm (nnnn oooo pppp rr) Tj 1 0 0 1 72 652 Tm (qqqqqq) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert!(!block.reflow_text.contains('\n'), "{block:?}");
+    let before = row_texts(&doc);
+    let at = block.reflow_text.find("kkkk").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &bold(&[at])).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(row_texts(&doc), before);
+}

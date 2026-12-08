@@ -1917,6 +1917,35 @@ impl SourceWraps {
         Self { starts, before, after }
     }
 
+    /// The wraps a rewrite of `block` as `draft` in `style` keeps: all the source's where every
+    /// character keeps its width; with a word set bold or larger (which changes the widths from
+    /// its row on), those before it and, past the changed words, a row that starts where a source
+    /// row did takes up its wraps again; none for other changes.
+    fn around(block: &TextBlock, draft: &str, style: &BlockStyle, same_widths: bool) -> Self {
+        if same_widths {
+            return Self::of(block, draft);
+        }
+        let widens = |r: &&RangeStyle| {
+            r.size.is_some()
+                || r.family.is_some()
+                || r.resource.is_some()
+                || r.char_spacing.is_some()
+                || r.scale.is_some()
+                || r.bold.is_some()
+                || r.italic.is_some()
+        };
+        let chars_to = |at: usize| draft.get(..at).map_or(0, |t| t.chars().count());
+        let first_wide = style.ranges.iter().filter(widens).map(|r| chars_to(r.range.start)).min();
+        let last_wide = style.ranges.iter().filter(widens).map(|r| chars_to(r.range.end)).max().unwrap_or(0);
+        let Some(first_wide) = first_wide.filter(|_| plain_text(style) && style.sources.is_empty()) else { return Self::none() };
+        let mut wraps = Self::of(block, draft);
+        // With the text as it was, the source's characters run on from the changed words.
+        let typed = wraps.before < draft.chars().count();
+        wraps.before = wraps.before.min(first_wide);
+        wraps.after = if typed { wraps.after.max(last_wide) } else { last_wide };
+        wraps
+    }
+
     fn none() -> Self {
         Self { starts: Default::default(), before: 0, after: usize::MAX }
     }
@@ -2602,7 +2631,7 @@ pub(crate) fn rewrite_styled_block(
                 && r.bold.is_none()
                 && r.italic.is_none()
         });
-    let source_wraps = if same_widths { SourceWraps::of(block, draft) } else { SourceWraps::none() };
+    let source_wraps = SourceWraps::around(block, draft, style, same_widths);
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
     let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_styled_rows(&chars, row_width, measure, &source_wraps, hyphen)?;
     // How wide the spaces each row opens with are drawn.
