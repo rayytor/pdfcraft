@@ -1,0 +1,64 @@
+//! A paragraph that grows pushes the text below it down, but not the page number at the foot of
+//! the page: a book's page number stood one row lower than on every other page, away from its
+//! ornament, after a sentence was typed into the column above it.
+
+use super::*;
+
+/// Three pages, each with a paragraph and its page number at (150, 640), just under the text; the middle page's
+/// paragraph is followed by a second paragraph, and each number has a short rule above it.
+fn book() -> Document {
+    let widths = vec!["500"; 91].join(" ");
+    let page = |n: usize, body: &str| {
+        format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 640 Tm ({n}) Tj ET 145 655 m 165 655 l S")
+    };
+    let contents = [
+        page(1, "The first page."),
+        format!(
+            "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj 1 0 0 1 72 688 Tm (iiii jjjj kkkk) Tj \
+             1 0 0 1 72 664 Tm (A paragraph below it.) Tj ET {}",
+            page(2, "")
+        ),
+        page(3, "The last page."),
+    ];
+    let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into()];
+    for i in 0..3 {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {} 0 R /Resources << /Font << /T1 9 0 R >> >> >>", 6 + i));
+    }
+    for c in &contents {
+        objs.push(format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()));
+    }
+    objs.push(format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
+    ));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+#[test]
+fn a_growing_paragraph_moves_the_text_below_but_not_the_page_number() {
+    let mut doc = book();
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let index = blocks.iter().position(|b| b.editor_text.starts_with("aaaa")).expect("the paragraph");
+    let draft = blocks[index].editor_text.replacen("cccc", "cccc xxxx yyyy zzzz qqqq", 1);
+    text::rewrite_block(&mut doc, 1, index, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 1).unwrap();
+    let below = lines.iter().find(|l| l.text.contains("below it")).expect("the paragraph below");
+    assert!((below.baseline()[1] - 652.0).abs() < 0.01, "{lines:?}");
+    let number = lines.iter().find(|l| l.text.trim() == "2").expect("the page number");
+    assert_eq!(number.baseline(), [150.0, 640.0], "{lines:?}");
+    // The rule over the number stays with it.
+    let stream = streams(&doc, 1).join("\n");
+    assert!(stream.contains("145 655 m"), "{stream}");
+}

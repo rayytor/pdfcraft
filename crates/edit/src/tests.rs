@@ -17,6 +17,8 @@ mod justified_subsets;
 mod kept_positions;
 #[path = "lesson_books_tests.rs"]
 mod lesson_books;
+#[path = "page_furniture_tests.rs"]
+mod page_furniture;
 #[path = "space_indent_tests.rs"]
 mod space_indent;
 #[path = "word_gap_tests.rs"]

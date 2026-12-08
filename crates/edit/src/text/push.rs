@@ -80,21 +80,33 @@ fn push_below(doc: &mut Document, page: usize, blocks: &[super::TextBlock], bloc
     // A neighbour's box may reach a little into the paragraph's (descenders, tight leading).
     let under = |r: [f64; 4]| r[3] <= bottom + row * 0.25;
 
+    // Page numbers and running footers under the paragraph stay, and so does what reaches no
+    // higher than the top of one, and a drawing within a row of one (a page number's ornament).
+    let fixed = furniture(doc, page, blocks);
+    let floor = fixed.iter().map(|i| blocks[*i].rect[3]).filter(|t| *t <= bottom).fold(f64::NEG_INFINITY, f64::max);
+    let beside = |r: [f64; 4]| {
+        fixed.iter().any(|i| {
+            let f = blocks[*i].rect;
+            r[0] < f[2] + row && f[0] - row < r[2] && r[1] < f[3] + row && f[1] - row < r[3]
+        })
+    };
+    let under = |r: [f64; 4]| under(r) && r[3] > floor + 1.0;
+    let drawn_under = |r: [f64; 4]| under(r) && !beside(r);
     let mut found: Vec<(Thing, [f64; 4])> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
-        if i != block && under(b.rect) {
+        if i != block && !fixed.contains(&i) && under(b.rect) {
             found.push((Thing::Paragraph(i), b.rect));
         }
     }
     let added: BTreeSet<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).map(|a| a.obj).collect();
     for (i, image) in crate::images::selectable_images(doc, page, &added)? {
-        if let Some(r) = image.visible_rect.filter(|r| under(*r)) {
+        if let Some(r) = image.visible_rect.filter(|r| drawn_under(*r)) {
             found.push((Thing::Picture(i), r));
         }
     }
     let paths = page_paths(doc, page)?;
     for (i, p) in paths.iter().enumerate() {
-        if under(p.rect) {
+        if drawn_under(p.rect) {
             found.push((Thing::Path(i), p.rect));
         }
     }
@@ -128,6 +140,44 @@ fn push_below(doc: &mut Document, page: usize, blocks: &[super::TextBlock], bloc
         translate_blocks(doc, page, &found, [0.0, -f64::from_bits(shift)])?;
     }
     Ok(())
+}
+
+/// The page's furniture, by index in `blocks`: one-row paragraphs at the foot or head of the page
+/// that a page one or two away draws in the same place, with the same text or, both being page
+/// numbers, another number.
+/// Running headers and footers sit where they do on every page; body text does not repeat.
+fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
+    const NEAR: f64 = 2.0;
+    let number = |t: &str| {
+        let t = t.trim();
+        !t.is_empty() && t.len() <= 6 && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| "ivxlcIVXLC".contains(c)))
+    };
+    let others: Vec<Vec<super::TextLine>> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| super::text_lines(doc, p).ok())
+        .collect();
+    let mut out = BTreeSet::new();
+    for (i, b) in blocks.iter().enumerate() {
+        // At the foot or the head of the page: no other text wholly below it, or none above.
+        let edge = !blocks.iter().any(|o| o.rect[3] <= b.rect[1]) || !blocks.iter().any(|o| o.rect[1] >= b.rect[3]);
+        if b.rows.len() != 1 || !edge {
+            continue;
+        }
+        let text = b.editor_text.trim();
+        let same = |l: &super::TextLine| {
+            let r = l.rect;
+            (r[1] - b.rect[1]).abs() < NEAR
+                && (r[3] - b.rect[3]).abs() < NEAR
+                && r[0] < b.rect[2] + NEAR
+                && b.rect[0] < r[2] + NEAR
+                && (l.text.trim() == text || (number(&l.text) && number(text)))
+        };
+        if others.iter().any(|lines| lines.iter().any(same)) {
+            out.insert(i);
+        }
+    }
+    out
 }
 
 /// Of `found` (things under the paragraph), those in its column: under its width, and what
