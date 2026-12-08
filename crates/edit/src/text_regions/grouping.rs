@@ -117,7 +117,12 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         let left = rects.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
         let right = rects.iter().map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max);
         let inset = |r: &[f64; 4]| (r[0] - left > size * 0.5 && right - r[2] > size * 0.5).then_some(((r[0] - left) - (right - r[2])).abs());
+        // Rows after the first that all start at one x are a left-aligned paragraph's, its first
+        // row opening with a label or an outdent (a list item "a ⇥ Think of …").
+        let rest: Vec<f64> = rects.iter().skip(1).map(|r| r[0]).collect();
+        let one_left = rest.len() >= 2 && rest.iter().all(|l| (l - rest[0]).abs() < 0.5);
         return rects.len() == block.rows.len()
+            && !one_left
             && rects.iter().filter_map(inset).any(|asymmetry| asymmetry < size)
             && rects.iter().all(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size)
             && justified_edge(block, lines).is_none();

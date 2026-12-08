@@ -327,3 +327,30 @@ fn a_word_wrapped_from_a_row_with_a_raised_bullet_sits_on_the_next_rows_baseline
     let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(words(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), words(&draft));
 }
+
+/// A list item: its label "a" at x 300 opens the first row, its text starts at 317.5 on every row
+/// and ends ragged (502.5, 507.5, 497.5). Its rows happen to centre near its middle, but rows
+/// sharing one left edge are not centred: typed into, the rows still start at 317.5 and none runs
+/// past the item's right edge.
+#[test]
+fn typing_in_a_labelled_item_whose_rows_centre_by_chance_keeps_them_left_aligned() {
+    let content = "BT /T1 12 Tf 1 0 0 1 300 700 Tm (a) Tj /T1 10 Tf 1 0 0 1 317.5 700 Tm (aaaa bbbb cccc dddd eeee ffff gggg hh) Tj \
+                   1 0 0 1 317.5 688 Tm (iiii jjjj kkkk llll mmmm nnnn oooo ppp) Tj \
+                   1 0 0 1 317.5 676 Tm (qqqq rrrr ssss tttt uuuu vvvv wwwww.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 3, "{block:?}");
+    let draft = block.editor_text.replacen("kkkk", "kkkk xx", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let mut starts: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+    for l in lines.iter().filter(|l| l.text.trim() != "a" && !l.text.trim().is_empty()) {
+        let y = (l.baseline()[1] * 10.0).round() as i64;
+        let left = starts.entry(y).or_insert(f64::INFINITY);
+        *left = left.min(l.visible_left());
+        assert!(l.rect[2] <= 508.0 + 0.5, "{lines:?}");
+    }
+    assert!(starts.len() >= 3, "{lines:?}");
+    assert!(starts.values().all(|x| (x - 317.5).abs() < 0.01), "{starts:?} {lines:?}");
+}
