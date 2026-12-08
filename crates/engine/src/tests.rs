@@ -15571,7 +15571,7 @@ fn text_makes_room_for_an_added_picture_and_gets_it_back() {
     s.apply(id, Edit::AddImage { page: 0, rect: Some(at), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     assert!(covered(&s, at) > 0, "in front, the picture covers rows");
     let base = s.get(id).unwrap().page_layout(0).unwrap();
-    let wrap = |around: Vec<usize>| Edit::WrapText { page: 0, base: Some(base.clone()), around };
+    let wrap = |around: Vec<usize>| Edit::WrapText { page: 0, base: Some(base.clone()), around, beside: Vec::new() };
 
     s.apply(id, wrap(vec![0])).unwrap();
     assert_eq!(covered(&s, at), 0, "no row is under the picture");
@@ -15616,6 +15616,6 @@ fn text_makes_room_for_an_added_picture_and_gets_it_back() {
     s.redo(id).unwrap();
     s.redo(id).unwrap();
     assert!(covered(&s, lower) > 0, "in front again, the picture covers rows");
-    s.apply(id, Edit::WrapText { page: 0, base: None, around: vec![0] }).unwrap();
+    s.apply(id, Edit::WrapText { page: 0, base: None, around: vec![0], beside: Vec::new() }).unwrap();
     assert_eq!(covered(&s, lower), 0);
 }

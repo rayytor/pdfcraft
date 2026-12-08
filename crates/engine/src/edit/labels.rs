@@ -291,7 +291,7 @@ impl Edit {
             Edit::SetDocumentScript { script: None, .. } => Label::of("Delete document JavaScript"),
             Edit::SetDocumentScript { .. } => Label::of("Edit document JavaScript"),
             Edit::EditTextLine { .. } | Edit::EditTextBlock { .. } => Label::of("Edit text"),
-            Edit::WrapText { around, .. } if around.is_empty() => Label::of("Bring picture to front"),
+            Edit::WrapText { around, beside, .. } if around.is_empty() && beside.is_empty() => Label::of("Bring picture to front"),
             Edit::WrapText { .. } => Label::of("Wrap text around picture"),
             Edit::PrepareText { .. } => Label::of("Prepare grouped text"),
             Edit::RegisterTextFont { .. } => Label::of("Load document font"),

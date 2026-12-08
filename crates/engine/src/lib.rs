@@ -206,4 +206,6 @@ pub const MAX_STAMP_LINE: usize = 200;
 #[cfg(test)]
 mod document_actions_tests;
 #[cfg(test)]
+mod flow_text_tests;
+#[cfg(test)]
 mod tests;

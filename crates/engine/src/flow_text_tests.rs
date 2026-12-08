@@ -1,0 +1,340 @@
+//! Text flowing around an added picture (Dokuman's Wrap Text Around, `Edit::WrapText` with
+//! `beside`): rows beside the picture are shortened or split around it, a margin away, the
+//! paragraphs are rewrapped and keep their words in order, what is below moves down, and putting
+//! the picture in front again gives back the page exactly.
+
+use std::sync::Arc;
+
+use crate::{AddedContent, BlockStyle, DocId, Edit, Session};
+
+/// The column the test paragraphs are set in, and their size and leading.
+const LEFT: f64 = 72.0;
+const RIGHT: f64 = 528.0;
+const SIZE: f64 = 10.0;
+const LEAD: f64 = 12.0;
+/// The margin a 10 pt text keeps from a picture.
+const MARGIN: f64 = 5.0;
+
+const WORDS: &str = "the quick brown fox jumps over a lazy dog while seven bright yellow birds sing about the long \
+     summer days and quiet nights spent near the river where old boats rest under tall green trees and \
+     children play with paper kites until the evening light fades into a deep blue sky full of stars";
+
+/// `n` words of [`WORDS`] (over and over), starting at word `from`.
+fn words(from: usize, n: usize) -> Vec<&'static str> {
+    let all: Vec<&str> = WORDS.split_whitespace().collect();
+    (0..n).map(|i| all[(from + i) % all.len()]).collect()
+}
+
+/// A justified paragraph of `words` from `top` down in the column, its first row indented
+/// `indent`: each row but the last stretched to the right edge with word spacing.
+fn paragraph(words: &[&str], top: f64, indent: f64) -> (String, f64) {
+    let width = |s: &str| pdfcraft_fonts::helvetica_width(s, SIZE);
+    let mut rows: Vec<Vec<&str>> = vec![Vec::new()];
+    for w in words {
+        let room = RIGHT - LEFT - if rows.len() == 1 { indent } else { 0.0 };
+        let row = rows.last_mut().unwrap();
+        let mut tried = row.clone();
+        tried.push(w);
+        if !row.is_empty() && width(&tried.join(" ")) > room {
+            rows.push(vec![w]);
+        } else {
+            *row = tried;
+        }
+    }
+    let mut s = String::from("BT /F1 10 Tf");
+    let count = rows.len();
+    for (i, row) in rows.iter().enumerate() {
+        let x = LEFT + if i == 0 { indent } else { 0.0 };
+        let text = row.join(" ");
+        let gaps = row.len().saturating_sub(1).max(1) as f64;
+        let tw = if i + 1 < count { (RIGHT - x - width(&text)) / gaps } else { 0.0 };
+        s.push_str(&format!(" {tw:.4} Tw 1 0 0 1 {x} {} Tm ({text}) Tj", top - LEAD * i as f64));
+    }
+    s.push_str(" 0 Tw ET\n");
+    (s, top - LEAD * count as f64)
+}
+
+/// A one-page document of three justified paragraphs, a blank row between them, and a page
+/// number at the foot.
+fn document(content: &str) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    bytes
+}
+
+/// Three paragraphs of 60, 50 and 40 words from 700 down.
+fn three_paragraphs() -> String {
+    let (a, end) = paragraph(&words(0, 60), 700.0, 18.0);
+    let (b, end) = paragraph(&words(60, 50), end - LEAD, 18.0);
+    let (c, _) = paragraph(&words(110, 40), end - LEAD, 18.0);
+    format!("{a}{b}{c}")
+}
+
+fn png() -> Arc<Vec<u8>> {
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 20, 10);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header().unwrap().write_image_data(&[90; 600]).unwrap();
+    }
+    Arc::new(png)
+}
+
+/// A page's text lines: each one's text and box.
+type Lines = Vec<(String, [f64; 4])>;
+
+struct Page {
+    s: Session,
+    id: DocId,
+}
+
+impl Page {
+    fn open(content: &str) -> Self {
+        let mut s = Session::new();
+        let id = s.open("flow.pdf", None, Arc::new(document(content)), None).unwrap();
+        Self { s, id }
+    }
+
+    /// The page's text lines (text, box).
+    fn lines(&self) -> Lines {
+        let cos = &self.s.get(self.id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_edit::text_lines(cos, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|l| !l.text.trim().is_empty())
+            .map(|l| (l.text.trim().to_owned(), l.rect))
+            .collect()
+    }
+
+    /// Every word on the page, in the order its paragraphs read.
+    fn words(&self) -> Vec<String> {
+        self.s.get(self.id).unwrap().text_blocks(0).iter().flat_map(|b| b.text.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect()
+    }
+
+    /// Adds the picture at `rect` (it is drawn there: the test picture is 2 : 1, as `rect` must be).
+    fn add_picture(&mut self, rect: [f64; 4]) -> usize {
+        self.s.apply(self.id, Edit::AddImage { page: 0, rect: Some(rect), name: "p.png".into(), bytes: png() }).unwrap();
+        self.s.get(self.id).unwrap().added().len() - 1
+    }
+
+    fn base(&self) -> pdfcraft_edit::text::PageLayout {
+        self.s.get(self.id).unwrap().page_layout(0).unwrap()
+    }
+}
+
+fn wrap(base: &pdfcraft_edit::text::PageLayout, below: Vec<usize>, beside: Vec<usize>) -> Edit {
+    Edit::WrapText { page: 0, base: Some(base.clone()), around: below, beside }
+}
+
+/// The lines whose box comes within `margin` of `rect`.
+fn near(lines: &[(String, [f64; 4])], rect: [f64; 4], margin: f64) -> Vec<String> {
+    let r = [rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin];
+    lines.iter().filter(|(_, l)| l[0] < r[2] && l[2] > r[0] && l[1] < r[3] && l[3] > r[1]).map(|(t, _)| t.clone()).collect()
+}
+
+/// The lines whose height overlaps the picture's (beside it, or across it).
+fn beside(lines: &[(String, [f64; 4])], rect: [f64; 4]) -> Vec<[f64; 4]> {
+    lines.iter().filter(|(_, l)| l[1] < rect[3] && l[3] > rect[1]).map(|(_, l)| *l).collect()
+}
+
+/// Wrapped around a picture in `rect`: no line comes within the margin of it (a hair less, for
+/// the letters' boxes), the words read as before, and the lines above it are where they were.
+fn wraps_cleanly(page: &mut Page, rect: [f64; 4]) -> (Lines, Lines) {
+    let before = page.lines();
+    let words = page.words();
+    let base = page.base();
+    let index = page.add_picture(rect);
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    let after = page.lines();
+    assert!(near(&after, rect, MARGIN - 0.5).is_empty(), "text by the picture: {:?}", near(&after, rect, MARGIN - 0.5));
+    assert_eq!(page.words(), words, "the words read as before");
+    for (text, r) in before.iter().filter(|(_, r)| r[1] > rect[3] + MARGIN + 1.0) {
+        assert!(after.iter().any(|(t, a)| t == text && a.iter().zip(r).all(|(x, y)| (x - y).abs() < 0.01)), "{text:?} above the picture moved");
+    }
+    (before, after)
+}
+
+#[test]
+fn rows_beside_a_picture_at_the_right_end_before_it_and_stay_justified() {
+    let mut page = Page::open(&three_paragraphs());
+    let rect = [380.0, 600.0, 540.0, 680.0];
+    let (_, after) = wraps_cleanly(&mut page, rect);
+    let rows = beside(&after, rect);
+    assert!(rows.len() >= 6, "rows beside the picture: {rows:?}");
+    // Each is stretched to the room it has, the last of a paragraph aside.
+    let ending = rows.iter().filter(|r| (r[2] - (rect[0] - MARGIN)).abs() < 1.0).count();
+    assert!(ending + 2 >= rows.len(), "rows end at the picture's margin: {rows:?}");
+    assert!(rows.iter().all(|r| r[0] < LEFT + 20.0 && r[2] <= rect[0] - MARGIN + 0.5));
+}
+
+#[test]
+fn rows_beside_a_picture_at_the_left_start_after_it() {
+    let mut page = Page::open(&three_paragraphs());
+    let rect = [60.0, 600.0, 220.0, 680.0];
+    let (_, after) = wraps_cleanly(&mut page, rect);
+    let rows = beside(&after, rect);
+    assert!(rows.len() >= 6);
+    assert!(rows.iter().all(|r| r[0] >= rect[2] + MARGIN - 0.5 && r[0] <= rect[2] + MARGIN + 0.5), "{rows:?}");
+    // Below the picture the rows have the whole width again.
+    let lower: Vec<_> = after.iter().filter(|(_, r)| r[3] < rect[1] - MARGIN - LEAD).map(|(_, r)| r).collect();
+    assert!(lower.iter().filter(|r| r[0] < LEFT + 0.5).count() >= 2, "{after:?}");
+}
+
+#[test]
+fn a_picture_in_the_middle_has_text_on_both_sides_read_left_then_right() {
+    let mut page = Page::open(&three_paragraphs());
+    let rect = [250.0, 610.0, 350.0, 660.0];
+    let (_, after) = wraps_cleanly(&mut page, rect);
+    let rows = beside(&after, rect);
+    let left: Vec<_> = rows.iter().filter(|r| r[2] <= rect[0]).collect();
+    let right: Vec<_> = rows.iter().filter(|r| r[0] >= rect[2]).collect();
+    assert!(left.len() >= 4 && left.len() == right.len(), "{rows:?}");
+    // In the text, each line's left part comes before its right part.
+    let lines = page.lines();
+    let at = |r: &[f64; 4]| lines.iter().position(|(_, l)| l == r).unwrap();
+    for l in &left {
+        let r = right.iter().find(|r| (r[1] - l[1]).abs() < 0.5).expect("a right part on the same line");
+        assert!(at(l) < at(r));
+    }
+}
+
+#[test]
+fn a_picture_leaving_too_little_room_beside_it_sends_the_rows_below() {
+    let mut page = Page::open(&three_paragraphs());
+    // 20 pt from the left edge: no room for words there, and the right side has it.
+    let rect = [92.0, 610.0, 512.0, 640.0];
+    let (_, after) = wraps_cleanly(&mut page, rect);
+    assert!(beside(&after, [rect[0] - MARGIN, rect[1] - MARGIN, rect[2] + MARGIN, rect[3] + MARGIN]).is_empty(), "no row beside it");
+}
+
+#[test]
+fn a_full_width_picture_moves_the_rows_it_reaches_below_it() {
+    let mut page = Page::open(&three_paragraphs());
+    let rect = [60.0, 620.0, 540.0, 680.0];
+    let (before, after) = wraps_cleanly(&mut page, rect);
+    assert!(beside(&after, rect).is_empty());
+    // The page's lowest line moved down by the rows the picture took.
+    let low = |l: &[(String, [f64; 4])]| l.iter().map(|(_, r)| r[1]).fold(f64::INFINITY, f64::min);
+    assert!(low(&after) < low(&before) - LEAD * 4.0);
+}
+
+#[test]
+fn a_picture_across_two_paragraphs_has_both_flow_beside_it() {
+    let mut page = Page::open(&three_paragraphs());
+    let blocks = page.s.get(page.id).unwrap().text_blocks(0);
+    let gap = blocks[0].rect[1];
+    let rect = [380.0, gap - 40.0, 540.0, gap + 40.0];
+    let (_, after) = wraps_cleanly(&mut page, rect);
+    let rows = beside(&after, rect);
+    assert!(rows.iter().all(|r| r[2] <= rect[0] - MARGIN + 0.5));
+    let blocks = page.s.get(page.id).unwrap().text_blocks(0);
+    let flowed = blocks.iter().filter(|b| b.rect[1] < rect[3] && b.rect[3] > rect[1]).count();
+    assert!(flowed >= 2, "both paragraphs are beside it: {flowed}");
+}
+
+#[test]
+fn no_room_on_the_page_refuses_and_leaves_it_as_it_was() {
+    // A page full to its foot.
+    let (a, _) = (300..2000).step_by(10).map(|n| paragraph(&words(0, n), 760.0, 0.0)).find(|(_, end)| *end < 40.0).unwrap();
+    let mut page = Page::open(&a);
+    let base = page.base();
+    let index = page.add_picture([60.0, 400.0, 540.0, 640.0]);
+    let before = page.lines();
+    let err = page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap_err().to_string();
+    assert!(err.contains("no room"), "{err}");
+    assert_eq!(page.lines(), before);
+}
+
+#[test]
+fn moving_switching_and_undoing_give_back_each_layout_exactly() {
+    let mut page = Page::open(&three_paragraphs());
+    let original = page.lines();
+    let base = page.base();
+    let rect = [380.0, 600.0, 540.0, 680.0];
+    let index = page.add_picture(rect);
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    let flowed = page.lines();
+    assert_ne!(flowed, original);
+    // Moved: the text goes back and flows around the picture where it is now, in one step.
+    let lower = [60.0, 500.0, 220.0, 580.0];
+    let AddedContent::Image(mut image) = page.s.get(page.id).unwrap().added()[index].content.clone() else { panic!("an image") };
+    image.rect = lower;
+    let moved_edit = Edit::Batch {
+        label: "Move picture".into(),
+        edits: vec![Edit::UpdateContent { page: 0, index, content: AddedContent::Image(image) }, wrap(&base, Vec::new(), vec![index])],
+    };
+    page.s.apply(page.id, moved_edit).unwrap();
+    let moved = page.lines();
+    assert!(near(&moved, lower, MARGIN - 0.5).is_empty());
+    for (text, r) in original.iter().filter(|(_, r)| r[1] > lower[3] + MARGIN + 1.0) {
+        assert!(moved.iter().any(|(t, a)| t == text && a == r), "{text:?} above the new place is back where it was");
+    }
+    // Move Text Below, then Bring to Front (the page exactly as it was), then Wrap Text Around.
+    page.s.apply(page.id, wrap(&base, vec![index], Vec::new())).unwrap();
+    let below = page.lines();
+    assert!(near(&below, lower, 0.5).is_empty());
+    page.s.apply(page.id, wrap(&base, Vec::new(), Vec::new())).unwrap();
+    assert_eq!(page.lines(), original, "in front, the text is exactly as it was");
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    assert_eq!(page.lines(), moved, "wrapped around it again, exactly as before");
+    for expected in [&original, &below, &moved, &flowed] {
+        page.s.undo(page.id).unwrap();
+        assert_eq!(&page.lines(), expected);
+    }
+    page.s.redo(page.id).unwrap();
+    assert_eq!(page.lines(), moved);
+}
+
+#[test]
+fn typing_in_a_paragraph_beside_the_picture_keeps_it_clear_of_the_picture() {
+    let mut page = Page::open(&three_paragraphs());
+    let rect = [250.0, 610.0, 350.0, 660.0];
+    wraps_cleanly(&mut page, rect);
+    let blocks = page.s.get(page.id).unwrap().text_blocks(0);
+    let (n, block) = blocks.iter().enumerate().find(|(_, b)| b.rect[1] < rect[3] && b.rect[3] > rect[1]).unwrap();
+    let text = block.reflow_text.replacen("quick", "quick and rather slow", 1);
+    // The page's words with the typed ones after the paragraph's first "quick".
+    let mut words: Vec<String> = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let own: Vec<String> = b.text.split_whitespace().map(str::to_owned).collect();
+        let at = own.iter().position(|w| w == "quick").filter(|_| i == n);
+        for (k, w) in own.into_iter().enumerate() {
+            words.push(w);
+            if Some(k) == at {
+                words.extend(["and", "rather", "slow"].map(str::to_owned));
+            }
+        }
+    }
+    let style = BlockStyle { push_below: true, flow_around: vec![0], ..Default::default() };
+    let typed = Edit::Batch {
+        label: "Edit text".into(),
+        edits: vec![
+            Edit::EditTextBlock { page: 0, block: n, text, style },
+            Edit::WrapText { page: 0, base: None, around: Vec::new(), beside: vec![0] },
+        ],
+    };
+    page.s.apply(page.id, typed).unwrap();
+    let after = page.lines();
+    assert!(near(&after, rect, MARGIN - 0.5).is_empty(), "{:?}", near(&after, rect, MARGIN - 0.5));
+    assert_eq!(page.words(), words);
+    // Still split around the picture.
+    let rows = beside(&after, rect);
+    assert!(rows.iter().any(|r| r[2] <= rect[0]) && rows.iter().any(|r| r[0] >= rect[2]));
+}

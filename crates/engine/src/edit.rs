@@ -586,12 +586,15 @@ pub enum Edit {
     /// Dokuman's Reflow: the page's own content goes back to `base` (taken with
     /// [`Document::page_layout`](crate::Document::page_layout)), then its text moves out from
     /// under the added pictures `around` (indexes among the page's added items) where they are
-    /// now. With `around` empty the text is simply back where it was in `base`; without `base`
-    /// the room is made on the page as it is.
+    /// now (Move Text Below), and flows around those of `beside` (Wrap Text Around: rows beside
+    /// such a picture are shortened, or split around it, and the paragraphs rewrapped). With both
+    /// empty the text is simply back where it was in `base`; without `base` the room is made on
+    /// the page as it is.
     WrapText {
         page: usize,
         base: Option<pdfcraft_edit::text::PageLayout>,
         around: Vec<usize>,
+        beside: Vec<usize>,
     },
     /// Replace an added image with another file (keeping its box and transforms).
     ReplaceImage {

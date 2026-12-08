@@ -913,7 +913,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let edit = pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
             cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block: *block, substitute }));
         }
-        Edit::WrapText { page, base, around } => pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around)?,
+        Edit::WrapText { page, base, around, beside } => pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around, beside)?,
         Edit::PrepareText { page } => {
             let result = pdfcraft_edit::text::forms::prepare(doc, *page)?;
             if result.expanded == 0 && result.repaired_fonts == 0 {
