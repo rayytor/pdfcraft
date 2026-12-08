@@ -50,7 +50,7 @@ mod lines;
 mod push;
 mod rewrite;
 mod wrap;
-pub use wrap::{PageLayout, make_room, page_layout, restore_layout, wrap_around_added};
+pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, wrap_around_added};
 
 /// The paragraphs `lines` (read from `page` of `doc`) make, judging each row that ends early by
 /// what the page draws beside it ([`group_blocks_around`]). `lines` must be [`text_lines`] of

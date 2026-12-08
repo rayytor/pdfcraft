@@ -14,8 +14,14 @@
 //! To give the room back, the page's own content is put back as it was ([`PageLayout`],
 //! [`restore_layout`]) and the room is made again around where the pictures are now
 //! ([`wrap_around_added`]): the text returns exactly to where it was.
+//!
+//! Text can also flow around a picture (Dokuman's Wrap Text Around, [`flow_around`]): each
+//! paragraph a picture reaches into is rewrapped, its rows beside the picture taking only the room
+//! left there (`text_regions/flow.rs`), and what lies below it in its column moves down as far as
+//! it grew (`text/push.rs`). The same refusals hold, and a paragraph the engine can't rewrite
+//! refuses the page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, Object};
@@ -115,12 +121,29 @@ pub fn restore_layout(doc: &mut Document, page: usize, base: &PageLayout) -> Res
 /// (their indexes among the page's added items) where they are now. With none, the text is
 /// simply put back. Without `base`, room is made on the page as it is (after a paragraph next to
 /// a picture was typed into).
-pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayout>, added: &[usize]) -> Result<(), EditError> {
+///
+/// The text flows around the added pictures `beside` instead ([`flow_around`]), after it made
+/// room below those of `added`.
+pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayout>, added: &[usize], beside: &[usize]) -> Result<(), EditError> {
     if let Some(base) = base {
         restore_layout(doc, page, base)?;
     }
-    if added.is_empty() {
+    if added.is_empty() && beside.is_empty() {
         return Ok(());
+    }
+    let below = added_picture_rects(doc, page, added)?;
+    let mut work = doc.clone();
+    make_room(&mut work, page, &below)?;
+    flow_around(&mut work, page, beside, &below, base.is_none())?;
+    *doc = work;
+    Ok(())
+}
+
+/// The boxes (user space) the added pictures `added` (indexes among the page's added items) are
+/// drawn in.
+pub(crate) fn added_picture_rects(doc: &Document, page: usize, added: &[usize]) -> Result<Vec<[f64; 4]>, EditError> {
+    if added.is_empty() {
+        return Ok(Vec::new());
     }
     let items: Vec<crate::Added> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     let p = page_dict(doc, page)?;
@@ -140,7 +163,7 @@ pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayo
             .ok_or_else(|| EditError::Invalid("the picture is not drawn on its page".into()))?;
         rects.push(rect);
     }
-    make_room(doc, page, &rects)
+    Ok(rects)
 }
 
 /// One row of a paragraph the page's own content draws.
@@ -380,6 +403,158 @@ fn shifts_below(items: &mut [(Item, [f64; 4])], top: f64, floor: f64, max_gap: f
         i = j;
     }
     out
+}
+
+/// At most this many paragraphs are rewrapped around pictures on one page.
+const MAX_FLOWS: usize = 1_000;
+
+/// The text of `page` flows around the added pictures `added` (indexes among the page's added
+/// items): from the top down, each paragraph one of them reaches into (or comes within half a
+/// margin of) is rewrapped around them all, and what lies below it in its column moves down as
+/// far as it grew. `below`: the boxes of pictures the text made room below (see [`make_room`]),
+/// which no text may be under afterwards either. `again`: the page is not as it was before any
+/// picture made room on it (a paragraph near a picture was typed into), so a paragraph a rewrap
+/// shortened earlier that a picture no longer stands beside (the typing pushed it down, past the
+/// picture's bottom edge) is rewrapped too, and takes its column's whole width again. One change:
+/// on a refusal `doc` is as it was.
+pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f64; 4]], again: bool) -> Result<(), EditError> {
+    let pictures = added_picture_rects(doc, page, added)?;
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    let mut work = doc.clone();
+    let crop = page_dict(&work, page)?.crop(&work);
+    let (_, rows_before) = page_rows(&work, page)?;
+    let hit: Vec<&Row> = rows_before.iter().filter(|r| pictures.iter().any(|p| overlaps(r.rect, *p, NEAR))).collect();
+    if hit.iter().any(|r| r.fixed) {
+        return Err(EditError::Invalid(
+            "the picture covers a page number, a running header or footer, or text that can't be moved, which stays where it is".into(),
+        ));
+    }
+    refuse_drawings_under(&work, page, &pictures, &hit)?;
+    let mut seen = HashSet::new();
+    for _ in 0..MAX_FLOWS {
+        let p = page_dict(&work, page)?;
+        let streams = content_streams(&work, &p.dict)?;
+        let lines = text_lines(&work, page)?;
+        let blocks = page_blocks(&work, page, &lines);
+        let own_line = |i: &usize| lines.get(*i).is_some_and(|l| streams.get(l.stream).is_some_and(|s| own(&work, &s.entry)));
+        let reaches = |b: &super::TextBlock| {
+            let near = super::regions::flow_margin(b.size) * 0.5;
+            b.rows
+                .iter()
+                .filter_map(|row| row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect).reduce(union))
+                .any(|r| pictures.iter().any(|p| overlaps(r, [p[0] - near, p[1] - near, p[2] + near, p[3] + near], NEAR.min(near))))
+        };
+        let key = |b: &super::TextBlock| -> String { b.text.chars().filter(|c| !c.is_whitespace()).collect() };
+        let next = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !b.invisible && !b.lines.is_empty() && b.lines.iter().all(own_line))
+            .filter(|(_, b)| reaches(b) || (again && !seen.contains(&key(b)) && shortened(b, &lines, &pictures)))
+            .max_by(|a, b| a.1.rect[3].total_cmp(&b.1.rect[3]));
+        let Some((index, block)) = next else {
+            return finish_flow(doc, work, page, crop, &rows_before, &pictures, below);
+        };
+        if furniture(&work, page, &blocks).contains(&index) {
+            return Err(EditError::Invalid("the picture covers a page number or a running header or footer, which stays where it is".into()));
+        }
+        // A paragraph rewrapped once doesn't reach under a picture any more: one that still does
+        // can't flow around it.
+        if !seen.insert(key(block)) {
+            return Err(EditError::Invalid("some text could not flow around the picture".into()));
+        }
+        let style = super::BlockStyle { flow_around: added.to_vec(), push_below: true, ..Default::default() };
+        super::rewrite_block(&mut work, page, index, None, &style)?;
+    }
+    Err(EditError::Invalid("too much text on this page flows around the picture".into()))
+}
+
+/// How many rows below a picture a paragraph it shortened may have been pushed by typing above it.
+const PUSHED_ROWS: f64 = 12.0;
+
+/// Whether `b` is a paragraph a rewrap around one of `pictures` left shortened: one marked
+/// paragraph (a rewrite's) in a picture's column, starting less than [`PUSHED_ROWS`] rows below it,
+/// with a wrapped row that stops two ems or more short of its right edge or, after its first row,
+/// starts that far in from its left edge.
+fn shortened(b: &super::TextBlock, lines: &[super::TextLine], pictures: &[[f64; 4]]) -> bool {
+    let size = b.size.max(1.0);
+    let rows: Vec<[f64; 4]> = b.rows.iter().filter_map(|row| row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect).reduce(union)).collect();
+    let marked = b.lines.first().and_then(|i| lines.get(*i)).is_some_and(|l| l.scope.is_some());
+    let wrapped = |i: usize| b.rows.get(i + 1).and_then(|r| r.first()).and_then(|l| lines.get(*l)).is_some_and(|l| l.soft_break);
+    let short = rows.iter().enumerate().any(|(i, r)| wrapped(i) && (r[2] < b.rect[2] - 2.0 * size || (i > 0 && r[0] > b.rect[0] + 2.0 * size)));
+    let near = pictures.iter().any(|p| {
+        let m = super::regions::flow_margin(size);
+        b.rect[0] < p[2] + m && b.rect[2] > p[0] - m && b.rect[3] <= p[3] + m && b.rect[3] >= p[1] - PUSHED_ROWS * size * 1.5
+    });
+    rows.len() >= 2 && marked && short && near
+}
+
+/// A box or a table's rule (a drawn path of the page's own) running under a picture, through the
+/// text it covers (`hit`), is refused: its text would leave it.
+fn refuse_drawings_under(doc: &Document, page: usize, pictures: &[[f64; 4]], hit: &[&Row]) -> Result<(), EditError> {
+    let Some(text) = hit.iter().map(|r| r.rect).reduce(union) else { return Ok(()) };
+    let p = page_dict(doc, page)?;
+    let crop = p.crop(doc);
+    let page_area = (crop[2] - crop[0]) * (crop[3] - crop[1]);
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let own_piece = |piece: usize| streams.get(piece).is_some_and(|s| own(doc, &s.entry));
+    for path in page_paths(doc, page)? {
+        let r = path.rect;
+        let background = (r[2] - r[0]) * (r[3] - r[1]) > page_area * BACKGROUND_SHARE;
+        let inside = pictures.iter().any(|p| r[0] >= p[0] - NEAR && r[1] >= p[1] - NEAR && r[2] <= p[2] + NEAR && r[3] <= p[3] + NEAR);
+        let in_own = path.ops.iter().all(|o| ops.get(*o).is_some_and(|op| own_piece(pieces.pieces_of(op).0)));
+        let touches = |a: [f64; 4], b: [f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+        if path.painted && in_own && !background && !inside && pictures.iter().any(|p| touches(r, *p)) && touches(r, text) {
+            return Err(EditError::Invalid(
+                "a box or a table's rule runs through the text the picture covers, so the text can't flow around it".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The checks after the text flowed around `pictures` in `work`: none of it is under one of them
+/// or `below`, none left the page, and none came onto a page number or a running header or footer
+/// (`before`: the page's rows before). Then `work` is the page.
+fn finish_flow(
+    doc: &mut Document,
+    work: Document,
+    page: usize,
+    crop: [f64; 4],
+    before: &[Row],
+    pictures: &[[f64; 4]],
+    below: &[[f64; 4]],
+) -> Result<(), EditError> {
+    let (_, after) = page_rows(&work, page)?;
+    if after.iter().any(|r| pictures.iter().chain(below).any(|p| overlaps(r.rect, *p, NEAR))) {
+        return Err(EditError::Invalid("some text could not flow around the picture".into()));
+    }
+    let no_room = || EditError::Invalid("there is no room on this page for the text to flow around the picture".into());
+    let off = |rows: &[Row]| rows.iter().filter(|r| r.rect[1] < crop[1] - 0.5).count();
+    if off(&after) > off(before) {
+        return Err(no_room());
+    }
+    // A row of text within half a row of a page number or a running header or footer.
+    let crowded = |rows: &[Row]| -> Vec<[f64; 4]> {
+        rows.iter()
+            .filter(|f| f.fixed)
+            .filter(|f| {
+                let half = (f.rect[3] - f.rect[1]).max(1.0) * 0.5;
+                let clear = [f.rect[0] - half, f.rect[1] - half, f.rect[2] + half, f.rect[3] + half];
+                rows.iter().any(|r| !r.fixed && overlaps(r.rect, clear, NEAR))
+            })
+            .map(|f| f.rect)
+            .collect()
+    };
+    let was = crowded(before);
+    if crowded(&after).iter().any(|f| !was.iter().any(|w| w.iter().zip(f).all(|(a, b)| (a - b).abs() < 0.5))) {
+        return Err(no_room());
+    }
+    *doc = work;
+    Ok(())
 }
 
 fn normalized(r: [f64; 4]) -> [f64; 4] {
