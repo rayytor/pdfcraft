@@ -188,3 +188,24 @@ fn a_growing_paragraph_leaves_an_added_items_drawing_alone() {
     let own = String::from_utf8_lossy(&streams[0].data).into_owned();
     assert!(!own.contains("72 596 200 1 re"), "the page's own rule moved down: {own}");
 }
+
+/// Room made already, then a paragraph grew a row under the picture (typed into): that row goes
+/// below the picture and the rows already there move down by about a row, not by the gap across
+/// the picture. The page has room for that and no more.
+#[test]
+fn a_row_grown_under_the_picture_pushes_the_rows_below_it_by_a_row() {
+    let picture = [60.0, 600.0, 260.0, 670.0];
+    let below: Vec<String> = (0..47).map(|i| format!("row{i:02} below")).collect();
+    let below: Vec<&str> = below.iter().map(String::as_str).collect();
+    let content = format!("{}{}", rows(72.0, 700.0, &["aaaa bbbb", "cccc dddd", "eeee ffff", "grown row"]), rows(72.0, 586.0, &below));
+    let mut doc = page(&content);
+    let before = shown(&doc);
+    text::make_room(&mut doc, 0, &[picture]).unwrap();
+    let after = shown(&doc);
+    let grown = line(&after, "grown row");
+    assert!(grown[3] < picture[1], "the grown row is below the picture: {grown:?}");
+    let moved = line(&before, "row00 below")[1] - line(&after, "row00 below")[1];
+    assert!(moved > 5.0 && moved < 20.0, "the rows below move by about a row: {moved}");
+    assert!(line(&after, "grown row")[1] > line(&after, "row00 below")[3], "and stay in order");
+    assert_eq!(line(&after, "eeee ffff"), line(&before, "eeee ffff"));
+}

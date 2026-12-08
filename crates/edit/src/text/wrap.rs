@@ -278,7 +278,10 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
         }
     }
 
-    let shifts = shifts_below(&mut items, top, floor, row * GAP_ROWS, picture);
+    // Across the picture, the moved rows keep the covered row's distance to the row above it.
+    let lead = rows.iter().filter(|r| in_column(r.rect) && r.rect[1] >= top - 0.01).map(|r| r.rect[1] - top).fold(f64::INFINITY, f64::min);
+    let lead = if lead.is_finite() { lead.clamp(0.0, row * GAP_ROWS) } else { row * GAP_SHARE };
+    let shifts = shifts_below(&mut items, top, floor, row * GAP_ROWS, lead, picture);
     if shifts.is_empty() {
         return Ok(());
     }
@@ -332,14 +335,17 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
 }
 
 /// How far down each of `items` moves (points, positive) when the first of them, whose top is at
-/// `top`, moves down to `floor`. Bands (everything whose heights overlap) are taken from the top
-/// down; each keeps its distance to the band above, except that a gap wider than `max_gap`
-/// shrinks to it first. A band with something under `picture` always moves to below `floor`.
-/// Items that don't move are left out.
-fn shifts_below(items: &mut [(Item, [f64; 4])], top: f64, floor: f64, max_gap: f64, picture: [f64; 4]) -> Vec<(Item, f64)> {
+/// `top`, moves down to `floor`. Bands (everything whose heights overlap) are laid out from the
+/// top down: each moves only as far as it must to keep its distance to the band above, a
+/// distance of at most `max_gap` (a wider gap gives up its extra room first), and across the
+/// picture at most `lead` (the covered row's own distance to the row above it). A band with
+/// something under `picture` always goes below `floor`. Items that don't move are left out.
+fn shifts_below(items: &mut [(Item, [f64; 4])], top: f64, floor: f64, max_gap: f64, lead: f64, picture: [f64; 4]) -> Vec<(Item, f64)> {
     items.sort_by(|a, b| b.1[3].total_cmp(&a.1[3]));
     let mut out = Vec::new();
-    let (mut above, mut shift) = (top, top - floor);
+    // The band above as it was and as it is now: its bottom edge.
+    let (mut was, mut now) = (top, top);
+    let mut first = true;
     let mut i = 0;
     while i < items.len() {
         let (band_top, mut band_bottom) = (items[i].1[3], items[i].1[1]);
@@ -348,22 +354,29 @@ fn shifts_below(items: &mut [(Item, [f64; 4])], top: f64, floor: f64, max_gap: f
             band_bottom = band_bottom.min(items[j].1[1]);
             j += 1;
         }
-        let gap = above - band_top;
-        if gap > max_gap {
-            shift = (shift - (gap - max_gap)).max(0.0);
+        let mut new_top = band_top;
+        if first {
+            new_top = floor;
+        } else {
+            let gap = was - band_top;
+            let kept = if was > picture[1] && band_top <= picture[1] { gap.min(lead) } else { gap.min(max_gap) };
+            new_top = new_top.min(now - kept);
         }
-        // What lies under the picture goes below it, whatever the gap above it.
-        let under = items[i..j].iter().filter(|(_, r)| r[0] < picture[2] && r[2] > picture[0]).map(|(_, r)| r[3]).fold(f64::NEG_INFINITY, f64::max);
-        if under > floor {
-            shift = shift.max(under - floor);
+        // What lies under the picture goes below it.
+        let under = items[i..j].iter().any(|(_, r)| r[0] < picture[2] && r[2] > picture[0]);
+        if under && new_top > floor {
+            new_top = floor;
         }
+        let shift = band_top - new_top;
         if shift > MIN_GROWTH {
             out.extend(items[i..j].iter().map(|(t, _)| (*t, shift)));
-        } else if band_top <= floor {
-            // Everything further down is below the picture already, and moves no more.
+        } else if !first && band_top <= floor {
+            // Nothing further down needs to move.
             break;
         }
-        above = band_bottom;
+        first = false;
+        was = band_bottom;
+        now = band_bottom - shift.max(0.0);
         i = j;
     }
     out
