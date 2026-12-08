@@ -2657,6 +2657,12 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
+    // The rewritten rows are drawn together, after the last of them: a kept row between two of
+    // them would come before the one above it in reading order, and be read as a paragraph apart.
+    let rewritten = kept.iter().position(|k| !*k).zip(kept.iter().rposition(|k| !*k));
+    if let Some((first, last)) = rewritten {
+        kept.iter_mut().take(last).skip(first).for_each(|k| *k = false);
+    }
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there

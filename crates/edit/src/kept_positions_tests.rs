@@ -391,3 +391,19 @@ fn a_word_made_bold_leaves_the_other_rows_wrapped_as_they_were() {
     let doc = reopen(&doc);
     assert_eq!(row_texts(&doc), before);
 }
+
+/// Bold on a word of the second row and of the fourth: the third row, untouched between them,
+/// is read in its place, the paragraph still one with its words in order.
+#[test]
+fn a_row_between_two_rewritten_rows_stays_in_reading_order() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd) Tj 1 0 0 1 72 688 Tm (ee ffff gggg hhhh iiii) Tj \
+                   1 0 0 1 72 676 Tm (jjjj kkkk llll mmm) Tj 1 0 0 1 72 664 Tm (nnnn oooo pppp rr) Tj 1 0 0 1 72 652 Tm (qqqqqq) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let (f, n) = (block.reflow_text.find("ffff").unwrap(), block.reflow_text.find("oooo").unwrap());
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &bold(&[f, n])).unwrap();
+    let doc = reopen(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    assert_eq!(blocks[0].reflow_text.split_whitespace().collect::<Vec<_>>(), block.reflow_text.split_whitespace().collect::<Vec<_>>());
+}
