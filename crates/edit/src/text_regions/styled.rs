@@ -56,6 +56,10 @@ impl FontResolver<'_> {
             }
             return Ok(Some(resource.to_owned()));
         }
+        if installed_face(&source.font).is_some() {
+            // The file has no such face: an installed one is embedded for it (`installed_font`).
+            return Ok(None);
+        }
         if self.metrics.get(&source.font).is_some_and(|metrics| source_encodes(metrics, text)) {
             return Ok(Some(source.font.clone()));
         }
@@ -134,9 +138,18 @@ impl FontResolver<'_> {
         Ok(None)
     }
 
+    /// The standard font standing in for `source`'s: of its kind (a serif for a serif).
+    fn standard_face(&self, source: &TextLine) -> &'static str {
+        let family = match source_class(self.doc, self.fonts, source) {
+            FontClass::Serif => crate::added::Family::Times,
+            FontClass::Mono => crate::added::Family::Courier,
+            _ => source_family(&source.base_font),
+        };
+        family.base_font(source.bold, source.italic)
+    }
+
     fn substitute_font(&mut self, source: &TextLine) -> String {
-        let family = source_family(&source.base_font);
-        let base = family.base_font(source.bold, source.italic);
+        let base = self.standard_face(source);
         let name = format!("PCEd{}", base.replace('-', ""));
         let mut font = Dict::new();
         font.set(b"Type".to_vec(), Object::name("Font"));
@@ -164,7 +177,8 @@ fn source_class(doc: &Document, fonts: &Dict, source: &TextLine) -> FontClass {
         }
         _ => {}
     }
-    let font = fonts.get(source.font.as_bytes()).and_then(|f| doc.dict(f));
+    let resource = installed_face(&source.font).unwrap_or(&source.font);
+    let font = fonts.get(resource.as_bytes()).and_then(|f| doc.dict(f));
     let descriptor = font.as_ref().and_then(|f| {
         f.get(b"FontDescriptor").and_then(|d| doc.dict(d)).or_else(|| {
             let descendant = doc.resolve(f.get(b"DescendantFonts")?).as_array()?.first()?.clone();
@@ -384,7 +398,7 @@ impl CharacterPreparation<'_> {
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {
                     let name = resolver.substitute_font(source);
-                    let used = source_family(&source.base_font).base_font(source.bold, source.italic).to_owned();
+                    let used = resolver.standard_face(source).to_owned();
                     note_substitute(&mut resolver.substitutes, &source.base_font, &used, SubstituteKind::BuiltIn, ch);
                     substituted = Some(used);
                     name
@@ -1319,9 +1333,10 @@ fn apply_range_styles<'a>(
 }
 
 /// Makes `line` bold or not and italic or not in its own typeface (Dokuman): the page's face of
-/// the same family in that style, when one of the page's lines uses it; otherwise the standard
-/// font of the nearest family. Encoding later looks for a subset of the chosen face that can show
-/// the text, and falls back to the standard font of that style ([`FontResolver::substitute_font`]).
+/// the same family in that style, when one of the page's lines uses it; otherwise that face
+/// installed on this computer, or the closest installed font of the same kind in that style
+/// ([`FontResolver::installed_font`], noted as a stand-in), and failing that the standard font of
+/// that kind ([`FontResolver::substitute_font`]).
 fn restyle_face(line: &mut TextLine, page_lines: &[TextLine], bold: Option<bool>, italic: Option<bool>) {
     let bold = bold.unwrap_or(line.bold);
     let italic = italic.unwrap_or(line.italic);
@@ -1333,12 +1348,28 @@ fn restyle_face(line: &mut TextLine, page_lines: &[TextLine], bold: Option<bool>
         line.font = face.font.clone();
         line.base_font = face.base_font.clone();
     } else {
-        let base = source_family(&line.base_font).base_font(bold, italic);
-        line.font = format!("PCRange{}", base.replace('-', ""));
-        line.base_font = base.to_owned();
+        // No such face in the file: the letters go to an installed one (see [`installed_face`]).
+        let style = match (bold, italic) {
+            (true, true) => "BoldItalic",
+            (true, false) => "Bold",
+            (false, true) => "Italic",
+            (false, false) => "Regular",
+        };
+        let family = strip_subset_tag(&line.base_font).split([',', '-']).next().unwrap_or_default().to_owned();
+        line.font = format!("{FACE_PREFIX}{style}_{}", line.font);
+        line.base_font = format!("{family}-{style}");
     }
     line.bold = bold;
     line.italic = italic;
+}
+
+/// The resource name prefix of a line restyled into a face the file lacks: `PCFaceBold_F1` is
+/// resource `F1`'s typeface in bold, drawn with an installed font.
+const FACE_PREFIX: &str = "PCFace";
+
+/// The resource a restyled line's face was made from (`F1` of `PCFaceBold_F1`), if it is one.
+fn installed_face(font: &str) -> Option<&str> {
+    font.strip_prefix(FACE_PREFIX).and_then(|rest| rest.split_once('_')).map(|(_, resource)| resource)
 }
 
 /// A face's name without its subset tag and style words: "ZPCESP+TimesNewRomanPS-BoldMT" and

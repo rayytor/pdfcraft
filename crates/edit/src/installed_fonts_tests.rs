@@ -202,3 +202,61 @@ fn a_word_continued_in_another_font_object_of_its_face_stays_in_its_row() {
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert_eq!(blocks[0].text.trim(), "Ey gencliği! Birinci");
 }
+
+/// `page_in`'s paragraph with its font described as a serif one (`/Flags` 34), as a file's
+/// embedded subset of a serif font is.
+fn serif_page(base_font: &str) -> Document {
+    let doc = page_in(base_font);
+    let mut bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let font = text.find("/Subtype /TrueType").unwrap();
+    let at = font + "/Subtype /TrueType".len();
+    bytes.splice(at..at, b" /FontDescriptor << /Type /FontDescriptor /Flags 34 /FontName /X >>".iter().copied());
+    // The cross-reference offsets after the font object move; the reader rebuilds them.
+    Document::open(Arc::new(bytes)).unwrap()
+}
+
+/// Bold on "world": the paragraph's own text, the word set bold.
+fn bold_world(doc: &mut Document) -> LineEdit {
+    let block = text_blocks(doc, 0).unwrap().remove(0);
+    let at = block.editor_text.find("world").unwrap();
+    let range = RangeStyle {
+        range: at..at + 5,
+        family: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        bold: Some(true),
+        italic: None,
+    };
+    let style = BlockStyle { ranges: vec![range], push_below: true, ..Default::default() };
+    rewrite_block(doc, 0, 0, Some(&block.editor_text), &style).unwrap()
+}
+
+/// A word made bold in a font the file has no bold face of takes that font's bold face installed
+/// on the computer, embedded, and the edit says so (Dokuman names it beside the formatting row).
+#[test]
+fn bold_in_a_font_without_its_bold_face_comes_from_the_installed_family_and_is_said() {
+    let mut doc = page_in("ABCDEF+Inter-Regular");
+    let result = with_installed(true, || bold_world(&mut doc));
+    assert_eq!(result.fonts.len(), 1, "{:?}", result.fonts);
+    assert_eq!((result.fonts[0].used.as_str(), result.fonts[0].chars.as_str()), ("Inter-SemiBold", "world"), "{:?}", result.fonts);
+    let lines = text_lines(&doc, 0).unwrap();
+    let word = lines.iter().find(|l| l.text.trim() == "world").expect("the bold word");
+    assert_eq!(word.base_font, "Inter-SemiBold", "{lines:?}");
+}
+
+/// With no installed font to take, a serif paragraph's bold word is set in the standard serif
+/// bold, never a sans-serif one.
+#[test]
+fn bold_in_a_serif_font_without_its_bold_face_stays_serif() {
+    let mut doc = serif_page("ABCDEF+CenturySchoolbook");
+    let result = with_installed(false, || bold_world(&mut doc));
+    let fonts = page_fonts_of(&doc);
+    assert!(fonts.iter().any(|(_, _, base, _)| base == "Times-Bold"), "{fonts:?}");
+    assert!(!fonts.iter().any(|(_, _, base, _)| base.starts_with("Helvetica")), "{fonts:?}");
+    assert_eq!(result.fonts.first().map(|f| (f.used.as_str(), f.kind)), Some(("Times-Bold", SubstituteKind::BuiltIn)), "{:?}", result.fonts);
+}
