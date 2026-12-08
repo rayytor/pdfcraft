@@ -257,6 +257,25 @@ enum Row {
 /// incrementally — other readers would follow the broken chain — so it is rewritten in full,
 /// which also repairs the file (what users expect after "the file was damaged and repaired").
 pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosError> {
+    write_incremental_with(doc, opts, None)
+}
+
+/// Room left at the end of a file written by [`write_incremental_reusing`], so that the next one
+/// written into it (a revision a little longer) fits without moving the file.
+const REUSE_SLACK: usize = 1 << 20;
+
+/// [`write_incremental`], written into `spare` when there is one: a file this function wrote
+/// earlier for the same original bytes (the same [`Document::bytes`]), which therefore begins with
+/// them, so only what follows them is written again. On a large file this saves copying the
+/// original and the memory the system hands out for a new copy. Without `spare` (or for a file
+/// that is rewritten in full) the file is new, with some room left at its end for the next one.
+pub fn write_incremental_reusing(doc: &Document, opts: &SaveOptions, spare: Option<Vec<u8>>) -> Result<Vec<u8>, CosError> {
+    write_incremental_with(doc, opts, Some(spare))
+}
+
+/// `reuse`: `None` writes a new file of exactly the right size; `Some(spare)` as
+/// [`write_incremental_reusing`].
+fn write_incremental_with(doc: &Document, opts: &SaveOptions, reuse: Option<Option<Vec<u8>>>) -> Result<Vec<u8>, CosError> {
     if doc.stream_limited() {
         return Err(CosError::ReadOnlyLimit);
     }
@@ -318,8 +337,18 @@ pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, 
         write_dict(&trailer, &mut out);
         let _ = write!(out, "\nstartxref\n{xref_at}\n%%EOF\n");
     }
-    let mut file = Vec::with_capacity(original.len() + usize::from(newline) + out.len());
-    file.extend_from_slice(&original);
+    let mut file = match reuse {
+        Some(Some(mut spare)) if spare.len() >= original.len() && spare[..original.len().min(4096)] == original[..original.len().min(4096)] => {
+            spare.truncate(original.len());
+            spare
+        }
+        reuse => {
+            let slack = if reuse.is_some() { REUSE_SLACK } else { 0 };
+            let mut file = Vec::with_capacity(original.len() + usize::from(newline) + out.len() + slack);
+            file.extend_from_slice(&original);
+            file
+        }
+    };
     if newline {
         file.push(b'\n');
     }

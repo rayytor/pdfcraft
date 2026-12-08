@@ -47,6 +47,8 @@ pub struct ContentJob {
     now: Option<i64>,
     today: (i64, u32, u32),
     highlight: bool,
+    /// A working file to write the new one into, see [`crate::Document::spare`].
+    spare: Option<Arc<Vec<u8>>>,
 }
 
 /// What a [`ContentJob`] worked out, to hand to [`Session::finish_content_job`].
@@ -132,6 +134,7 @@ impl Session {
                 _ => return None,
             },
         };
+        let spare = Self::spare_for(&mut doc.spare, base.bytes());
         Some(ContentJob {
             id,
             kind,
@@ -144,6 +147,7 @@ impl Session {
             now,
             today,
             highlight,
+            spare,
         })
     }
 
@@ -189,7 +193,7 @@ impl Session {
         }
         editor.redo.clear();
         Self::adopt_keys(doc);
-        Self::release_working(doc);
+        Self::release_keeping_spare(doc);
         sync_xfa_state(doc);
         Self::install_content(doc, bytes, Some(&edit), true);
         doc.dirty = true;
@@ -214,7 +218,7 @@ impl Session {
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         editor.redo.push((label, current, current_keys, scope));
         Self::adopt_keys(doc);
-        Self::release_working(doc);
+        Self::release_keeping_spare(doc);
         sync_xfa_state(doc);
         Self::install_content(doc, bytes, None, true);
         doc.edit_notices.clear();
@@ -231,20 +235,20 @@ impl Session {
 
 impl ContentJob {
     /// Works the edit out: the slow part, needing nothing from the session.
-    pub fn run(self) -> ContentWork {
+    pub fn run(mut self) -> ContentWork {
         let result = self.work();
         ContentWork { id: self.id, kind: self.kind, generation: self.generation, depth: self.depth, result }
     }
 
-    fn work(&self) -> Result<Option<Worked>, EditError> {
+    fn work(&mut self) -> Result<Option<Worked>, EditError> {
         if self.kind == JobKind::TakeBack {
-            let bytes =
-                guard(|| content_bytes(&self.base, self.password.as_deref(), self.pages.len())).unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
+            let bytes = guard(|| content_bytes(&self.base, self.password.as_deref(), self.pages.len(), self.spare.take()))
+                .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
             return Ok(Some(Worked::TakenBack { bytes }));
         }
         let mut last = None;
-        for (index, edit) in self.edits.iter().enumerate() {
-            let Some(edit) = self.prepare_ocr(edit.clone()) else { return Ok(None) };
+        for (index, edit) in self.edits.clone().into_iter().enumerate() {
+            let Some(edit) = self.prepare_ocr(edit) else { return Ok(None) };
             match self.work_one(index, edit) {
                 Ok(worked) => return Ok(Some(Worked::Edit(Box::new(worked)))),
                 Err(e) => last = Some(e),
@@ -254,7 +258,7 @@ impl ContentJob {
     }
 
     /// `edit`, the job's edit number `index`, applied to a copy of the base, as `apply` does it.
-    fn work_one(&self, index: usize, edit: Edit) -> Result<EditWorked, EditError> {
+    fn work_one(&mut self, index: usize, edit: Edit) -> Result<EditWorked, EditError> {
         let mut cx = EditCtx::new(self.now, self.generation ^ (self.id.0 << 48));
         cx.pages = self.pages.len();
         cx.highlight = self.highlight;
@@ -263,7 +267,8 @@ impl ContentJob {
         guard(|| run_edit(&mut next, &edit, &mut cx))
             .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
-        let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len())).unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
+        let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
+            .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
         Ok(EditWorked { index, label: edit.label(), edit, next, bytes, notices })
     }
 

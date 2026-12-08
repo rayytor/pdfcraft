@@ -390,6 +390,8 @@ impl Session {
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
             fonts_stale: false,
+            written_from: None,
+            spare: None,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
         }

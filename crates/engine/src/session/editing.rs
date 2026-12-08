@@ -669,12 +669,32 @@ impl Session {
         // milliseconds per typed letter on a long document). Signatures and XFA forms (whose data
         // a content edit may write) are looked at again as before.
         let plain = Self::shows_working(doc);
+        let spare = doc.editor.as_ref().and_then(|e| Self::spare_for(&mut doc.spare, e.cos.bytes()));
         Self::release_working(doc);
         sync_xfa_state(doc);
         let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
-        let bytes = content_bytes(&editor.cos, doc.password.as_deref(), doc.info.pages.len())?;
+        let bytes = content_bytes(&editor.cos, doc.password.as_deref(), doc.info.pages.len(), spare)?;
         Self::install_content(doc, bytes, edit, plain);
         Ok(())
+    }
+
+    /// The spare working file (`spare`, see [`Document::spare`]) if it was written from
+    /// `original`; it is taken either way (one written from other bytes is of no use).
+    pub(super) fn spare_for(spare: &mut Option<(std::sync::Weak<Vec<u8>>, Arc<Vec<u8>>)>, original: &Arc<Vec<u8>>) -> Option<Arc<Vec<u8>>> {
+        let (from, file) = spare.take()?;
+        (std::sync::Weak::as_ptr(&from) == Arc::as_ptr(original)).then_some(file)
+    }
+
+    /// [`Self::release_working`], keeping the working file let go of as the spare when a content
+    /// edit wrote it and it is not too large to keep another copy of: for a draft typed after
+    /// this one (see [`crate::ContentJob`]). Only typing keeps one; any other refresh lets it go.
+    pub(super) fn release_keeping_spare(doc: &mut Document) {
+        let kept = doc.written_from.take().and_then(|(from, file)| {
+            let file = file.upgrade()?;
+            (Arc::ptr_eq(&file, &doc.bytes) && file.len() <= MAX_SPARE).then_some((from, file))
+        });
+        Self::release_working(doc);
+        doc.spare = kept;
     }
 
     /// Whether the document shows its working file as it is: no display copy for annotations or
@@ -696,6 +716,7 @@ impl Session {
         doc.display = if plain { bytes.clone() } else { display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions) };
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.written_from = (!Arc::ptr_eq(&bytes, editor.cos.bytes())).then(|| (Arc::downgrade(editor.cos.bytes()), Arc::downgrade(&bytes)));
         doc.bytes = bytes;
         doc.fonts_stale = true;
     }
@@ -709,6 +730,7 @@ impl Session {
     /// still fails, [`Self::show_released`] draws the original rather than nothing. Save writes
     /// from the editor, never from these.
     pub(crate) fn release_working(doc: &mut Document) {
+        doc.spare = None;
         let Some(original) = doc.editor.as_ref().map(|e| e.cos.bytes().clone()) else { return };
         // Dropping the pool stops its workers; each lets go of the file when it exits.
         doc.renderer = RenderPool::new_inline(Arc::new(Vec::new()), doc.config.clone());
@@ -794,12 +816,25 @@ impl Session {
     }
 }
 
+/// Working files larger than this are not kept as a spare ([`Document::spare`]): another copy of
+/// the file would cost too much memory.
+const MAX_SPARE: usize = 512 << 20;
+
 /// The working file of `cos` after a content edit (or its undo), checked to open with `password`
 /// and to have `pages` pages: the original with the edit appended. Needs nothing but `cos`, so it
 /// can be worked out on another thread (see [`crate::ContentJob`]).
-pub(super) fn content_bytes(cos: &pdfcraft_cos::Document, password: Option<&str>, pages: usize) -> Result<Arc<Vec<u8>>, EditError> {
+///
+/// `spare`, a working file written earlier from the same original bytes, is written into when
+/// nothing else holds it any more.
+pub(super) fn content_bytes(
+    cos: &pdfcraft_cos::Document,
+    password: Option<&str>,
+    pages: usize,
+    spare: Option<Arc<Vec<u8>>>,
+) -> Result<Arc<Vec<u8>>, EditError> {
     let bytes = if cos.is_modified() {
-        Arc::new(write_incremental(cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
+        let spare = spare.and_then(|file| Arc::try_unwrap(file).ok());
+        Arc::new(pdfcraft_cos::write_incremental_reusing(cos, &SaveOptions::default(), spare).map_err(|e| EditError::Write(e.to_string()))?)
     } else {
         cos.bytes().clone()
     };

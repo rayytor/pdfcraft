@@ -15703,3 +15703,60 @@ fn a_content_job_for_a_changed_document_is_done_again() {
     assert!(s.content_job(id, vec![Edit::RotatePages { pages: vec![0], degrees: 90 }], false).is_none());
     assert!(s.content_job(id, vec![edit("Page 7")], true).is_none(), "the last edit is no edit of page content");
 }
+
+/// Each draft typed through content jobs writes a working file; the one before last is kept and
+/// written into again (only the edits after the original are written). The files are whole, begin
+/// with the original and open with the draft, as those `replace_last` writes. Any other refresh
+/// lets the kept file go, and after a save the original is the saved file: a spare written from
+/// the old one is not used.
+#[test]
+fn a_typed_working_file_is_written_into_the_one_before_last() {
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let reopened_text = |bytes: Arc<Vec<u8>>| {
+        let mut r = Session::new();
+        let id = r.open("w.pdf", None, bytes, None).unwrap();
+        r.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text.clone()
+    };
+    let (mut s, id) = session_with(2);
+    let (mut a, ia) = session_with(2);
+    let drafts = ["Page 12", "Page 123", "Page 1234", "Page 12345", "Page 123456"];
+    let mut buffers = Vec::new();
+    for (i, text) in drafts.iter().enumerate() {
+        assert_eq!(run_job(&mut s, id, vec![edit(text)], i > 0).unwrap(), crate::JobDone::Applied(0));
+        if i == 0 {
+            a.apply(ia, edit(text)).unwrap();
+        } else {
+            a.replace_last(ia, edit(text)).unwrap();
+        }
+        for (session, id) in [(&s, id), (&a, ia)] {
+            let doc = session.get(id).unwrap();
+            let original = doc.editor.as_ref().unwrap().cos.bytes().clone();
+            assert!(doc.bytes.starts_with(&original), "the working file begins with the original");
+            assert!(doc.bytes.ends_with(b"%%EOF\n"));
+            assert_eq!(reopened_text(doc.bytes.clone()), *text);
+        }
+        assert_eq!(s.get(id).unwrap().bytes.len(), a.get(ia).unwrap().bytes.len());
+        buffers.push(s.get(id).unwrap().bytes.as_ptr() as usize);
+    }
+    assert_eq!(buffers[2], buffers[0], "the third draft is written into the first one's file");
+    assert_eq!(buffers[4], buffers[2]);
+    assert_ne!(buffers[1], buffers[0], "the file shown is never written into");
+    // Undo lets the kept file go: only the shown one and the original stay.
+    let spare = Arc::downgrade(&s.get(id).unwrap().spare.as_ref().expect("a kept file").1);
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().spare.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while spare.upgrade().is_some() {
+        assert!(std::time::Instant::now() < deadline, "the kept file is let go");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.redo(id).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    s.mark_saved(id, saved.clone(), Some("fixture.pdf".into())).unwrap();
+    for (i, text) in ["Page 9", "Page 98", "Page 987", "Page 9876"].iter().enumerate() {
+        run_job(&mut s, id, vec![edit(text)], i > 0).unwrap();
+        let doc = s.get(id).unwrap();
+        assert!(doc.bytes.starts_with(&saved), "drafts after a save extend the saved file");
+        assert_eq!(reopened_text(doc.bytes.clone()), *text);
+    }
+}
