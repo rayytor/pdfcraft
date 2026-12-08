@@ -23,9 +23,9 @@ use super::{
 
 /// A gap wider than this many of the paragraph's rows gives up its extra room before what lies
 /// below it moves.
-const GAP_ROWS: f64 = 2.0;
+pub(super) const GAP_ROWS: f64 = 2.0;
 /// Growth smaller than this (points) moves nothing.
-const MIN_GROWTH: f64 = 0.1;
+pub(super) const MIN_GROWTH: f64 = 0.1;
 /// At most this many drawn paths are looked at on one page.
 const MAX_PATHS: usize = 20_000;
 
@@ -159,7 +159,7 @@ fn push_below(doc: &mut Document, page: usize, blocks: &[super::TextBlock], bloc
 /// that a page one or two away draws in the same place, with the same text or, both being page
 /// numbers, another number.
 /// Running headers and footers sit where they do on every page; body text does not repeat.
-fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
+pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
     const NEAR: f64 = 2.0;
     let number = |t: &str| {
         let t = t.trim();
@@ -243,11 +243,11 @@ fn band_shifts(things: &mut [(Thing, [f64; 4])], bottom: f64, grown: f64, max_ga
 }
 
 /// A drawn path: the operators that build it, and its box in user space.
-struct PagePath {
-    ops: Vec<usize>,
-    rect: [f64; 4],
+pub(super) struct PagePath {
+    pub(super) ops: Vec<usize>,
+    pub(super) rect: [f64; 4],
     /// Whether it is painted (stroked or filled), not only a clip.
-    painted: bool,
+    pub(super) painted: bool,
 }
 
 /// The boxes of what `page` draws besides text, in user space: its pictures and grouped artwork,
@@ -261,7 +261,7 @@ pub(crate) fn drawn_boxes(doc: &Document, page: usize) -> Vec<[f64; 4]> {
 
 /// The paths a page's own content draws or clips with (not those inside forms), each with the
 /// operators that build it, as indexes among the page's streams parsed joined.
-fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
+pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     if streams.iter().any(|s| s.read != Read::Whole) {
@@ -315,7 +315,7 @@ fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
 
 /// Moves paths `moves` (index into `paths` → points down) by rewriting their coordinates, in the
 /// space each was drawn in, so a stroke's width and a clip stay as they were.
-fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath], moves: &BTreeMap<usize, f64>) -> Result<(), EditError> {
+pub(super) fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath], moves: &BTreeMap<usize, f64>) -> Result<(), EditError> {
     if moves.is_empty() {
         return Ok(());
     }

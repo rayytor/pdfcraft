@@ -49,6 +49,8 @@ mod interp;
 mod lines;
 mod push;
 mod rewrite;
+mod wrap;
+pub use wrap::{PageLayout, make_room, page_layout, restore_layout, wrap_around_added};
 
 /// The paragraphs `lines` (read from `page` of `doc`) make, judging each row that ends early by
 /// what the page draws beside it ([`group_blocks_around`]). `lines` must be [`text_lines`] of
@@ -124,7 +126,7 @@ pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, replace_line, rewrit
 pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
 use rewrite::{coincident_ops, rewrite_block_from, rewrite_block_unchecked};
 pub(crate) use rewrite::{installed_fonts, note_substitute, set_standard_font};
-pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks};
+pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks, translate_shows};
 
 /// One line of existing text.
 #[derive(Clone, Debug, PartialEq)]

@@ -1554,9 +1554,19 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     if indexes.is_empty() {
         return Ok(());
     }
+    let selected = paragraph_ops(doc, page, indexes, true)?;
+    translate_shows(doc, page, &selected.into_iter().map(|op| (op, offset)).collect())
+}
+
+/// [`translate_blocks`] for single operators: each of `moves` (an operator's index among the
+/// page's streams parsed joined, and how far it moves in user space) is moved on its own, so rows
+/// of one paragraph can move apart (Dokuman: text making room for a picture, `text/wrap.rs`).
+pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::collections::BTreeMap<usize, [f64; 2]>) -> Result<(), EditError> {
+    if moves.is_empty() {
+        return Ok(());
+    }
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
-    let selected = paragraph_ops(doc, page, indexes, true)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let fonts = res.get(b"Font").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let pieces = joined(&streams);
@@ -1566,7 +1576,8 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     // Keep full precision: a tiny rounded text-space change can be magnified by a CTM,
     // and restoring rise/spacing must not alter following unselected text.
     let n = Object::Real;
-    for s in shown.into_iter().filter(|s| selected.contains(&s.op)) {
+    for s in shown.into_iter() {
+        let Some(&offset) = moves.get(&s.op) else { continue };
         if !(0..=3).contains(&s.state.render_mode) {
             return Err(EditError::Invalid("text used as a clipping path cannot be moved in a group".into()));
         }
@@ -1628,7 +1639,7 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     }
     // A line's operators also hold the marked-content operators around its glyphs (an
     // `/ActualText` span); they show nothing and stay as they are.
-    let showing = selected.iter().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)))).count();
+    let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)))).count();
     if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
