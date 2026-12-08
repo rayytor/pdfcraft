@@ -6,16 +6,25 @@ use super::*;
 
 /// A 600 × 800 page showing `content` with font `/T1`, every glyph half an em wide.
 fn page(content: &str) -> Document {
+    page_with(content, None)
+}
+
+/// [`page`], with a second content stream after `content` tagged as an added item, drawing `added`.
+fn page_with(content: &str, added: Option<&str>) -> Document {
     let widths = vec!["500"; 91].join(" ");
-    let objs: Vec<String> = vec![
+    let contents = if added.is_some() { "[4 0 R 6 0 R]" } else { "4 0 R" };
+    let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /T1 5 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {contents} /Resources << /Font << /T1 5 0 R >> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         format!(
             "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Times /FirstChar 32 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding >>"
         ),
     ];
+    if let Some(added) = added {
+        objs.push(format!("<< /PCMark /Added /Length {} >>\nstream\n{added}\nendstream", added.len()));
+    }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -158,4 +167,24 @@ fn a_box_around_the_text_is_refused() {
     let error = text::make_room(&mut doc, 0, &[[60.0, 670.0, 260.0, 690.0]]).unwrap_err().to_string();
     assert!(error.contains("box"), "{error}");
     assert_eq!(shown(&doc), before);
+}
+
+/// A paragraph growing over an added picture (its crop clip and its drawing in a stream of its
+/// own) leaves that stream as it is: before, the clip moved down alone and cut the picture. The
+/// page's own rule under the paragraph still moves.
+#[test]
+fn a_growing_paragraph_leaves_an_added_items_drawing_alone() {
+    let added = "q 72 600 100 44 re W n 0 0 1 rg 72 600 100 44 re f Q";
+    let content = format!("{}0 G 72 540 200 1 re f\n", rows(72.0, 700.0, &FIRST));
+    let mut doc = page_with(&content, Some(added));
+    let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    let draft = format!("{} {}", block.reflow_text, "tttt uuuu vvvv wwww xxxx yyyy zzzz aaab bbbc cccd dddf");
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let p = pdfcraft_model::pages(&doc).into_iter().next().unwrap();
+    let streams = text::content_streams(&doc, &p.dict).unwrap();
+    let last = streams.last().unwrap();
+    assert_eq!(String::from_utf8_lossy(&last.data), added, "the added item's stream is untouched");
+    let own = String::from_utf8_lossy(&streams[0].data).into_owned();
+    assert!(!own.contains("72 596 200 1 re"), "the page's own rule moved down: {own}");
 }

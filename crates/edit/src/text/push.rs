@@ -118,8 +118,15 @@ fn push_below(doc: &mut Document, page: usize, blocks: &[super::TextBlock], bloc
         }
     }
     let paths = page_paths(doc, page)?;
+    // Drawings of added items and marks stay, as their pictures do: an added picture's crop is a
+    // clip path, and moving it alone cut the picture.
+    let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let own =
+        |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
     for (i, p) in paths.iter().enumerate() {
-        if drawn_under(p.rect) {
+        if drawn_under(p.rect) && p.ops.iter().all(own) {
             found.push((Thing::Path(i), p.rect));
         }
     }
