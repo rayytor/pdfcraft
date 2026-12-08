@@ -17,6 +17,8 @@ mod justified_subsets;
 mod kept_positions;
 #[path = "lesson_books_tests.rs"]
 mod lesson_books;
+#[path = "make_room_tests.rs"]
+mod make_room;
 #[path = "page_furniture_tests.rs"]
 mod page_furniture;
 #[path = "space_indent_tests.rs"]
@@ -25,8 +27,6 @@ mod space_indent;
 mod word_gap;
 #[path = "wrap_around_tests.rs"]
 mod wrap_around;
-#[path = "make_room_tests.rs"]
-mod make_room;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.

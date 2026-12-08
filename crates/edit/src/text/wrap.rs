@@ -233,7 +233,8 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     let crop = p.crop(doc);
     let page_area = (crop[2] - crop[0]) * (crop[3] - crop[1]);
     let background = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]) > page_area * BACKGROUND_SHARE;
-    let inside_picture = |r: [f64; 4]| pictures.iter().any(|p| r[0] >= p[0] - NEAR && r[1] >= p[1] - NEAR && r[2] <= p[2] + NEAR && r[3] <= p[3] + NEAR);
+    let inside_picture =
+        |r: [f64; 4]| pictures.iter().any(|p| r[0] >= p[0] - NEAR && r[1] >= p[1] - NEAR && r[2] <= p[2] + NEAR && r[3] <= p[3] + NEAR);
     let crosses = |r: [f64; 4]| in_column(r) && r[3] > split && r[1] < top - 0.01;
 
     let mut items: Vec<(Item, [f64; 4])> = Vec::new();
