@@ -302,3 +302,28 @@ fn typing_in_a_row_opening_with_a_wide_space_keeps_its_first_letter() {
     let doc = reopen(&doc);
     assert_eq!(first(&doc).map(|x| (x * 100.0).round()), Some(10200.0), "{:?}", text::text_lines(&doc, 0).unwrap());
 }
+
+/// A bullet drawn a point higher than its row's words (its own font sets it there): words typed
+/// into the first row push its last word down to the second row, on the second row's baseline,
+/// not a point lower as the first row's words were below the bullet.
+#[test]
+fn a_word_wrapped_from_a_row_with_a_raised_bullet_sits_on_the_next_rows_baseline() {
+    let content = "BT /T1 7 Tf 1 0 0 1 72 701 Tm (o) Tj /T1 10 Tf 1 0 0 1 80 700 Tm (We validate our tracing techniques in) Tj \
+                   1 0 0 1 80 688 Tm (an implementation based on the engine.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 2, "{block:?}");
+    let draft = block.editor_text.replacen("validate", "validate all of", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let bullet = lines.iter().find(|l| l.text.trim() == "o").expect("the bullet");
+    assert!((bullet.baseline()[1] - 701.0).abs() < 0.01, "{lines:?}");
+    // The rows below the first keep the source's 12 pt step from the words' baseline.
+    for l in lines.iter().filter(|l| l.baseline()[1] < 695.0) {
+        let below = 700.0 - l.baseline()[1];
+        assert!((below / 12.0 - (below / 12.0).round()).abs() < 0.001, "{lines:?}");
+    }
+    let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(words(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), words(&draft));
+}

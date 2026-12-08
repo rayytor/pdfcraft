@@ -1970,13 +1970,20 @@ fn exact_rows(
         .collect()
 }
 
+/// The line a source row's baseline is read from: the one with the most letters, so a bullet
+/// drawn a little higher in its own font does not set the baseline of the row's words.
+fn main_line<'a>(row: &[usize], lines: &'a [TextLine]) -> Option<&'a TextLine> {
+    let letters = |l: &TextLine| l.text.chars().filter(|c| !c.is_whitespace()).count();
+    row.iter().filter_map(|i| lines.get(*i)).rev().max_by_key(|l| letters(l))
+}
+
 /// How far each of the block's lines sits above (or below) its source row's baseline, that of the
-/// row's first line, for lines drawn raised or lowered by their own position rather than a text
-/// rise (a superscript, a degree sign): less than the height of the row's first line.
+/// row's main line, for lines drawn raised or lowered by their own position rather than a text
+/// rise (a superscript, a degree sign, a bullet): less than the height of the row's main line.
 fn raised_lines(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
     let mut out = HashMap::new();
     for row in &block.rows {
-        let Some(anchor) = row.first().and_then(|i| lines.get(*i)) else { continue };
+        let Some(anchor) = main_line(row, lines) else { continue };
         for i in row {
             let Some(line) = lines.get(*i) else { continue };
             let up = line.origin.baseline - anchor.origin.baseline;
@@ -2615,8 +2622,7 @@ pub(crate) fn rewrite_styled_block(
         .rows
         .windows(2)
         .filter_map(|rows| {
-            let a = rows[0].first().and_then(|i| lines.get(*i))?;
-            let b = rows[1].first().and_then(|i| lines.get(*i))?;
+            let (a, b) = (main_line(&rows[0], lines)?, main_line(&rows[1], lines)?);
             Some((a.origin.baseline - b.origin.baseline).abs())
         })
         .rfind(|v| *v > 0.0)
@@ -2635,14 +2641,14 @@ pub(crate) fn rewrite_styled_block(
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
     let raised = raised_lines(block, lines);
-    let mut baseline = first.origin.baseline;
+    let mut baseline = block.rows.first().and_then(|r| main_line(r, lines)).unwrap_or(first).origin.baseline;
     for (row_index, row) in rows.iter().enumerate() {
         let anchor = block.rows.get(row_index).and_then(|r| r.first()).and_then(|i| lines.get(*i));
         if style.line_spacing.is_none()
             && style.size.is_none()
-            && let Some(anchor) = anchor
+            && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
-            baseline = anchor.origin.baseline;
+            baseline = main.origin.baseline;
         }
         let anchor = anchor.unwrap_or(first);
         if kept.get(row_index).copied().unwrap_or(false) {
