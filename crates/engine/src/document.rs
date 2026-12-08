@@ -71,11 +71,11 @@ pub struct Document {
     pub(crate) fonts_stale: bool,
     /// The working file a content edit wrote last (`bytes`, while it is that file) and the
     /// original bytes it was written from: what [`Self::spare`] is made of when it is replaced.
-    pub(crate) written_from: Option<(std::sync::Weak<Vec<u8>>, std::sync::Weak<Vec<u8>>)>,
+    pub(crate) written_from: Option<(FileRef, FileRef)>,
     /// A working file no longer shown, kept to write the next one into (it begins with the same
     /// original bytes, given here, so only the edits are written again): on a large file that
     /// saves copying the original for each typed letter. See `write_incremental_reusing`.
-    pub(crate) spare: Option<(std::sync::Weak<Vec<u8>>, Arc<Vec<u8>>)>,
+    pub(crate) spare: Option<Spare>,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
     pub xfa_warnings: Vec<String>,
@@ -1084,3 +1084,10 @@ pub(crate) fn shown_under_redactions(
     }
     Ok(())
 }
+
+/// A file's bytes, without keeping them (see [`Document::written_from`]).
+pub(crate) type FileRef = std::sync::Weak<Vec<u8>>;
+
+/// A working file kept to write the next one into, with the original it begins with (see
+/// [`Document::spare`]).
+pub(crate) type Spare = (FileRef, Arc<Vec<u8>>);

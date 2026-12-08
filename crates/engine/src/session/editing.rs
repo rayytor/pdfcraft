@@ -680,7 +680,7 @@ impl Session {
 
     /// The spare working file (`spare`, see [`Document::spare`]) if it was written from
     /// `original`; it is taken either way (one written from other bytes is of no use).
-    pub(super) fn spare_for(spare: &mut Option<(std::sync::Weak<Vec<u8>>, Arc<Vec<u8>>)>, original: &Arc<Vec<u8>>) -> Option<Arc<Vec<u8>>> {
+    pub(super) fn spare_for(spare: &mut Option<crate::document::Spare>, original: &Arc<Vec<u8>>) -> Option<Arc<Vec<u8>>> {
         let (from, file) = spare.take()?;
         (std::sync::Weak::as_ptr(&from) == Arc::as_ptr(original)).then_some(file)
     }
