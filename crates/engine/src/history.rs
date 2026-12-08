@@ -186,6 +186,22 @@ impl Editor {
         }
         Ok(blocks)
     }
+
+    /// The cached text blocks on `page` of `of` (a state of this document, such as one in the
+    /// history), if those are the ones cached.
+    pub(crate) fn cached_text_blocks(&self, of: &pdfcraft_cos::Document, page: usize) -> Option<Arc<Vec<pdfcraft_edit::TextBlock>>> {
+        let cache = self.text_blocks.0.lock().ok()?;
+        let (state, p, blocks) = cache.as_ref()?;
+        (*p == page && state.matches(of)).then(|| blocks.clone())
+    }
+
+    /// Caches `blocks`, the text blocks on `page` of the document state `state` (worked out away
+    /// from the editor, by a [`crate::ContentJob`]).
+    pub(crate) fn remember_text_blocks(&self, state: pdfcraft_cos::ReadState, page: usize, blocks: Arc<Vec<pdfcraft_edit::TextBlock>>) {
+        if let Ok(mut cache) = self.text_blocks.0.lock() {
+            *cache = Some((state, page, blocks));
+        }
+    }
 }
 
 /// What an edit is called in the Edit menu and in the history ("Undo Rotate pages"), in two parts:

@@ -49,6 +49,10 @@ pub struct ContentJob {
     highlight: bool,
     /// A working file to write the new one into, see [`crate::Document::spare`].
     spare: Option<Arc<Vec<u8>>>,
+    /// The base's text blocks on a page, when the editor had them cached (otherwise the job
+    /// works them out, and the editor caches what it found when the job is finished).
+    blocks: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
+    learned: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
 }
 
 /// What a [`ContentJob`] worked out, to hand to [`Session::finish_content_job`].
@@ -58,6 +62,8 @@ pub struct ContentWork {
     generation: u64,
     depth: usize,
     result: Result<Option<Worked>, EditError>,
+    /// Text blocks of the base the job worked out, for the editor's cache.
+    learned: Option<(pdfcraft_cos::ReadState, usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
 }
 
 /// What a job worked out.
@@ -135,6 +141,10 @@ impl Session {
             },
         };
         let spare = Self::spare_for(&mut doc.spare, base.bytes());
+        let blocks = edits.iter().find_map(|edit| match edit {
+            Edit::EditTextBlock { page, .. } => editor.cached_text_blocks(&base, *page).map(|b| (*page, b)),
+            _ => None,
+        });
         Some(ContentJob {
             id,
             kind,
@@ -148,6 +158,8 @@ impl Session {
             today,
             highlight,
             spare,
+            blocks,
+            learned: None,
         })
     }
 
@@ -156,6 +168,11 @@ impl Session {
     /// [`Session::apply`]; the document is then as it was.
     pub fn finish_content_job(&mut self, id: DocId, work: ContentWork) -> Result<JobDone, EditError> {
         let doc = self.doc_mut(id)?;
+        if let (Some(editor), Some((state, page, blocks))) = (doc.editor.as_ref(), work.learned.clone())
+            && work.id == id
+        {
+            editor.remember_text_blocks(state, page, blocks);
+        }
         let unchanged = work.id == id
             && doc.generation == work.generation
             && doc.editor.as_ref().is_some_and(|e| e.undo.len() == work.depth)
@@ -237,7 +254,8 @@ impl ContentJob {
     /// Works the edit out: the slow part, needing nothing from the session.
     pub fn run(mut self) -> ContentWork {
         let result = self.work();
-        ContentWork { id: self.id, kind: self.kind, generation: self.generation, depth: self.depth, result }
+        let learned = self.learned.take().map(|(page, blocks)| (self.base.read_state(), page, blocks));
+        ContentWork { id: self.id, kind: self.kind, generation: self.generation, depth: self.depth, result, learned }
     }
 
     fn work(&mut self) -> Result<Option<Worked>, EditError> {
@@ -264,8 +282,8 @@ impl ContentJob {
         cx.highlight = self.highlight;
         cx.today = self.today;
         let mut next = self.base.clone();
-        guard(|| run_edit(&mut next, &edit, &mut cx))
-            .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
+        let r = guard(|| run_edit(&mut next, &edit, &mut cx));
+        r.unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
             .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
@@ -274,13 +292,14 @@ impl ContentJob {
 
     /// As `prepare_ocr_text_edit` on the base: a rewrite of invisible OCR text also covers the
     /// scanned words. `None` for a draft that leaves them as they are (no edit to make).
-    fn prepare_ocr(&self, edit: Edit) -> Option<Edit> {
+    fn prepare_ocr(&mut self, edit: Edit) -> Option<Edit> {
         Some(match edit {
             Edit::EditTextBlock { page, block, text, mut style } => {
                 let plain = pdfcraft_edit::BlockStyle { push_below: false, ..style.clone() } == pdfcraft_edit::BlockStyle::default();
                 if style.cover.is_none()
+                    && page < self.pages.len()
+                    && let Some(b) = self.base_blocks(page).and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
                     && let Some(info) = self.pages.get(page)
-                    && let Some(b) = pdfcraft_edit::text_blocks(&self.base, page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
                     && let Some((paper, ink)) = guard(|| scan_colours::sample(&self.base, info, page, &b)).ok().flatten()
                 {
                     style.cover = Some(paper);
@@ -294,6 +313,21 @@ impl ContentJob {
             }
             other => other,
         })
+    }
+}
+
+impl ContentJob {
+    /// The base's text blocks on `page`: as the editor had them cached, or worked out (and kept
+    /// for the editor's cache).
+    fn base_blocks(&mut self, page: usize) -> Option<Arc<Vec<pdfcraft_edit::TextBlock>>> {
+        for (p, blocks) in self.blocks.iter().chain(self.learned.iter()) {
+            if *p == page {
+                return Some(blocks.clone());
+            }
+        }
+        let blocks = Arc::new(pdfcraft_edit::text_blocks(&self.base, page).ok()?);
+        self.learned = Some((page, blocks.clone()));
+        Some(blocks)
     }
 }
 
