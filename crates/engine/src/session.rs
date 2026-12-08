@@ -19,10 +19,13 @@ use crate::{
     xfa_sync_datasets,
 };
 
+mod background;
 mod editing;
 mod files;
 mod save;
 mod view;
+
+pub use background::{ContentJob, ContentWork, JobDone};
 
 #[derive(Default)]
 pub struct Session {

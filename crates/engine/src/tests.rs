@@ -15619,3 +15619,87 @@ fn text_makes_room_for_an_added_picture_and_gets_it_back() {
     s.apply(id, Edit::WrapText { page: 0, base: None, around: vec![0], beside: Vec::new() }).unwrap();
     assert_eq!(covered(&s, lower), 0);
 }
+
+/// A content job runs on another thread, then the session takes its result.
+fn run_job(s: &mut Session, id: DocId, edits: Vec<Edit>, replace: bool) -> Result<crate::JobDone, EditError> {
+    let job = s.content_job(id, edits, replace).expect("a paragraph rewrite is packed");
+    let work = std::thread::spawn(move || job.run()).join().unwrap();
+    s.finish_content_job(id, work)
+}
+
+/// Typing through content jobs leaves the document exactly as typing through `apply`,
+/// `replace_last` and `undo` does: the same text, history, unsaved state and saved file, and
+/// undo and redo work the same after it.
+#[test]
+fn a_content_job_edits_as_apply_replace_last_and_undo_do() {
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let text = |s: &Session, id| s.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text.clone();
+    let (mut a, ia) = session_with(2);
+    let (mut b, ib) = session_with(2);
+    a.apply(ia, edit("Page 12")).unwrap();
+    assert_eq!(run_job(&mut b, ib, vec![edit("Page 12")], false).unwrap(), crate::JobDone::Applied(0));
+    a.replace_last(ia, edit("Page 123")).unwrap();
+    assert_eq!(run_job(&mut b, ib, vec![edit("Page 123")], true).unwrap(), crate::JobDone::Applied(0));
+    for (s, id) in [(&a, ia), (&b, ib)] {
+        assert_eq!(text(s, id), "Page 123");
+        let d = s.get(id).unwrap();
+        assert_eq!(d.undo_depth(), 1, "one step for both drafts");
+        assert!(d.dirty);
+    }
+    let (sa, sb) = (a.save_bytes(ia).unwrap(), b.save_bytes(ib).unwrap());
+    let reopened = b.open("saved.pdf", None, sb.clone(), None).unwrap();
+    assert_eq!(b.get(reopened).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text, "Page 123");
+    assert_eq!(sa.len(), sb.len(), "the same file is saved");
+    // The page is drawn the same from both working files, and the job's working file is shown.
+    let draw = |s: &Session, id| {
+        let doc = s.get(id).unwrap();
+        assert!(Arc::ptr_eq(&doc.display, &doc.bytes));
+        let mut renderer = pdfcraft_render::PageRenderer::new(doc.display.clone(), doc.config.clone());
+        renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() }).rgba.to_vec()
+    };
+    assert_eq!(draw(&a, ia), draw(&b, ib));
+    assert_eq!(a.get(ia).unwrap().bytes.len(), b.get(ib).unwrap().bytes.len());
+    // Typed back to what the page had: the visit's edit is taken back, as by undo.
+    a.undo(ia).unwrap();
+    assert_eq!(run_job(&mut b, ib, Vec::new(), true).unwrap(), crate::JobDone::TakenBack);
+    for (s, id) in [(&a, ia), (&b, ib)] {
+        assert_eq!(text(s, id), "Page 1");
+        assert!(!s.get(id).unwrap().dirty, "back to the file as opened");
+        assert_eq!(s.get(id).unwrap().undo_depth(), 0);
+    }
+    b.redo(ib).unwrap();
+    assert_eq!(text(&b, ib), "Page 123", "the taken-back edit can be redone");
+    b.undo(ib).unwrap();
+    assert_eq!(text(&b, ib), "Page 1");
+}
+
+/// The first of a job's edits that succeeds is kept; when none does, the last one's error comes
+/// back and the document is as it was.
+#[test]
+fn a_content_job_keeps_the_first_edit_that_succeeds() {
+    let edit = |block: usize, text: &str| Edit::EditTextBlock { page: 0, block, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let (mut s, id) = session_with(1);
+    assert_eq!(run_job(&mut s, id, vec![edit(7, "x"), edit(0, "Page 9")], false).unwrap(), crate::JobDone::Applied(1));
+    assert_eq!(s.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text, "Page 9");
+    let generation = s.get(id).unwrap().generation;
+    assert!(run_job(&mut s, id, vec![edit(7, "x")], true).is_err());
+    assert_eq!(s.get(id).unwrap().generation, generation, "a refused draft changes nothing");
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+    assert_eq!(s.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text, "Page 9");
+}
+
+/// A job whose document changed while it ran is not put in place: nothing changes, and the
+/// caller is told to edit as usual. Edits other than paragraph rewrites are not packed.
+#[test]
+fn a_content_job_for_a_changed_document_is_done_again() {
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let (mut s, id) = session_with(2);
+    let job = s.content_job(id, vec![edit("Page 7")], false).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+    let work = job.run();
+    assert_eq!(s.finish_content_job(id, work).unwrap(), crate::JobDone::Again);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1, "only the rotation");
+    assert_eq!(s.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text, "Page 1");
+    assert!(s.content_job(id, vec![Edit::RotatePages { pages: vec![0], degrees: 90 }], false).is_none());
+    assert!(s.content_job(id, vec![edit("Page 7")], true).is_none(), "the last edit is no edit of page content");
+}

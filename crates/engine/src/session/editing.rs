@@ -111,7 +111,7 @@ fn icon_changed(previous: &pdfcraft_cos::Document, restored: &pdfcraft_cos::Docu
     false
 }
 
-fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restored: &pdfcraft_cos::Document) {
+pub(super) fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restored: &pdfcraft_cos::Document) {
     if let Ok(mut runtime) = doc.js_runtime.lock() {
         let mut budget = 250_000;
         runtime.retire_changed_icons(|id| {
@@ -668,17 +668,25 @@ impl Session {
         // as it is, without going through every page's comments and every field again (tens of
         // milliseconds per typed letter on a long document). Signatures and XFA forms (whose data
         // a content edit may write) are looked at again as before.
-        let plain = Arc::ptr_eq(&doc.display, &doc.bytes) && doc.signatures.is_empty() && doc.info.xfa.is_none();
+        let plain = Self::shows_working(doc);
         Self::release_working(doc);
         sync_xfa_state(doc);
-        let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
-        let bytes = if editor.cos.is_modified() {
-            Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
-        } else {
-            editor.cos.bytes().clone()
-        };
-        // The edit must still leave a file the viewer can open; anything else rolls back above.
-        pdfcraft_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))?;
+        let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
+        let bytes = content_bytes(&editor.cos, doc.password.as_deref(), doc.info.pages.len())?;
+        Self::install_content(doc, bytes, edit, plain);
+        Ok(())
+    }
+
+    /// Whether the document shows its working file as it is: no display copy for annotations or
+    /// form fields, no signatures, no XFA form (see [`Self::refresh_content`]).
+    pub(super) fn shows_working(doc: &Document) -> bool {
+        Arc::ptr_eq(&doc.display, &doc.bytes) && doc.signatures.is_empty() && doc.info.xfa.is_none()
+    }
+
+    /// The second half of [`Self::refresh_content`], once the working file is released and the new
+    /// one, `bytes`, is written and checked: the derived lists, the display copy and the renderer.
+    pub(super) fn install_content(doc: &mut Document, bytes: Arc<Vec<u8>>, edit: Option<&Edit>, plain: bool) {
+        let Some(editor) = doc.editor.as_mut() else { return };
         let (touches_added, touches_marks) = Self::content_refresh_lists(edit);
         if touches_added || touches_marks {
             doc.marker_scan = OnceLock::new();
@@ -690,7 +698,6 @@ impl Session {
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         doc.bytes = bytes;
         doc.fonts_stale = true;
-        Ok(())
     }
 
     /// Let go of the working file before the next one is written (gap 13). The working file is
@@ -787,9 +794,23 @@ impl Session {
     }
 }
 
+/// The working file of `cos` after a content edit (or its undo), checked to open with `password`
+/// and to have `pages` pages: the original with the edit appended. Needs nothing but `cos`, so it
+/// can be worked out on another thread (see [`crate::ContentJob`]).
+pub(super) fn content_bytes(cos: &pdfcraft_cos::Document, password: Option<&str>, pages: usize) -> Result<Arc<Vec<u8>>, EditError> {
+    let bytes = if cos.is_modified() {
+        Arc::new(write_incremental(cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
+    } else {
+        cos.bytes().clone()
+    };
+    // The edit must still leave a file the viewer can open; anything else rolls back.
+    pdfcraft_render::check_pages(bytes.clone(), password, pages).map_err(|e| EditError::Reopen(e.to_string()))?;
+    Ok(bytes)
+}
+
 /// Hand on what an edit's XFA scripts showed or asked for (`out`), and when one of them ran away,
 /// turn the form's scripts off and say so.
-fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
+pub(super) fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
     doc.js_output.append(out);
     if ran_away {
         doc.xfa_template = None;
