@@ -36,6 +36,9 @@ const MIN_ROWS_LOST: f64 = 0.5;
 /// Things in the paragraph's row no farther from it (or from each other) than this many rows are
 /// drawn with it: a list item's number and the line after it.
 const ROW_REACH: f64 = 1.5;
+/// Things in an emptied paragraph's row no farther from it than this many rows keep the row open:
+/// a list item's number, with the line between it and the sentence already deleted.
+const ROW_KEPT_REACH: f64 = 4.0;
 /// At most this many drawn paths are looked at on one page.
 const MAX_PATHS: usize = 20_000;
 
@@ -73,6 +76,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         None
     };
     if let Some(rise) = rise.filter(|_| style.flow_around.is_empty()) {
+        let emptied = EmptiedRows::load(doc, page)?;
         // The paragraph is rewritten first: what moves up would lie on its old rows, and the page
         // could not be told apart into paragraphs.
         let mut work;
@@ -87,8 +91,12 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
                 rewrite_block_unchecked(&mut work, page, block, text, &plain)?
             }
         };
-        let now = text_blocks(&work, page)?;
-        move_below(&mut work, page, &now, None, &shape, rise)?;
+        if rise == Move::Closed {
+            emptied.settle(&mut work, page, Some(shape))?;
+        } else {
+            let now = text_blocks(&work, page)?;
+            move_below(&mut work, page, &now, None, &shape, rise)?;
+        }
         *doc = work;
         return Ok(edit);
     }
@@ -117,6 +125,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
 }
 
 /// The edited paragraph as it was before the edit: its box and the height of one of its rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
     rect: [f64; 4],
     row: f64,
@@ -147,6 +156,9 @@ enum Thing {
 /// Moves what lies under a paragraph (`shape`, as it was before its edit) down or up, as `change`
 /// says. `blocks` are the page's paragraphs as `doc` has them; `skip` is the edited one among
 /// them, when it still lies where `shape` says.
+///
+/// Gives how far up things moved (0 when nothing lies under it), or `None` for a [`Move::Closed`]
+/// that moved nothing because something is still drawn in the paragraph's row.
 fn move_below(
     doc: &mut Document,
     page: usize,
@@ -154,7 +166,7 @@ fn move_below(
     skip: Option<usize>,
     shape: &Shape,
     change: Move,
-) -> Result<(), EditError> {
+) -> Result<Option<f64>, EditError> {
     let [left, bottom, right, top] = shape.rect;
     let row = shape.row;
     // A neighbour's box may reach a little into the paragraph's (descenders, tight leading).
@@ -200,7 +212,7 @@ fn move_below(
     // What is drawn in the paragraph's row beside it belongs to it: under a numbered item, the
     // numbers of the items below move with their items.
     if change == Move::Closed && row_mates(&all, shape, false).is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let (left, right) = row_mates(&all, shape, true).map_or((left, right), |[l, r]| (left.min(l), right.max(r)));
     let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(_, r, _)| under(*r)).map(|(t, r, _)| (*t, *r)).collect();
@@ -247,7 +259,7 @@ fn move_below(
             .collect::<Result<Vec<_>, _>>()?;
         translate_blocks(doc, page, &found, [0.0, -f64::from_bits(shift)])?;
     }
-    Ok(())
+    Ok(Some(shifts.first().map_or(0.0, |(_, s)| -s)))
 }
 
 /// The page's furniture, by index in `blocks`: one-row paragraphs at the foot or head of the page
@@ -290,11 +302,11 @@ pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]
 
 /// The left and right ends of what is drawn in the paragraph's row with it: things of `all` no
 /// taller than a row and a half whose middle lies at the paragraph's height, no farther from it or
-/// from one another than [`ROW_REACH`] rows. With `beside_only`, only things wholly left or right
-/// of the paragraph count (not a rule under its words). `None` when there is nothing.
+/// from one another than [`ROW_KEPT_REACH`] rows. With `beside_only`, only things wholly left or
+/// right of the paragraph count (not a rule under its words), and no farther than [`ROW_REACH`]. `None` when there is nothing.
 fn row_mates(all: &[(Thing, [f64; 4], bool)], shape: &Shape, beside_only: bool) -> Option<[f64; 2]> {
     let [left, bottom, right, top] = shape.rect;
-    let reach = shape.row * ROW_REACH;
+    let reach = shape.row * if beside_only { ROW_REACH } else { ROW_KEPT_REACH };
     let mut rest: Vec<[f64; 4]> = all
         .iter()
         .filter(|(_, r, shown)| {
@@ -398,6 +410,10 @@ pub(super) struct PagePath {
     pub(super) rect: [f64; 4],
     /// Whether it is painted (stroked or filled), not only a clip.
     pub(super) painted: bool,
+    /// The operator that paints it or ends it.
+    pub(super) paint: usize,
+    /// Whether it is also a clipping path.
+    pub(super) clips: bool,
 }
 
 /// The boxes of what `page` draws besides text, in user space: its pictures and grouped artwork,
@@ -422,6 +438,7 @@ pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, E
     let mut ctm = Matrix::IDENTITY;
     let mut saved = Vec::new();
     let mut building: Vec<usize> = Vec::new();
+    let mut clips = false;
     let mut rect = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     let add = |rect: &mut [f64; 4], (x, y): (f64, f64)| {
         *rect = [rect[0].min(x), rect[1].min(y), rect[2].max(x), rect[3].max(y)];
@@ -449,12 +466,13 @@ pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, E
                 }
                 building.push(index);
             }
-            b"W" | b"W*" => {}
+            b"W" | b"W*" => clips = true,
             b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if !building.is_empty() && rect.iter().all(|v| v.is_finite()) && out.len() < MAX_PATHS {
-                    out.push(PagePath { ops: std::mem::take(&mut building), rect, painted: !op.is("n") });
+                    out.push(PagePath { ops: std::mem::take(&mut building), rect, painted: !op.is("n"), paint: index, clips });
                 }
                 building.clear();
+                clips = false;
                 rect = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
             }
             _ => {}
@@ -524,5 +542,138 @@ pub(super) fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
     let contents = rewritten_contents(doc, &streams, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
+/// The page-dictionary key under which the rows emptied on a page are kept (see [`EmptiedRows`]).
+const EMPTIED_KEY: &[u8] = b"PdfCraftEmptied";
+
+/// The places of paragraphs that lost all their text while something else was still drawn in
+/// their row (a list item's sentence, deleted before its number and the line of its blank). They
+/// are kept in the page's dictionary, with a mark of the page's content as it was then, so that
+/// the row closes once the last thing in it is deleted too: by emptying another paragraph of the
+/// row or deleting a drawing ([`delete_drawing`]). Any other change to the page's content between
+/// two deletions forgets them: nothing tells where those places are afterwards.
+struct EmptiedRows(Vec<Shape>);
+
+impl EmptiedRows {
+    fn mark(doc: &Document, page: usize) -> Result<i64, EditError> {
+        use std::hash::{Hash, Hasher};
+        let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        joined(&streams).data().hash(&mut hasher);
+        Ok(hasher.finish() as i64)
+    }
+
+    /// The places kept on `page`, if its content is still as it was when they were written.
+    /// Call before the deletion; [`settle`](Self::settle) after it.
+    fn load(doc: &Document, page: usize) -> Result<Self, EditError> {
+        let kept = match page_dict(doc, page)?.dict.get(EMPTIED_KEY) {
+            Some(Object::Array(a)) => a.clone(),
+            _ => return Ok(Self(Vec::new())),
+        };
+        let numbers: Vec<f64> = kept.iter().skip(1).filter_map(Object::as_f64).collect();
+        if kept.first() != Some(&Object::Int(Self::mark(doc, page)?)) || numbers.len() + 1 != kept.len() || !numbers.iter().all(|v| v.is_finite()) {
+            return Ok(Self(Vec::new()));
+        }
+        Ok(Self(numbers.as_chunks::<5>().0.iter().map(|[a, b, c, d, row]| Shape { rect: [*a, *b, *c, *d], row: row.max(1.0) }).collect()))
+    }
+
+    /// After a deletion on `page` (`new`: the place of a paragraph it emptied): every row that has
+    /// nothing drawn in it any more closes, what lies under it moving up into its place; the
+    /// others are written back for the next deletion.
+    fn settle(mut self, doc: &mut Document, page: usize, new: Option<Shape>) -> Result<(), EditError> {
+        self.0.extend(new);
+        // Places at one height are one row: a sentence and its number.
+        self.0.sort_by(|a, b| b.rect[3].total_cmp(&a.rect[3]));
+        let mut rows: Vec<Shape> = Vec::new();
+        for s in self.0 {
+            match rows.last_mut() {
+                Some(r) if (s.rect[1] + s.rect[3]) / 2.0 > r.rect[1] => {
+                    r.rect = [r.rect[0].min(s.rect[0]), r.rect[1].min(s.rect[1]), r.rect[2].max(s.rect[2]), r.rect[3].max(s.rect[3])];
+                    r.row = r.row.max(s.row);
+                }
+                _ => rows.push(s),
+            }
+        }
+        let mut kept: Vec<Shape> = Vec::new();
+        let mut risen = 0.0;
+        for mut row in rows {
+            // Rows above this one that closed took it up with them.
+            row.rect[1] += risen;
+            row.rect[3] += risen;
+            let blocks = text_blocks(doc, page)?;
+            match move_below(doc, page, &blocks, None, &row, Move::Closed)? {
+                Some(rise) => risen += rise,
+                None => kept.push(row),
+            }
+        }
+        let obj = page_dict(doc, page)?.obj;
+        if kept.is_empty() {
+            if page_dict(doc, page)?.dict.get(EMPTIED_KEY).is_some() {
+                doc.update_dict(obj, |d| {
+                    d.remove(EMPTIED_KEY);
+                })?;
+            }
+            return Ok(());
+        }
+        let mut out = vec![Object::Int(Self::mark(doc, page)?)];
+        out.extend(kept.iter().flat_map(|s| s.rect.into_iter().chain([s.row])).map(Object::Real));
+        doc.update_dict(obj, |d| d.set(EMPTIED_KEY.to_vec(), Object::Array(out)))?;
+        Ok(())
+    }
+}
+
+/// A shape `page`'s own content paints: a line, a box, a curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageDrawing {
+    /// Its box in user space. A straight line's box has no height or no width.
+    pub rect: [f64; 4],
+}
+
+/// The painted paths of `page`'s own content (not those of added items and marks, nor of forms),
+/// each as its index in [`page_paths`].
+fn own_drawings(doc: &Document, page: usize, paths: &[PagePath]) -> Result<Vec<usize>, EditError> {
+    let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let own =
+        |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
+    Ok(paths.iter().enumerate().filter(|(_, p)| p.painted && p.ops.iter().all(own) && own(&p.paint)).map(|(i, _)| i).collect())
+}
+
+/// The shapes `page` draws besides text and pictures, in drawing order: what [`delete_drawing`]
+/// can delete.
+pub fn page_drawings(doc: &Document, page: usize) -> Result<Vec<PageDrawing>, EditError> {
+    let paths = page_paths(doc, page)?;
+    Ok(own_drawings(doc, page, &paths)?.into_iter().map(|i| PageDrawing { rect: paths[i].rect }).collect())
+}
+
+/// Deletes drawing `index` (from [`page_drawings`]) of `page`. A shape that also clips what is
+/// drawn after it stops being painted and goes on clipping. If it was the last thing in a row
+/// whose text was deleted before, what lies under the row moves up into its place.
+pub fn delete_drawing(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
+    let mut work = doc.clone();
+    let emptied = EmptiedRows::load(&work, page)?;
+    let paths = page_paths(&work, page)?;
+    let path = own_drawings(&work, page, &paths)?
+        .get(index)
+        .map(|i| &paths[*i])
+        .ok_or_else(|| EditError::Invalid(format!("page {} has no drawing {}", page + 1, index + 1)))?;
+    let p = page_dict(&work, page)?;
+    let streams = content_streams(&work, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let data = splice(&pieces, &ops, |i| {
+        if i == path.paint {
+            (if path.clips { vec![Op::new("n", Vec::new())] } else { Vec::new() }, false)
+        } else {
+            (Vec::new(), path.clips || !path.ops.contains(&i))
+        }
+    });
+    let contents = rewritten_contents(&mut work, &streams, data)?;
+    work.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    emptied.settle(&mut work, page, None)?;
+    *doc = work;
     Ok(())
 }

@@ -15639,6 +15639,94 @@ fn an_item_that_loses_a_row_pulls_up_the_number_and_line_of_the_next() {
     }
 }
 
+fn empty_block(doc: &mut Document, start: &str) {
+    let block = text::text_blocks(doc, 0).unwrap().iter().position(|b| b.text.starts_with(start)).unwrap_or_else(|| panic!("no paragraph {start}"));
+    text::rewrite_block(doc, 0, block, Some(""), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+}
+
+/// A drawn line is deleted on its own, and nothing else changes.
+#[test]
+fn a_drawing_is_deleted_and_the_rest_stays() {
+    let mut doc = items_page();
+    let (first, two, third) = (push_rect(&doc, "First"), push_rect(&doc, "2"), push_rect(&doc, "Third"));
+    let drawings = text::page_drawings(&doc, 0).unwrap();
+    assert_eq!(
+        drawings.iter().map(|d| d.rect).collect::<Vec<_>>(),
+        [[86.0, 699.0, 110.0, 699.0], [86.0, 669.0, 110.0, 669.0], [86.0, 625.0, 110.0, 625.0]]
+    );
+    text::delete_drawing(&mut doc, 0, 1).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        assert_eq!(text::page_drawings(d, 0).unwrap().iter().map(|d| d.rect).collect::<Vec<_>>(), [drawings[0].rect, drawings[2].rect]);
+        assert_eq!((push_rect(d, "First"), push_rect(d, "2"), push_rect(d, "Third")), (first, two, third));
+    }
+    assert!(text::delete_drawing(&mut doc, 0, 2).is_err());
+}
+
+/// A shape that also clips goes on clipping when it is deleted: only its paint is taken away.
+#[test]
+fn a_deleted_drawing_that_clips_keeps_clipping() {
+    let mut doc = text_page("q 60 610 400 110 re W f BT /F1 12 Tf 72 640 Td (Clipped) Tj ET Q");
+    assert_eq!(text::page_drawings(&doc, 0).unwrap().len(), 1);
+    text::delete_drawing(&mut doc, 0, 0).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&reopen(&doc), 0)).into_owned();
+    let ops: Vec<String> = pdfcraft_content::parse(content.as_bytes()).ops.iter().map(|o| String::from_utf8_lossy(&o.op).into_owned()).collect();
+    assert_eq!(ops[..4], ["q", "re", "W", "n"], "{content}");
+    assert!(text::page_drawings(&doc, 0).unwrap().is_empty());
+}
+
+/// Dokuman, a lesson book's "2 ____ Kevin writes…": the row closes when the last of its three
+/// things is deleted, whichever that is, and the items under it move up into its place.
+#[test]
+fn a_row_closes_when_the_last_thing_in_it_is_deleted() {
+    for order in [["sentence", "number", "line"], ["line", "sentence", "number"], ["number", "line", "sentence"]] {
+        let mut doc = items_page();
+        let (one, two, three, second, third) =
+            (push_rect(&doc, "1"), push_rect(&doc, "2"), push_rect(&doc, "3"), push_rect(&doc, "Second"), push_rect(&doc, "Third"));
+        let rules = page_rules(&doc, 0).unwrap();
+        for (step, what) in order.iter().enumerate() {
+            match *what {
+                "sentence" => empty_block(&mut doc, "First"),
+                "number" => empty_block(&mut doc, "1"),
+                _ => text::delete_drawing(&mut doc, 0, 0).unwrap(),
+            }
+            if step < 2 {
+                assert_eq!((push_rect(&doc, "2"), push_rect(&doc, "Third")), (two, third), "{order:?}: nothing moves after {what}");
+                doc = reopen(&doc);
+            }
+        }
+        for d in [&doc, &reopen(&doc)] {
+            let rise = one[3] - two[3];
+            assert!((push_rect(d, "2")[3] - one[3]).abs() < 0.01, "{order:?}: item 2 is where item 1 was: {:?}", push_rect(d, "2"));
+            assert!((push_rect(d, "Second")[3] - second[3] - rise).abs() < 0.01, "{order:?}: {second:?} -> {:?}", push_rect(d, "Second"));
+            assert!((push_rect(d, "3")[3] - three[3] - rise).abs() < 0.01, "{order:?}");
+            assert!((push_rect(d, "Third")[3] - third[3] - rise).abs() < 0.01, "{order:?}");
+            let now = page_rules(d, 0).unwrap();
+            assert_eq!(now.len(), 2, "{order:?}");
+            assert!(
+                (now[0][1] - rules[1][1] - rise).abs() < 0.01 && (now[1][1] - rules[2][1] - rise).abs() < 0.01,
+                "{order:?}: {rules:?} -> {now:?}"
+            );
+            // (A full save: an incremental one still holds the page as it was between the steps.)
+            let saved = pdfcraft_cos::write_full(d, &SaveOptions::default()).unwrap();
+            assert!(!String::from_utf8_lossy(&saved).contains("PdfCraftEmptied"), "{order:?}: the note of the emptied row is gone");
+        }
+    }
+}
+
+/// The emptied row is forgotten when the page changes in another way before its last thing is
+/// deleted: nothing says where the row is then, so nothing moves.
+#[test]
+fn an_emptied_row_is_forgotten_when_the_page_changes_otherwise() {
+    let mut doc = items_page();
+    empty_block(&mut doc, "First");
+    empty_block(&mut doc, "1");
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("Third")).unwrap();
+    text::rewrite_block(&mut doc, 0, block, Some("Third sentences"), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let (two, third) = (push_rect(&doc, "2"), push_rect(&doc, "Third"));
+    text::delete_drawing(&mut doc, 0, 0).unwrap();
+    assert_eq!((push_rect(&doc, "2"), push_rect(&doc, "Third")), (two, third));
+}
+
 /// A filled box behind the paragraph and the one under it (a card): the paragraph in the card
 /// moves up, the card stays, and so does the heading under the card.
 #[test]
