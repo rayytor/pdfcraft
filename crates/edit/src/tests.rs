@@ -15545,14 +15545,119 @@ fn a_paragraph_that_grows_pushes_what_is_under_it_down() {
 }
 
 #[test]
-fn a_paragraph_that_does_not_grow_moves_nothing() {
+fn a_paragraph_that_keeps_its_rows_moves_nothing() {
     let mut doc = push_page();
     let below = push_rect(&doc, "Below");
     let rule = page_rules(&doc, 0).unwrap();
     let style = text::BlockStyle { push_below: true, ..Default::default() };
-    text::rewrite_block(&mut doc, 0, 0, Some("one two three"), &style).unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some("one two three four five six seven eight nine ten eleven twelve thirteen fourteen sixteen"), &style)
+        .unwrap();
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].rows.len(), 3);
     assert_eq!(push_rect(&doc, "Below"), below);
     assert_eq!(page_rules(&doc, 0).unwrap(), rule);
+}
+
+/// Dokuman's "lines get pushed back": a paragraph that loses rows gives their room to what lies
+/// under it (until 2026-12-09 nothing moved, and the rows left a blank gap).
+#[test]
+fn a_paragraph_that_loses_rows_pulls_what_is_under_it_up() {
+    let mut doc = push_page();
+    let (old, below, beside, footer) = (push_rect(&doc, "one"), push_rect(&doc, "Below"), push_rect(&doc, "Beside"), push_rect(&doc, "Footer"));
+    let rule = page_rules(&doc, 0).unwrap();
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("one two three"), &style).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        let new = push_rect(d, "one");
+        let lost = new[1] - old[1];
+        assert!((lost - 28.0).abs() < 0.01, "two rows fewer: {old:?} -> {new:?}");
+        let moved = push_rect(d, "Below");
+        assert!((moved[3] - below[3] - lost).abs() < 0.01, "the paragraph under it moves up as far: {below:?} -> {moved:?}");
+        let rules = page_rules(d, 0).unwrap();
+        assert!((rules[0][1] - rule[0][1] - lost).abs() < 0.01, "the drawn line moves with it: {rule:?} -> {rules:?}");
+        assert_eq!(push_rect(d, "Beside"), beside, "text beside the column stays");
+        assert_eq!(push_rect(d, "Footer"), footer, "what lies under a wide gap stays");
+    }
+}
+
+/// A paragraph that loses all of its text is gone, and what lay under it takes its place.
+#[test]
+fn an_emptied_paragraph_gives_its_place_to_what_is_under_it() {
+    let mut doc = push_page();
+    let (old, below, footer) = (push_rect(&doc, "one"), push_rect(&doc, "Below"), push_rect(&doc, "Footer"));
+    let rule = page_rules(&doc, 0).unwrap();
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(""), &style).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        assert!(text::text_blocks(d, 0).unwrap().iter().all(|b| !b.text.starts_with("one")));
+        let moved = push_rect(d, "Below");
+        assert!((moved[3] - old[3]).abs() < 0.01, "its top is where the paragraph's was: {old:?}, {below:?} -> {moved:?}");
+        let rules = page_rules(d, 0).unwrap();
+        assert!(((rules[0][1] - rule[0][1]) - (moved[3] - below[3])).abs() < 0.01, "the drawn line moves as far: {rule:?} -> {rules:?}");
+        assert_eq!(push_rect(d, "Footer"), footer);
+    }
+}
+
+/// A numbered list as lesson books draw it: each item's number, the line of a blank to fill in and
+/// its sentence, three things in one row. The second item has two rows.
+fn items_page() -> Document {
+    text_page(concat!(
+        "BT /F1 12 Tf 72 700 Td (1) Tj ET 0 0 0 RG 1 w 86 699 m 110 699 l S BT /F1 12 Tf 118 700 Td (First sentence) Tj ET\n",
+        "BT /F1 12 Tf 72 670 Td (2) Tj ET 86 669 m 110 669 l S BT /F1 12 Tf 14 TL 118 670 Td (Second sentence that is) Tj T* (two rows long) Tj ET\n",
+        "BT /F1 12 Tf 72 626 Td (3) Tj ET 86 625 m 110 625 l S BT /F1 12 Tf 118 626 Td (Third sentence) Tj ET\n",
+    ))
+}
+
+/// While its number and its blank's line are still drawn in the row, an emptied sentence closes
+/// nothing: the items below would move onto them.
+#[test]
+fn an_emptied_sentence_beside_its_number_moves_nothing() {
+    let mut doc = items_page();
+    let (two, three, third) = (push_rect(&doc, "2"), push_rect(&doc, "3"), push_rect(&doc, "Third"));
+    let rules = page_rules(&doc, 0).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("First")).unwrap();
+    text::rewrite_block(&mut doc, 0, block, Some(""), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert!(text::text_blocks(&doc, 0).unwrap().iter().all(|b| !b.text.starts_with("First")));
+    assert_eq!((push_rect(&doc, "2"), push_rect(&doc, "3"), push_rect(&doc, "Third")), (two, three, third));
+    assert_eq!(page_rules(&doc, 0).unwrap(), rules);
+}
+
+/// Under an item that loses a row, the next item moves up whole: sentence, number and line.
+#[test]
+fn an_item_that_loses_a_row_pulls_up_the_number_and_line_of_the_next() {
+    let mut doc = items_page();
+    let (one, two, three, third) = (push_rect(&doc, "1"), push_rect(&doc, "2"), push_rect(&doc, "3"), push_rect(&doc, "Third"));
+    let rules = page_rules(&doc, 0).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("Second")).unwrap();
+    text::rewrite_block(&mut doc, 0, block, Some("Second"), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        assert!((push_rect(d, "Third")[1] - third[1] - 14.0).abs() < 0.01, "{third:?} -> {:?}", push_rect(d, "Third"));
+        assert!((push_rect(d, "3")[1] - three[1] - 14.0).abs() < 0.01, "{three:?} -> {:?}", push_rect(d, "3"));
+        assert_eq!((push_rect(d, "1"), push_rect(d, "2")), (one, two));
+        let now = page_rules(d, 0).unwrap();
+        assert_eq!(now[..2], rules[..2], "the lines of the items above stay");
+        assert!((now[2][1] - rules[2][1] - 14.0).abs() < 0.01, "the next item's line moves up: {rules:?} -> {now:?}");
+    }
+}
+
+/// A filled box behind the paragraph and the one under it (a card): the paragraph in the card
+/// moves up, the card stays, and so does the heading under the card.
+#[test]
+fn what_lies_under_the_box_around_a_shortened_paragraph_stays() {
+    let mut doc = text_page(concat!(
+        "0.9 g 60 610 400 110 re f 0 g\n",
+        "BT /F1 12 Tf 14 TL 72 700 Td (one two three four five six seven) Tj T* (eight nine ten eleven twelve) Tj T* (thirteen fourteen fifteen) Tj ET\n",
+        "BT /F1 12 Tf 72 640 Td (Inside the card) Tj ET\n",
+        "BT /F1 12 Tf 72 590 Td (Under the card) Tj ET",
+    ));
+    let (inside, under) = (push_rect(&doc, "Inside"), push_rect(&doc, "Under"));
+    let content = |d: &Document| String::from_utf8_lossy(&page_content_bytes(d, 0)).into_owned();
+    assert!(content(&doc).contains("60 610 400 110 re"));
+    text::rewrite_block(&mut doc, 0, 0, Some("one two three"), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        assert!((push_rect(d, "Inside")[1] - inside[1] - 28.0).abs() < 0.01, "{inside:?} -> {:?}", push_rect(d, "Inside"));
+        assert_eq!(push_rect(d, "Under"), under);
+        assert!(content(d).contains("60 610 400 110 re"), "the card is where it was: {}", content(d));
+    }
 }
 
 #[test]
