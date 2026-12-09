@@ -15799,3 +15799,56 @@ fn a_typed_working_file_is_written_into_the_one_before_last() {
         assert_eq!(reopened_text(doc.bytes.clone()), *text);
     }
 }
+
+/// The pool that draws a content edit's working file shares the decoded pictures of the pools
+/// before it (the working files all begin with the same original): a typed letter or an undo
+/// draws the page without decoding its pictures again, and draws what a fresh reader of the
+/// working file draws.
+#[test]
+fn an_edit_draws_the_page_from_the_pictures_already_decoded() {
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 20, 10);
+        enc.set_color(png::ColorType::Rgb);
+        let px: Vec<u8> = (0..200).flat_map(|i| [(i % 256) as u8, 40, 200]).collect();
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+    }
+    // A file with a picture on its first page.
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("a.pdf", None, Arc::new(fixture(2)), None).unwrap();
+    s.apply(id, Edit::AddImage { page: 0, rect: Some([50.0, 100.0, 150.0, 150.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
+    let with_picture = s.get(id).unwrap().bytes.to_vec();
+
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("b.pdf", None, Arc::new(with_picture), None).unwrap();
+    let draw = |s: &Session| {
+        let doc = s.get(id).unwrap();
+        doc.renderer.set_queue(vec![pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() }]);
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(page) = doc.renderer.try_recv() {
+                assert!(page.error.is_none(), "{:?}", page.error);
+                break page;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the page was not drawn");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    let decodes = |s: &Session| s.get(id).unwrap().images.as_ref().expect("the pool shares its decoded pictures").1.decodes();
+    let opened = draw(&s);
+    let decoded = decodes(&s);
+    assert!(decoded >= 1, "the picture was decoded for the first draw");
+
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    for text in ["Page 12", "Page 123"] {
+        s.apply(id, edit(text)).unwrap();
+        let edited = draw(&s);
+        assert_eq!(decodes(&s), decoded, "the picture is not decoded again for the edited page");
+        assert!(edited.rgba[..] != opened.rgba[..], "the edit shows");
+        assert!(edited.rgba[..] == render_page(&s, id).rgba[..], "as a fresh reader of the working file draws it");
+    }
+    s.undo(id).unwrap();
+    let undone = draw(&s);
+    assert_eq!(decodes(&s), decoded, "nor for an undo");
+    assert!(undone.rgba[..] == render_page(&s, id).rgba[..]);
+}

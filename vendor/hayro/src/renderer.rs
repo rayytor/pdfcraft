@@ -510,6 +510,14 @@ fn area_shrink_rows<const N: usize>(
     Some(out)
 }
 
+/// Dokuman patch (2): the shrinks of [`Renderer::draw_image`] whose results are kept
+/// (`hayro_interpret::ShrunkImages`), each under its own number: an area shrink of grey, RGB or
+/// premultiplied RGBA samples, and one of an image under its mask, premultiplied as it goes.
+const SHRUNK_LUMA: u8 = 0;
+const SHRUNK_RGB: u8 = 1;
+const SHRUNK_RGBA: u8 = 2;
+const SHRUNK_WITH_ALPHA: u8 = 3;
+
 /// PdfCraft patch: [`area_shrink`] for an image's pixel format. If it cannot run, the image keeps
 /// its source resolution, as when [`Renderer::resize_image_data`] fails.
 fn area_resize(
@@ -865,6 +873,9 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// Dokuman patch (2): where the image about to be drawn keeps its shrunk copies; set for
+    /// one call of `draw_image`, which takes it.
+    pub(crate) shrunk: Option<hayro_interpret::ShrunkImages>,
     pub(crate) scaler: Scaler,
     /// PdfCraft patch: low-detail preview render (see `InterpreterSettings::preview`).
     pub(crate) preview: bool,
@@ -1011,6 +1022,7 @@ impl Renderer {
             outline_cache: cache.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            shrunk: None,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview,
             image_transparency_stack: Vec::new(),
@@ -1118,6 +1130,7 @@ impl Renderer {
                 outline_cache: self.outline_cache.clone(),
                 cur_mask: None,
                 in_type3_glyph: false,
+                shrunk: None,
                 scaler: self.scaler,
                 preview: self.preview,
                 image_transparency_stack: Vec::new(),
@@ -1313,6 +1326,9 @@ impl Renderer {
     }
 
     fn draw_image(&mut self, image_data: ImageData, alpha_data: Option<LumaData>) {
+        // Dokuman patch (2): where this image's shrunk copies are kept, for this draw only (a
+        // draw it leads to, of a part of the image or of its mask, has other pixels).
+        let shrunk = self.shrunk.take();
         let cur_transform = *self.ctx.transform();
         let (x_scale, y_scale) = {
             let (x, y) = x_y_advances(&cur_transform);
@@ -1482,12 +1498,21 @@ impl Renderer {
                 (source_width, source_height),
                 (new_width, new_height),
             ),
-            Some(alpha) if needs_resize && area => area_shrink_premultiplied(
-                &image_data,
-                &alpha.data,
-                (source_width, source_height),
-                (new_width, new_height),
-            ),
+            Some(alpha) if needs_resize && area => {
+                let shrink = || {
+                    area_shrink_premultiplied(
+                        &image_data,
+                        &alpha.data,
+                        (source_width, source_height),
+                        (new_width, new_height),
+                    )
+                };
+                // Dokuman patch (2): shrunk once for every draw at this size.
+                match &shrunk {
+                    Some(kept) => kept.get_or_shrink((new_width, new_height), SHRUNK_WITH_ALPHA, shrink),
+                    None => shrink(),
+                }
+            }
             _ => None,
         };
         let mut premultiplied = direct.is_some();
@@ -1534,14 +1559,36 @@ impl Renderer {
         let (data, mut img_width, mut img_height) = if premultiplied {
             (data, new_width, new_height)
         } else if needs_resize && area {
-            let mut data = data;
-            if matches!(format, ImagePixelFormat::Rgba) {
-                // Averaging straight colours would bleed the colour of transparent samples into
-                // their neighbours; premultiplied colours count each by its coverage.
-                premultiply_rgba(&mut data);
-                premultiplied = true;
+            let rgba = matches!(format, ImagePixelFormat::Rgba);
+            // Dokuman patch (2): shrunk once for every draw at this size.
+            let kind = match format {
+                ImagePixelFormat::Luma => SHRUNK_LUMA,
+                ImagePixelFormat::Rgb => SHRUNK_RGB,
+                ImagePixelFormat::Rgba => SHRUNK_RGBA,
+            };
+            match shrunk.as_ref().and_then(|kept| kept.get((new_width, new_height), kind)) {
+                Some(kept) => {
+                    // As shrunk below: an image with alpha was premultiplied first.
+                    premultiplied |= rgba;
+                    (kept, new_width, new_height)
+                }
+                None => {
+                    let mut data = data;
+                    if rgba {
+                        // Averaging straight colours would bleed the colour of transparent samples
+                        // into their neighbours; premultiplied colours count each by its coverage.
+                        premultiply_rgba(&mut data);
+                        premultiplied = true;
+                    }
+                    let resized = area_resize(data, (source_width, source_height), (new_width, new_height), format);
+                    if let Some(kept) = &shrunk
+                        && (resized.1, resized.2) == (new_width, new_height)
+                    {
+                        kept.keep((new_width, new_height), kind, &resized.0);
+                    }
+                    resized
+                }
             }
-            area_resize(data, (source_width, source_height), (new_width, new_height), format)
         } else if needs_resize {
             self.resize_image_data(
                 data,
@@ -1665,6 +1712,7 @@ impl Renderer {
             tiling_cells: TilingCells::default(),
             outline_cache: self.outline_cache.clone(),
             in_type3_glyph: false,
+            shrunk: None,
             scaler: self.scaler,
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -1731,6 +1779,7 @@ impl Renderer {
             outline_cache: self.outline_cache.clone(),
             cur_mask: None,
             in_type3_glyph: false,
+            shrunk: None,
             scaler: Scaler::new(ResamplingFunction::CatmullRom),
             preview: self.preview,
             image_transparency_stack: Vec::new(),
@@ -2448,12 +2497,15 @@ impl<'a> Device<'a> for Renderer {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
+                // Dokuman patch (2): the draw is told where to keep the image shrunk.
+                r.with_rgba_shrunk(
+                    |image, alpha, shrunk| {
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
                         self.ctx.set_transform(transform);
+                        self.shrunk = shrunk;
                         self.draw_image(image, alpha);
+                        self.shrunk = None;
                     },
                     Some((target_width, target_height)),
                 );
@@ -2902,6 +2954,7 @@ fn draw_soft_mask(mask: &SoftMask<'_>, settings: RenderSettings, width: u16, hei
         tiling_cells: TilingCells::default(),
         outline_cache: Rc::new(std::cell::RefCell::new(HashMap::new())),
         in_type3_glyph: false,
+        shrunk: None,
         scaler: Scaler::new(ResamplingFunction::CatmullRom),
         preview,
         image_transparency_stack: Vec::new(),

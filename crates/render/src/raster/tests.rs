@@ -11717,3 +11717,80 @@ fn a_to_unicode_cmap_reads_its_mappings_past_a_token_it_cannot_parse() {
     let unclosed = format!("{body}{}{}", "(".repeat(4096), "x".repeat(1 << 16));
     assert!(CMap::parse(unclosed.as_bytes(), |_| None).is_some_and(|c| c.lookup_bf_string(0x48).is_some()));
 }
+
+/// The pools of a document's versions (the same bytes with another revision appended) share the
+/// images they decode and the copies they shrink: a version that leaves a picture alone draws it
+/// without decoding it again. A version that changes anything the picture's decode reads, or that
+/// holds another picture at the same place of its own revision, never gets the old pixels.
+#[test]
+fn pools_of_a_documents_versions_share_decoded_images_but_never_a_stale_one() {
+    use super::*;
+    // A 4 x 4 picture of palette entry 1, drawn 2 x 2 pixels large (so it is shrunk), with its
+    // palette in an object of its own.
+    let picture = |data: &str| {
+        format!(
+            "9 0 obj << /Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1 5 0 R] /Filter /ASCIIHexDecode /Length 33 >> stream\n{data}>\nendstream endobj\n"
+        )
+    };
+    let (ones, zeros) = ("01".repeat(16), "00".repeat(16));
+    let content = "q 2 0 0 2 100 100 cm /Im Do Q";
+    let original = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im 9 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj <0000FFFF0000> endobj\n\
+         {}\
+         trailer << /Root 1 0 R >>\n%%EOF\n",
+        content.len(),
+        picture(&ones)
+    )
+    .into_bytes();
+    let stable = original.len();
+    let version = |revision: &str| {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(format!("{revision}trailer << /Root 1 0 R >>\n%%EOF\n").as_bytes());
+        Arc::new(bytes)
+    };
+    let drawn = |bytes: &Arc<Vec<u8>>, images: Option<&SharedImages>| -> [u8; 4] {
+        let pool = match images {
+            Some(images) => RenderPool::sharing_images(bytes.clone(), 2, RenderConfig::default(), images.clone(), stable),
+            None => RenderPool::new(bytes.clone(), 2, RenderConfig::default()),
+        };
+        pool.set_queue(vec![RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }]);
+        let page = receive_before_deadline(&pool);
+        assert!(page.error.is_none(), "{:?}", page.error);
+        let start = (99 * page.width as usize + 100) * 4;
+        let mut pixel = [0; 4];
+        pixel.copy_from_slice(page.rgba.get(start..start + 4).expect("a pixel of the picture"));
+        pixel
+    };
+    let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+    let images = SharedImages::new();
+    let first = Arc::new(original.clone());
+    assert_eq!(drawn(&first, Some(&images)), red);
+    assert_eq!(images.decodes(), 1);
+
+    // A revision that leaves the picture alone: drawn from what the first pool decoded.
+    let untouched = version("20 0 obj (a note) endobj\n");
+    assert_eq!(drawn(&untouched, Some(&images)), red);
+    assert_eq!(images.decodes(), 1, "the picture is not decoded again for the next version");
+    assert_eq!(drawn(&untouched, None), red);
+
+    // A revision that changes the palette the picture reads its colours from.
+    let repainted = version("5 0 obj <0000FF00FF00> endobj\n");
+    assert_eq!(drawn(&repainted, None), green, "the revision's palette is the one in force");
+    assert_eq!(drawn(&repainted, Some(&images)), green, "the picture is decoded again with its new palette");
+    assert_eq!(images.decodes(), 2);
+    // The version before it still draws as it was.
+    assert_eq!(drawn(&untouched, Some(&images)), red);
+    assert_eq!(images.decodes(), 2);
+
+    // Two revisions with a picture of their own at the same place, alike but for the samples.
+    let (with_ones, with_zeros) = (version(&picture(&ones)), version(&picture(&zeros)));
+    assert_eq!(with_ones.len(), with_zeros.len());
+    assert_eq!(drawn(&with_ones, Some(&images)), red);
+    assert_eq!(drawn(&with_zeros, Some(&images)), blue, "another picture at the same place is another picture");
+    assert_eq!(drawn(&with_zeros, None), blue);
+    assert_eq!(drawn(&with_ones, Some(&images)), red);
+}

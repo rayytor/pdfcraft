@@ -273,6 +273,13 @@ pub fn write_incremental_reusing(doc: &Document, opts: &SaveOptions, spare: Opti
     write_incremental_with(doc, opts, Some(spare))
 }
 
+/// Whether [`write_incremental`] writes `doc` as its original bytes ([`Document::bytes`]) with a
+/// revision appended, so that the file begins with those bytes unchanged. `false` for a document
+/// it has to rewrite in full (reconstructed, encryption added or removed, redacted).
+pub fn appends_revision(doc: &Document) -> bool {
+    !(doc.reconstructed() || doc.encryption_changed() || doc.full_save_required())
+}
+
 /// `reuse`: `None` writes a new file of exactly the right size; `Some(spare)` as
 /// [`write_incremental_reusing`].
 fn write_incremental_with(doc: &Document, opts: &SaveOptions, reuse: Option<Option<Vec<u8>>>) -> Result<Vec<u8>, CosError> {
@@ -282,7 +289,7 @@ fn write_incremental_with(doc: &Document, opts: &SaveOptions, reuse: Option<Opti
     keyless_check(doc)?;
     // Reconstructed files have no chain to append to; added or removed encryption must
     // rewrite every object; redaction must not leave the old revision behind. All need a full save.
-    if doc.reconstructed() || doc.encryption_changed() || doc.full_save_required() {
+    if !appends_revision(doc) {
         return write_full(doc, opts);
     }
     let mut doc = doc.clone();

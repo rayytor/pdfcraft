@@ -726,10 +726,60 @@ impl Session {
         let mut signatures = if doc.signatures.is_empty() { Vec::new() } else { signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache) };
         doc.display = if plain { bytes.clone() } else { display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions) };
         doc.signatures = Arc::new(signatures);
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.renderer = Self::display_pool(&mut doc.images, Some(&editor.cos), &doc.display, display_config(&doc.config));
         doc.written_from = (!Arc::ptr_eq(&bytes, editor.cos.bytes())).then(|| (Arc::downgrade(editor.cos.bytes()), Arc::downgrade(&bytes)));
         doc.bytes = bytes;
         doc.fonts_stale = true;
+    }
+
+    /// The pool that draws `display`, the file shown for `cos`.
+    ///
+    /// When `display` is the original of `cos` or that original with a revision appended (the
+    /// working file of a content edit), its pool keeps the images it decodes in `images`, with
+    /// the pools of the other working files of the same original: an edit then draws the page
+    /// without every worker decoding its pictures again (most of the time of drawing a page with
+    /// a large picture after each typed letter). Any other file shown (a display copy, a file
+    /// rewritten in full) gets a pool that keeps its images to itself, as before.
+    pub(crate) fn display_pool(
+        images: &mut Option<(crate::document::FileRef, pdfcraft_render::SharedImages)>,
+        cos: Option<&pdfcraft_cos::Document>,
+        display: &Arc<Vec<u8>>,
+        config: pdfcraft_render::RenderConfig,
+    ) -> RenderPool {
+        match cos.and_then(|cos| Self::shared_images(images, cos, display)) {
+            Some((images, stable)) => RenderPool::sharing_images(display.clone(), render_threads(), config, images, stable),
+            None => RenderPool::new(display.clone(), render_threads(), config),
+        }
+    }
+
+    /// The decoded images the pool of `file` shares with the pools of the other working files of
+    /// `cos`, and how many of its first bytes are the original's: `None` unless `file` is the
+    /// original of `cos` or begins with it. `images` holds them for the original they belong to;
+    /// another original starts afresh.
+    fn shared_images(
+        images: &mut Option<(crate::document::FileRef, pdfcraft_render::SharedImages)>,
+        cos: &pdfcraft_cos::Document,
+        file: &Arc<Vec<u8>>,
+    ) -> Option<(pdfcraft_render::SharedImages, usize)> {
+        let original = cos.bytes();
+        // A working file is written by `content_bytes`: the original itself, or the original
+        // with a revision appended unless the document has to be rewritten in full. The ends of
+        // the original are compared as well, should a file ever come here another way.
+        let edge = original.len().min(4096);
+        let begins_with_original = Arc::ptr_eq(file, original)
+            || (cos.is_modified()
+                && pdfcraft_cos::appends_revision(cos)
+                && file.len() >= original.len()
+                && file[..edge] == original[..edge]
+                && file[original.len() - edge..original.len()] == original[original.len() - edge..]);
+        if !begins_with_original {
+            return None;
+        }
+        let shared = match images {
+            Some((of, shared)) if std::sync::Weak::as_ptr(of) == Arc::as_ptr(original) => shared.clone(),
+            _ => images.insert((Arc::downgrade(original), pdfcraft_render::SharedImages::new())).1.clone(),
+        };
+        Some((shared, original.len()))
     }
 
     /// Let go of the working file before the next one is written (gap 13). The working file is

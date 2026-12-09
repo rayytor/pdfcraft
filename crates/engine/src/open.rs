@@ -3,12 +3,12 @@
 use std::sync::{Arc, OnceLock};
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
+use pdfcraft_render::{DocInfo, OpenError, RenderConfig, inspect};
 
 use crate::history::{Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config, guard,
-    info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, signatures_of, xfa, xfa_layout,
+    info_fields, js, note_warnings, print_preview_layers, recovered_render_password, same_pages, signatures_of, xfa, xfa_layout,
     xfa_values_from_datasets,
 };
 
@@ -339,7 +339,8 @@ impl Session {
         // The print preview draws the layers as they print.
         config.print_layers = print_preview_layers(editor.as_ref().map(|e| &e.cos), &info.layers);
         let display = display_bytes(editor.as_mut(), &bytes, &mut signatures, &context.captions);
-        let renderer = RenderPool::new(display.clone(), render_threads(), display_config(&config));
+        let mut images = None;
+        let renderer = Session::display_pool(&mut images, editor.as_ref().map(|e| &e.cos), &display, display_config(&config));
         let (form, adopted) = editor
             .as_ref()
             .map(|e| {
@@ -392,6 +393,7 @@ impl Session {
             fonts_stale: false,
             written_from: None,
             spare: None,
+            images,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
         }

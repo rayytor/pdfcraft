@@ -90,6 +90,15 @@ impl<'a> RenderCache<'a> {
             outline_cache: Rc::new(RefCell::new(HashMap::new())),
         }
     }
+
+    /// Dokuman patch (1): a render cache that keeps the images it decodes among `images`
+    /// (see [`hayro_interpret::SharedImages`] and `InterpreterCache::with_shared_images`).
+    pub fn with_shared_images(images: &hayro_interpret::SharedImages, stable: &[u8]) -> Self {
+        Self {
+            interpreter_cache: InterpreterCache::with_shared_images(images, stable),
+            outline_cache: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
 }
 
 /// PdfCraft patch: replacement colours for the "reading colours" view setting (Acrobat's

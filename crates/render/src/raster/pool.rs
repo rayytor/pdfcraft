@@ -1,7 +1,7 @@
 use super::{
     Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageRenderer, Pdf, Pixels, RenderCache, RenderConfig,
-    RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page, take_warnings, warning_settings,
+    RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, SharedImages, Stopwatch, SyncSender, WorkQueue,
+    catch_unwind, finish, panic_message, parse, render_page, take_warnings, warning_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{AtomicBool, Receiver, sync_channel};
@@ -68,6 +68,11 @@ pub(super) struct Shared {
     /// request cannot trap every worker in turn while other scales, tiles, or generations remain usable.
     pub(super) stuck: Mutex<std::collections::HashSet<RequestFailureKey>>,
     stats: AtomicRenderStats,
+    /// The decoded images this pool's workers share with each other and with the pools of
+    /// other versions of the document, and how many of the document's first bytes those
+    /// versions have in common ([`RenderPool::sharing_images`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    images: Option<(SharedImages, usize)>,
     /// Per worker id: set to stop that worker's render at its next content operator once nobody
     /// can receive its answer (the pool was dropped, or the watchdog gave up on the render).
     /// Lock `busy` first when holding both.
@@ -254,12 +259,32 @@ pub struct RenderPool {
 
 impl RenderPool {
     pub fn new(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig) -> Self {
-        Self::with_mode(bytes, threads, config, false)
+        Self::with_mode(bytes, threads, config, false, None)
     }
 
-    fn with_mode(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig, inline: bool) -> Self {
+    /// As [`Self::new`], with the workers keeping the images they decode among `images`
+    /// instead of each for itself, so an image is decoded once for all of them, and once for
+    /// every pool that is given the same `images`: the pools of a document's versions, each
+    /// the same file with another revision appended (an editor makes one per edit, and without
+    /// this every edit decoded the page's images again on every worker).
+    ///
+    /// The caller promises that the first `stable` bytes of `bytes` are the same, byte for
+    /// byte, in every document whose pool is given `images`: an image in them is known by
+    /// where it lies. Images elsewhere (in an appended revision) are known by their own bytes.
+    pub fn sharing_images(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig, images: SharedImages, stable: usize) -> Self {
+        Self::with_mode(bytes, threads, config, false, Some((images, stable)))
+    }
+
+    fn with_mode(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig, inline: bool, images: Option<(SharedImages, usize)>) -> Self {
         let threads = if inline || cfg!(target_arch = "wasm32") { 0 } else { threads.max(1) };
-        let shared = Arc::new(Shared::default());
+        // Without worker threads (wasm) the page renderer keeps no cache between draws.
+        #[cfg(target_arch = "wasm32")]
+        let _ = images;
+        let shared = Arc::new(Shared {
+            #[cfg(not(target_arch = "wasm32"))]
+            images,
+            ..Shared::default()
+        });
         let results_tx = shared.queue.clone();
         let results = ResultReceiver(shared.queue.clone());
         let mut pool = Self {
@@ -315,7 +340,7 @@ impl RenderPool {
 
     /// A pool without worker threads: renders inside `try_recv` (the web path; also used in tests).
     pub fn new_inline(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
-        Self::with_mode(bytes, 0, config, true)
+        Self::with_mode(bytes, 0, config, true, None)
     }
 
     /// `true` when rendering happens on the caller's thread (no worker threads available).
@@ -517,6 +542,16 @@ pub(super) fn worker_settings(config: &RenderConfig, stop: &Arc<std::sync::atomi
     InterpreterSettings { cancelled: Some(stop.clone()), ..config.settings() }
 }
 
+/// What a worker remembers of the document `bytes`; its decoded images are kept with the
+/// other workers' when the pool shares them.
+#[cfg(not(target_arch = "wasm32"))]
+fn new_cache<'a>(shared: &Shared, bytes: &[u8]) -> RenderCache<'a> {
+    match &shared.images {
+        Some((images, stable)) => RenderCache::with_shared_images(images, &bytes[..(*stable).min(bytes.len())]),
+        None => RenderCache::new(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn worker(
     id: usize,
@@ -624,7 +659,7 @@ pub(super) fn worker(
                         }) {
                             Some(pdf) => {
                                 let shared_generation = pdf.is_some();
-                                (pdf, RenderCache::new(), shared_generation)
+                                (pdf, new_cache(&shared, &bytes), shared_generation)
                             }
                             None => {
                                 let pdf = if !request_cancelled.load(Ordering::Acquire)
@@ -635,7 +670,7 @@ pub(super) fn worker(
                                 } else {
                                     None
                                 };
-                                (pdf, RenderCache::new(), false)
+                                (pdf, new_cache(&shared, &bytes), false)
                             }
                         }
                     };

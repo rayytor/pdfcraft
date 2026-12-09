@@ -76,6 +76,9 @@ pub struct Document {
     /// original bytes, given here, so only the edits are written again): on a large file that
     /// saves copying the original for each typed letter. See `write_incremental_reusing`.
     pub(crate) spare: Option<Spare>,
+    /// The images decoded for drawing the document, kept from one working file to the next, and
+    /// the original bytes all those working files begin with (see `Session::shared_images`).
+    pub(crate) images: Option<(FileRef, pdfcraft_render::SharedImages)>,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
     pub xfa_warnings: Vec<String>,

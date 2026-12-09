@@ -660,6 +660,14 @@ impl<'a> ImageXObject<'a> {
         )
     }
 
+    /// Dokuman patch (2): where a device keeps the copies it shrinks of this image as
+    /// [`Self::decoded_raster`] gives it for `target_dimension`; `None` for an image that is not
+    /// cached.
+    pub(crate) fn shrunk_images(&self, target_dimension: Option<(u32, u32)>) -> Option<crate::cache::ShrunkImages> {
+        let cache = self.decoded_cache.as_ref()?;
+        Some(crate::cache::ShrunkImages::new(cache, self.decode_key(cache, false, target_dimension)?, MAX_DECODED_IMAGE_BYTES))
+    }
+
     /// PdfCraft patch: the cache key of decoding this image (as a mask when `mask_output`) at
     /// `target_dimension`: every input of the decode (see [`DecodedImageKey`]). `None` when one
     /// of them can't be keyed cheaply (a transfer function): such a decode isn't cached.
@@ -674,10 +682,17 @@ impl<'a> ImageXObject<'a> {
         }
         let dict = self.stream.dict();
         let bytes = dict.data();
+        // Dokuman patch (1): an image that can be told apart in every version of the document
+        // is kept among the shared images. The default colour space is known here only by a
+        // key of its own bytes, not by what those lead to, so an image drawn in one is not.
+        let shared = if self.default_space.is_none() { cache.shared_identity(&self.stream) } else { None };
+        let (dict_at, dict_len) = if shared.is_some() { (0, 0) } else { (bytes.as_ptr() as usize, bytes.len()) };
         Some(DecodedImageKey {
             mask_output,
-            dict_at: bytes.as_ptr() as usize,
-            dict_len: bytes.len(),
+            shared,
+            shrunk_for_device: None,
+            dict_at,
+            dict_len,
             dict_hash: self.stream.cache_key(),
             obj: dict.obj_id().map(|id| (id.obj_number, id.gen_number)),
             is_mask: self.is_mask,

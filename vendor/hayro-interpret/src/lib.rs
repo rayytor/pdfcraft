@@ -54,6 +54,10 @@ pub mod shading;
 pub mod util;
 
 pub use cache::CacheKey;
+// Dokuman patch (1): decoded images shared between threads and versions of a document.
+pub use cache::SharedImages;
+// Dokuman patch (2): the copies of a decoded image a device shrank for drawing.
+pub use cache::ShrunkImages;
 pub use cmyk_group::CmykGroup;
 pub use context::*;
 pub use device::*;

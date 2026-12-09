@@ -86,6 +86,19 @@ impl RasterImage<'_> {
         }
     }
 
+    /// Dokuman patch (2): as [`Self::with_rgba`]; `func` is also handed where to keep the
+    /// copies of the image it shrinks for drawing ([`crate::ShrunkImages`]), when the image is
+    /// one that is cached.
+    pub fn with_rgba_shrunk(
+        &self,
+        func: impl FnOnce(ImageData, Option<LumaData>, Option<crate::ShrunkImages>),
+        target_dimension: Option<(u32, u32)>,
+    ) {
+        if let Some(decoded) = self.0.decoded_raster(target_dimension) {
+            func(decoded.image, decoded.alpha, self.0.shrunk_images(target_dimension));
+        }
+    }
+
     /// Return the underlying stream object.
     ///
     /// This allows you to get access to the raw encoded image data, without doing any decoding.

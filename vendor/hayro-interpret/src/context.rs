@@ -195,6 +195,17 @@ impl<'a> InterpreterCache<'a> {
         }
     }
 
+    /// Dokuman patch (1): a cache that keeps the images it decodes among `images`, for a
+    /// document whose first bytes, `stable`, are the same in every version of the document
+    /// that shares `images` (see [`crate::SharedImages`]). `stable` must be a part of the very
+    /// bytes the document is read from: an image is known by where it lies in them.
+    pub fn with_shared_images(images: &crate::SharedImages, stable: &[u8]) -> Self {
+        Self {
+            decoded_cache: DecodedImageCache::sharing(images, stable),
+            ..Self::new()
+        }
+    }
+
     /// PdfCraft patch (87): how many Type 3 glyph procedures the fonts of this cache decoded,
     /// for diagnostics and tests. A procedure kept from an earlier copy of its glyph isn't
     /// decoded again.
