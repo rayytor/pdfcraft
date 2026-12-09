@@ -103,8 +103,8 @@ pub(crate) fn alignment_frame(lines: &[TextLine], blocks: &[TextBlock], block: &
 /// block cannot say that: all of its left edges are the same, so the ragged test never fires and a
 /// centred title would be taken for left-aligned and grow to the right (#2581). Fall back to the
 /// page instead — a lone row sitting on the page's own centre, and not on the edge the rest of the
-/// text uses, is a centred title. A full-width left-aligned line still lines up with that edge, so
-/// it is not mistaken for one.
+/// text uses nor on one any other row starts at, is a centred title. A full-width left-aligned line
+/// still lines up with such an edge, so it is not mistaken for one.
 pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64, size: f64) -> bool {
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
@@ -127,9 +127,13 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
             && rects.iter().all(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size)
             && justified_edge(block, lines).is_none();
     }
-    lefts
-        .first()
-        .is_some_and(|left| (centre - page_centre).abs() < size && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5))
+    // Another row of the page starting where this one does is an edge text is set on (the labels
+    // of a list's other items, where the commonest edge is the items' text): a row from that edge
+    // to the right one is a full-width item with its middle near the page's, no centred title.
+    let shared = |left: f64| lines.iter().enumerate().any(|(i, l)| !block.lines.contains(&i) && (l.rect[0] - left).abs() < 0.5);
+    lefts.first().is_some_and(|left| {
+        (centre - page_centre).abs() < size && !shared(*left) && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
+    })
 }
 
 /// Where the rows of a justified paragraph end (user space, upright text): `None` when the

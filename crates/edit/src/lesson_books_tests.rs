@@ -153,3 +153,29 @@ fn a_letter_beside_the_end_of_a_row_and_a_little_lower_is_not_its_next_row() {
     let words = blocks.iter().find(|b| b.text.contains("noktalari")).expect("the row");
     assert_eq!(words.rows.len(), 1, "{blocks:?}");
 }
+
+/// Dokuman, a lesson book's "e ⇥ Discuss the values …": an item whose one row runs from its label
+/// at the left edge to the right edge has its middle near the page's, and was taken for a centred
+/// title because the page's commonest left edge is the items' text, not their labels. Shortened by
+/// a few words, it then stood in the middle of the column. Other rows start where it does (the
+/// labels of the other items), which a centred title's edge does not: it stays at the left.
+#[test]
+fn a_full_width_item_that_starts_where_other_items_do_is_not_a_centred_title() {
+    let wide = "e   Discuss aaaaa bbbbb ccccc ddddd eeeee fffff ggggg hhhhh iiiii jjjjj kkkkk lllll mmmmm nnnnn";
+    let content = format!(
+        "BT /T1 10 Tf 1 0 0 1 60 700 Tm (d   Work in pairs) Tj ET\n\
+         BT /T1 10 Tf 1 0 0 1 80 680 Tm (first body row) Tj ET BT /T1 10 Tf 1 0 0 1 80 660 Tm (second body row) Tj ET\n\
+         BT /T1 10 Tf 1 0 0 1 80 640 Tm (third body row) Tj ET\n\
+         BT /T1 10 Tf 1 0 0 1 60 600 Tm ({wide}) Tj ET"
+    );
+    let mut doc = book_page(&content, "[0 0 1 1]");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let index = blocks.iter().position(|b| b.editor_text.starts_with("e ")).expect("the item");
+    let before = blocks[index].rect;
+    assert!(((before[0] + before[2]) / 2.0 - 300.0).abs() < 10.0, "its middle is near the page's: {before:?}");
+    let draft = blocks[index].editor_text.replacen("ccccc ddddd eeeee ", "", 1);
+    text::rewrite_block(&mut doc, 0, index, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap().into_iter().find(|b| b.editor_text.starts_with("e ")).expect("the item").rect;
+    assert!((after[0] - before[0]).abs() < 0.01, "it starts where it did: {before:?} -> {after:?}");
+    assert!(before[2] - after[2] > 80.0, "and ends earlier: {before:?} -> {after:?}");
+}

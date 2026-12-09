@@ -224,7 +224,9 @@ fn move_below(
             .filter(|(_, r, shown)| *shown && !under(*r) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
             .map(|(_, r, _)| r[1])
             .fold(f64::NEG_INFINITY, f64::max);
-        found.retain(|(_, r)| r[1] >= held - 1.0);
+        // What reaches up into the box by half a row or more is in it, though it ends a little
+        // below the box's edge (a paragraph of the card that grew a row): it moves with the rest.
+        found.retain(|(_, r)| r[1] >= held - 1.0 || r[3] >= held + row * 0.5);
     }
     let mut things = in_column(found, left, right);
     let shifts = match change {

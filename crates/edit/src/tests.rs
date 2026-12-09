@@ -15772,6 +15772,29 @@ fn what_lies_under_the_box_around_a_shortened_paragraph_stays() {
     }
 }
 
+/// Dokuman, a lesson book's card: its last paragraph, grown a row, reaches a little below the
+/// card's bottom edge. It is still in the card, so it moves up with the others when a paragraph
+/// above it loses rows (it stayed, three rows under the one before it). What is wholly under the
+/// card stays.
+#[test]
+fn a_paragraph_reaching_out_of_the_bottom_of_its_card_moves_up_with_the_others() {
+    let mut doc = text_page(concat!(
+        "0.9 g 60 610 400 110 re f 0 g\n",
+        "BT /F1 12 Tf 14 TL 72 700 Td (one two three four five six seven) Tj T* (eight nine ten eleven twelve) Tj T* (thirteen fourteen fifteen) Tj ET\n",
+        "BT /F1 12 Tf 72 645 Td (Inside the card) Tj ET\n",
+        "BT /F1 12 Tf 14 TL 72 620 Td (Last in the card and) Tj T* (out of it) Tj ET\n",
+        "BT /F1 12 Tf 72 570 Td (Under the card) Tj ET",
+    ));
+    let (inside, last, under) = (push_rect(&doc, "Inside"), push_rect(&doc, "Last"), push_rect(&doc, "Under"));
+    assert!(last[1] < 609.0 && last[3] > 620.0, "it straddles the card's bottom edge: {last:?}");
+    text::rewrite_block(&mut doc, 0, 0, Some("one two three"), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    for d in [&doc, &reopen(&doc)] {
+        assert!((push_rect(d, "Inside")[1] - inside[1] - 28.0).abs() < 0.01, "{inside:?} -> {:?}", push_rect(d, "Inside"));
+        assert!((push_rect(d, "Last")[1] - last[1] - 28.0).abs() < 0.01, "{last:?} -> {:?}", push_rect(d, "Last"));
+        assert_eq!(push_rect(d, "Under"), under);
+    }
+}
+
 #[test]
 fn without_push_below_the_text_under_a_grown_paragraph_stays() {
     let mut doc = push_page();
