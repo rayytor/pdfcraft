@@ -328,6 +328,7 @@ impl Edit {
             Edit::AddImage { .. } => Label::of("Add image"),
             Edit::UpdateContent { .. } => Label::of("Edit content"),
             Edit::DeleteContent { .. } | Edit::DeleteObjects { .. } => Label::of("Delete content"),
+            Edit::DeleteDrawing { .. } => Label::of("Delete drawing"),
             Edit::ReplaceImage { .. } => Label::of("Replace image"),
             Edit::PasteContent { .. } | Edit::PasteObjects { .. } => Label::of("Paste"),
             Edit::ApplyRedactions { .. } => Label::of("Apply redactions"),

@@ -508,6 +508,13 @@ pub enum Edit {
         page: usize,
         objects: Vec<ObjectTarget>,
     },
+    /// Delete a shape `page`'s own content paints, a line or a box (index from
+    /// `Document::page_drawings`). If it was the last thing in a row whose text was deleted
+    /// before, what lies under the row moves up into its place.
+    DeleteDrawing {
+        page: usize,
+        index: usize,
+    },
     /// Edit text in a paragraph box: replace paragraph `block` (from `Document::text_blocks`),
     /// rewrapped to the box's width.
     EditTextBlock {

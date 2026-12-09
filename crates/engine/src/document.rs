@@ -354,6 +354,14 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// Edit a PDF: the box of each shape `page` (0-based) paints besides text and pictures, a
+    /// line or a box, in user space; [`Edit::DeleteDrawing`](crate::Edit::DeleteDrawing) takes
+    /// its index. A straight line's box has no height or no width.
+    pub fn page_drawings(&self, page: usize) -> Vec<[f64; 4]> {
+        let drawings = self.editor.as_ref().and_then(|e| pdfcraft_edit::text::page_drawings(&e.cos, page).ok());
+        drawings.unwrap_or_default().into_iter().map(|d| d.rect).collect()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
