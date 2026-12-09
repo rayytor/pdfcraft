@@ -15639,6 +15639,30 @@ fn an_item_that_loses_a_row_pulls_up_the_number_and_line_of_the_next() {
     }
 }
 
+/// Dokuman, a lesson book's "5 Care   6 Freedom" over a text as wide as the page: with "Care" and
+/// its number deleted, the text under the row stays, because it would move onto "6 Freedom". It
+/// moves up once the whole row is deleted.
+#[test]
+fn what_lies_under_a_row_of_items_stays_while_one_of_them_is_left() {
+    let mut doc = text_page(concat!(
+        "BT /F1 12 Tf 72 700 Td (5) Tj ET BT /F1 12 Tf 100 700 Td (Care) Tj ET ",
+        "BT /F1 12 Tf 300 700 Td (6) Tj ET BT /F1 12 Tf 328 700 Td (Freedom) Tj ET\n",
+        "BT /F1 12 Tf 72 672 Td (Wide text under the whole row of items, from the left edge to the right one) Tj ET\n",
+    ));
+    let (six, freedom, wide) = (push_rect(&doc, "6"), push_rect(&doc, "Freedom"), push_rect(&doc, "Wide"));
+    empty_block(&mut doc, "Care");
+    empty_block(&mut doc, "5");
+    for d in [&doc, &reopen(&doc)] {
+        assert!(text::text_blocks(d, 0).unwrap().iter().all(|b| !b.text.starts_with("Care") && !b.text.starts_with('5')));
+        assert_eq!((push_rect(d, "6"), push_rect(d, "Freedom")), (six, freedom));
+        assert_eq!(push_rect(d, "Wide"), wide, "it would cover the items left in the row");
+    }
+    empty_block(&mut doc, "Freedom");
+    empty_block(&mut doc, "6");
+    let moved = push_rect(&doc, "Wide");
+    assert!((moved[3] - freedom[3]).abs() < 2.0, "the row is empty and closes: {wide:?} -> {moved:?}");
+}
+
 fn empty_block(doc: &mut Document, start: &str) {
     let block = text::text_blocks(doc, 0).unwrap().iter().position(|b| b.text.starts_with(start)).unwrap_or_else(|| panic!("no paragraph {start}"));
     text::rewrite_block(doc, 0, block, Some(""), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();

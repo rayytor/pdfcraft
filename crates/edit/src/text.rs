@@ -48,7 +48,7 @@ pub mod forms;
 mod interp;
 mod lines;
 mod push;
-pub use push::{PageDrawing, delete_drawing, page_drawings};
+pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
 mod wrap;
 pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, wrap_around_added};

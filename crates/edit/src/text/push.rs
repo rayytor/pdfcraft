@@ -233,6 +233,25 @@ fn move_below(
         Move::Closed => band_rises(&mut things, bottom, None, top - bottom, row * GAP_ROWS),
     };
 
+    // What moves up must not land on something that stays: a text as wide as the page under a row
+    // of items side by side, of which the paragraph was one, would cover the other items. Then
+    // nothing moves (an emptied paragraph's row stays open until the rest of it is deleted).
+    if !matches!(change, Move::Down(_)) {
+        let slack = row * 0.25;
+        let hits = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] - 1.0 && b[0] < a[2] - 1.0 && a[1] < b[3] - slack && b[1] < a[3] - slack;
+        let moving: BTreeSet<Thing> = shifts.iter().map(|(t, _)| *t).collect();
+        let blocked = shifts.iter().any(|(t, s)| {
+            let Some((_, r)) = things.iter().find(|(o, _)| o == t) else {
+                return false;
+            };
+            let risen = [r[0], r[1] - s, r[2], r[3] - s];
+            all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && hits(risen, *at) && !hits(*r, *at))
+        });
+        if blocked {
+            return Ok(if change == Move::Closed { None } else { Some(0.0) });
+        }
+    }
+
     // Drawn paths first: their operator indexes are from the page as it is now.
     let moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
     translate_paths(doc, page, &paths, &moves)?;
@@ -298,6 +317,14 @@ pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]
         }
     }
     out
+}
+
+/// The paragraphs of `page` that are its furniture (a page number, a running header or footer),
+/// by index in [`text_blocks`]: what an edit of the page's text leaves where it is, and what a
+/// selection of text running through the page passes over.
+pub fn page_furniture(doc: &Document, page: usize) -> Result<Vec<usize>, EditError> {
+    let blocks = text_blocks(doc, page)?;
+    Ok(furniture(doc, page, &blocks).into_iter().collect())
 }
 
 /// The left and right ends of what is drawn in the paragraph's row with it: things of `all` no

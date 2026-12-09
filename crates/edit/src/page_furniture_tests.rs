@@ -62,3 +62,14 @@ fn a_growing_paragraph_moves_the_text_below_but_not_the_page_number() {
     let stream = streams(&doc, 1).join("\n");
     assert!(stream.contains("145 655 m"), "{stream}");
 }
+
+/// Dokuman, a selection of text running from one page on to the next: the page number is told
+/// apart from the page's own text, so the selection can pass over it.
+#[test]
+fn the_page_number_is_listed_as_the_pages_furniture() {
+    let doc = book();
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let furniture = text::page_furniture(&doc, 1).unwrap();
+    let texts: Vec<&str> = furniture.iter().map(|i| blocks[*i].editor_text.trim()).collect();
+    assert_eq!(texts, ["2"], "{blocks:?}");
+}

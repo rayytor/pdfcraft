@@ -419,6 +419,13 @@ impl Document {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
     }
 
+    /// Edit a PDF: the paragraphs of `page` (0-based) that are its furniture, a page number or a
+    /// running header or footer that the pages next to it draw in the same place, by index in
+    /// [`Self::text_blocks`].
+    pub fn page_furniture(&self, page: usize) -> Vec<usize> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::page_furniture(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Saved measurement annotations, calculated from their geometry and PDF scales, plus
     /// the ones that couldn't be read (unsupported formats are skipped, not fatal).
     pub fn measurements(&self) -> Result<measure::Listing, String> {
