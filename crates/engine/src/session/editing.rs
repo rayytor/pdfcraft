@@ -670,7 +670,18 @@ impl Session {
         // a content edit may write) are looked at again as before.
         let plain = Self::shows_working(doc);
         let spare = doc.editor.as_ref().and_then(|e| Self::spare_for(&mut doc.spare, e.cos.bytes()));
+        // Without a spare, the working file shown until now is the one written into, when a
+        // content edit wrote it from the same original: it is let go of just below anyway, and
+        // writing into it saves copying the original (tens of milliseconds on a large file, for
+        // every picture moved and every undo) without keeping any file longer than before.
+        let outgoing = match (spare.is_none(), doc.editor.as_ref(), doc.written_from.take()) {
+            (true, Some(editor), Some((from, file))) if std::sync::Weak::as_ptr(&from) == Arc::as_ptr(editor.cos.bytes()) => {
+                file.upgrade().filter(|file| Arc::ptr_eq(file, &doc.bytes))
+            }
+            _ => None,
+        };
         Self::release_working(doc);
+        let spare = spare.or(outgoing);
         sync_xfa_state(doc);
         let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
         let bytes = content_bytes(&editor.cos, doc.password.as_deref(), doc.info.pages.len(), spare)?;
@@ -820,6 +831,36 @@ impl Session {
 /// the file would cost too much memory.
 const MAX_SPARE: usize = 512 << 20;
 
+/// `file` itself, once nothing else holds it; `None` when something still does.
+///
+/// The render workers of the pool that drew `file` are told to stop when that pool is dropped,
+/// and let go of the file as they exit, a moment later. For a large file, waiting that moment
+/// is far cheaper than copying the file anew, so this waits for them: at most about as long as
+/// the copy would take, and never for a small file.
+fn unshared(mut file: Arc<Vec<u8>>) -> Option<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        /// Copying is taken to run at about this many bytes a millisecond (measured: 3 MB).
+        const COPIED_PER_MS: usize = 3 << 20;
+        /// The longest wait, however large the file.
+        const MAX_WAIT_MS: usize = 40;
+        let wait = std::time::Duration::from_millis((file.len() / COPIED_PER_MS).min(MAX_WAIT_MS) as u64);
+        let started = std::time::Instant::now();
+        loop {
+            match Arc::try_unwrap(file) {
+                Ok(bytes) => return Some(bytes),
+                Err(shared) => file = shared,
+            }
+            if started.elapsed() >= wait {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    Arc::try_unwrap(file).ok()
+}
+
 /// The working file of `cos` after a content edit (or its undo), checked to open with `password`
 /// and to have `pages` pages: the original with the edit appended. Needs nothing but `cos`, so it
 /// can be worked out on another thread (see [`crate::ContentJob`]).
@@ -833,7 +874,7 @@ pub(super) fn content_bytes(
     spare: Option<Arc<Vec<u8>>>,
 ) -> Result<Arc<Vec<u8>>, EditError> {
     let bytes = if cos.is_modified() {
-        let spare = spare.and_then(|file| Arc::try_unwrap(file).ok());
+        let spare = spare.and_then(unshared);
         Arc::new(pdfcraft_cos::write_incremental_reusing(cos, &SaveOptions::default(), spare).map_err(|e| EditError::Write(e.to_string()))?)
     } else {
         cos.bytes().clone()

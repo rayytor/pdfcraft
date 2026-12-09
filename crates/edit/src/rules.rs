@@ -23,8 +23,7 @@ const THIN: f64 = 2.0;
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
-    let pages = pdfcraft_model::pages(doc);
-    let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
+    let p = &pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let streams = crate::text::content_streams(doc, &p.dict)?;
     // Unread content can change the graphics state used by every later stream.
     if streams.iter().any(|stream| stream.read != crate::text::Read::Whole) {

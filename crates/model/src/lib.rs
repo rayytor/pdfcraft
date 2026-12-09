@@ -100,6 +100,17 @@ pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }
 
+/// Leaf page `index` (from 0) in document order, exactly as [`pages`] lists it, without building
+/// the pages before it or after it: only their place in the tree is walked. Reading one page of
+/// a long document this way costs a walk instead of a copy of every page's dictionary.
+pub fn page(doc: &Document, index: usize) -> Option<Page> {
+    let mut tree = PageTree::new(doc);
+    for _ in 0..index {
+        tree.leaf(false)?;
+    }
+    tree.leaf(true)?
+}
+
 /// Approximate bytes of inherited values copied into leaf dictionaries by one page walk.
 pub const MAX_INHERITED_COPIES: usize = 1 << 30;
 
@@ -170,6 +181,16 @@ impl Iterator for PageTree<'_> {
     type Item = Page;
 
     fn next(&mut self) -> Option<Page> {
+        self.leaf(true)?
+    }
+}
+
+impl PageTree<'_> {
+    /// Walks on to the next leaf page: `None` when there is none (or the walk was cut off).
+    /// With `build` the leaf is returned; without, it is only passed by (`Some(None)`), which
+    /// counts against the budget for inherited values just as building it would, so the walk
+    /// is cut off at the same leaf either way.
+    fn leaf(&mut self, build: bool) -> Option<Option<Page>> {
         while let Some(parent) = self.pending.last_mut() {
             let Some(child) = parent.kids().and_then(|kids| kids.get(parent.next)) else {
                 self.pending.pop();
@@ -203,9 +224,9 @@ impl Iterator for PageTree<'_> {
                 };
                 self.pending.push(Children { owner, next: 0, inherited });
             } else {
-                let mut dict = d.clone();
+                let mut dict = build.then(|| d.clone());
                 for (key, owner) in INHERITABLE.iter().zip(&inherited) {
-                    if !dict.contains(key)
+                    if !d.contains(key)
                         && let Some((owner, weight)) = owner
                         && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
                     {
@@ -215,10 +236,12 @@ impl Iterator for PageTree<'_> {
                             return None;
                         };
                         self.budget = left;
-                        dict.set(key.to_vec(), value.clone());
+                        if let Some(dict) = dict.as_mut() {
+                            dict.set(key.to_vec(), value.clone());
+                        }
                     }
                 }
-                return Some(Page { obj: node, dict });
+                return Some(dict.map(|dict| Page { obj: node, dict }));
             }
         }
         None
@@ -370,6 +393,62 @@ mod tests {
         assert!(copied <= budget, "{copied} bytes of inherited values copied into {} pages", pages.len());
         assert_eq!(pages.len(), budget / each);
         assert_eq!(super::pages(&d).len(), 200);
+    }
+
+    #[test]
+    fn one_page_is_read_as_the_page_list_has_it() {
+        // Two levels, with attributes inherited from each: every leaf must come out the same
+        // whether the whole list is built or only that leaf.
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 6 0 R 4 0 R] /Count 5 /MediaBox [0 0 600 800] /Resources << /Font << >> >> >>".to_string(),
+            "<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 7 0 R] /Count 2 /Rotate 90 >>".to_string(),
+            "<< /Type /Pages /Parent 2 0 R /Kids [8 0 R 9 0 R] /Count 2 /CropBox [1 2 3 4] >>".to_string(),
+            "<< /Type /Page /Parent 3 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Rotate 180 >>".to_string(),
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 10 10] >>".to_string(),
+            "<< /Type /Page /Parent 4 0 R >>".to_string(),
+            "<< /Type /Page /Parent 4 0 R /UserUnit 2 >>".to_string(),
+        ];
+        let d = doc_from(&objs);
+        let all = pages(&d);
+        assert_eq!(all.iter().map(|p| p.obj.num).collect::<Vec<_>>(), [5, 7, 6, 8, 9]);
+        for (i, expected) in all.iter().enumerate() {
+            assert_eq!(page(&d, i).as_ref(), Some(expected), "page {i}");
+        }
+        assert_eq!(page(&d, all.len()), None);
+        assert_eq!(page(&d, usize::MAX), None);
+    }
+
+    #[test]
+    fn one_page_is_cut_off_where_the_page_list_is() {
+        // As `inherited_copies_stop_at_a_budget`: pages passed by count against the budget for
+        // inherited values, so a page the list would not reach is not given either.
+        let mut d = doc(0);
+        let root = ObjRef { num: 2, generation: 0 };
+        let leaf = d.get(ObjRef { num: 3, generation: 0 }).as_dict().unwrap().clone();
+        let kids: Vec<_> = (0..200).map(|_| Object::Ref(d.add(leaf.clone()))).collect();
+        let mut resources = Dict::new();
+        resources.set(b"Payload".to_vec(), Object::Array(vec![Object::Int(42); 8192]));
+        let resources = Object::Dict(resources);
+        let each = weight(&resources, 0);
+        d.update_dict(root, |dict| {
+            dict.set(b"Kids".to_vec(), Object::Array(kids));
+            dict.set(b"Resources".to_vec(), resources);
+        })
+        .unwrap();
+        let budget = 1 << 20;
+        let listed = PageTree::with_budget(&d, budget).count();
+        assert_eq!(listed, budget / each);
+        let nth = |index: usize| {
+            let mut tree = PageTree::with_budget(&d, budget);
+            for _ in 0..index {
+                tree.leaf(false)?;
+            }
+            tree.leaf(true)?
+        };
+        assert!(nth(listed - 1).is_some());
+        assert!(nth(listed).is_none());
     }
 
     #[test]

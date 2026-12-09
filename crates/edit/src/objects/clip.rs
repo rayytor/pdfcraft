@@ -88,7 +88,7 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
             }
         }
     }
-    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
     let drawn = replay(&ops, &keep, &shows)?;
@@ -226,7 +226,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     {
         return Err(EditError::Invalid("the paste position is out of range".into()));
     }
-    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     crate::check_on_top(doc, &p)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();

@@ -410,10 +410,8 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
         ImageEdit::Ungroup => pdfcraft_edit::ImageChange::Ungroup,
     };
-    let page_model = pdfcraft_model::pages(doc)
-        .into_iter()
-        .nth(page)
-        .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("page {} not found", page + 1))))?;
+    let page_model =
+        pdfcraft_model::page(doc, page).ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("page {} not found", page + 1))))?;
     let target_stream_obj = match page_model.dict.get(b"Contents") {
         None => None,
         Some(c) => match &*doc.resolve(c) {

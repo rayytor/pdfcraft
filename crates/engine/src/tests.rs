@@ -15704,6 +15704,45 @@ fn a_content_job_for_a_changed_document_is_done_again() {
     assert!(s.content_job(id, vec![edit("Page 7")], true).is_none(), "the last edit is no edit of page content");
 }
 
+/// Content edits made on the session's own thread (a picture moved, an undo) write the new
+/// working file into the one they replace, once the first of them has written one: the original
+/// is not copied again for each. The files are whole and open with what was edited.
+#[test]
+fn a_working_file_replaced_on_the_sessions_thread_is_written_into() {
+    let edit = |text: &str| Edit::EditTextBlock { page: 0, block: 0, text: text.into(), style: pdfcraft_edit::BlockStyle::default() };
+    let reopened_text = |bytes: Arc<Vec<u8>>| {
+        let mut r = Session::new();
+        let id = r.open("w.pdf", None, bytes, None).unwrap();
+        r.get(id).unwrap().editor.as_ref().unwrap().text_blocks(0).unwrap()[0].editor_text.clone()
+    };
+    // A file large enough that waiting for the old file's render workers to let go of it is
+    // worth it (see `unshared`): a small file is copied at once instead.
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
+    let pad = cos.add(pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), vec![b' '; 48 << 20])));
+    let root = cos.root().unwrap();
+    cos.update_dict(root, |c| c.set(b"PCTestPadding".to_vec(), pdfcraft_cos::Object::Ref(pad))).unwrap();
+    let large = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("large.pdf", None, Arc::new(large), None).unwrap();
+    let mut buffers = Vec::new();
+    for text in ["Page 12", "Page 123", "Page 1234"] {
+        s.apply(id, edit(text)).unwrap();
+        let doc = s.get(id).unwrap();
+        let original = doc.editor.as_ref().unwrap().cos.bytes().clone();
+        assert!(doc.bytes.starts_with(&original), "the working file begins with the original");
+        assert!(doc.bytes.ends_with(b"%%EOF\n"));
+        assert_eq!(reopened_text(doc.bytes.clone()), text);
+        assert!(doc.spare.is_none(), "no file is kept besides the one shown");
+        buffers.push(doc.bytes.as_ptr() as usize);
+    }
+    assert_eq!(buffers[1], buffers[0], "the second edit is written into the first one's file");
+    assert_eq!(buffers[2], buffers[0]);
+    s.undo(id).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.bytes.as_ptr() as usize, buffers[0], "and so is an undo");
+    assert_eq!(reopened_text(doc.bytes.clone()), "Page 123");
+}
+
 /// Each draft typed through content jobs writes a working file; the one before last is kept and
 /// written into again (only the edits after the original are written). The files are whole, begin
 /// with the original and open with the draft, as those `replace_last` writes. Any other refresh
