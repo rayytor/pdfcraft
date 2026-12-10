@@ -92,6 +92,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::DeleteObjects { .. }
         | Edit::DeleteDrawing { .. }
         | Edit::PullFromNextPage { .. }
+        | Edit::PushToNextPage { .. }
         | Edit::EditTextLine { .. }
         | Edit::EditTextBlock { .. }
         | Edit::WrapText { .. }

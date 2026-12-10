@@ -154,3 +154,52 @@ fn a_paragraph_alone_gives_its_first_rows_and_goes_on_at_the_top_of_its_page() {
     let rest = text::text_blocks(&doc, 1).unwrap().into_iter().find(|b| b.rows.len() == 6 - came);
     assert!(rest.is_some());
 }
+
+#[test]
+fn what_overflows_a_page_moves_to_the_top_of_the_next_and_that_page_moves_down() {
+    let first =
+        [line(700.0, "First page text."), line(140.0, "First page more."), line(100.0, "First page last."), line(60.0, "First page over.")].join(" ");
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let mut doc = book(&[&first, &full("Second page first."), &full("Third page first.")]);
+    assert!(text::page_overflows(&doc, 0).unwrap());
+    assert!(!text::page_overflows(&doc, 1).unwrap());
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 0), rows(&doc, 1));
+    assert_eq!(here.len(), 3, "{here:?}");
+    assert_eq!(here[2], ("First page last.".to_owned(), 100.0));
+    assert!(!text::page_overflows(&doc, 0).unwrap());
+    // It stands where the next page began, and that page's own rows are a row or two lower.
+    assert_eq!(there[0], ("First page over.".to_owned(), 700.0), "{there:?}");
+    let down = 700.0 - there[1].1;
+    assert_eq!(there[1].0, "Second page first.");
+    assert!((12.0..40.0).contains(&down), "{there:?}");
+    assert!((there[2].1 - (100.0 - down)).abs() < 0.01, "{there:?}");
+    // Which overflows in turn; a page that does not is left alone.
+    assert!(text::page_overflows(&doc, 1).unwrap());
+    let mut doc = doc;
+    let before = streams(&doc, 0);
+    assert!(!text::push_to_next_page(&mut doc, 0).unwrap());
+    assert_eq!(streams(&doc, 0), before);
+    assert!(text::push_to_next_page(&mut doc, 1).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rows(&doc, 2)[0], ("Its last line.".to_owned(), 700.0));
+}
+
+#[test]
+fn a_paragraph_that_overflows_is_split_where_the_page_ends() {
+    let names = ["Row one of it.", "Row two of it.", "Row three of it.", "Row four of it.", "Row five of it.", "Row six of it."];
+    let paragraph: Vec<String> = names.iter().enumerate().map(|(i, t)| format!("1 0 0 1 72 {} Tm ({t}) Tj", 136 - 12 * i)).collect();
+    let first = format!("{} {} BT /T1 10 Tf {} ET", line(700.0, "First page text."), line(160.0, "First page more."), paragraph.join(" "));
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let mut doc = book(&[&first, &full("Second page first."), &full("Third page first.")]);
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 0), rows(&doc, 1));
+    // Rows one to four end no lower than the other pages' last line: they are where they were.
+    let stayed: Vec<(&str, f64)> = here[2..].iter().map(|(t, y)| (t.as_str(), *y)).collect();
+    assert_eq!(stayed, [(names[0], 136.0), (names[1], 124.0), (names[2], 112.0), (names[3], 100.0)], "{here:?}");
+    assert_eq!(there[0], (names[4].to_owned(), 700.0), "{there:?}");
+    assert_eq!(there[1], (names[5].to_owned(), 688.0), "{there:?}");
+    assert_eq!(there[2].0, "Second page first.");
+}

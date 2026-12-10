@@ -330,6 +330,7 @@ impl Edit {
             Edit::DeleteContent { .. } | Edit::DeleteObjects { .. } => Label::of("Delete content"),
             Edit::DeleteDrawing { .. } => Label::of("Delete drawing"),
             Edit::PullFromNextPage { .. } => Label::of("Pull text back"),
+            Edit::PushToNextPage { .. } => Label::of("Move text on"),
             Edit::ReplaceImage { .. } => Label::of("Replace image"),
             Edit::PasteContent { .. } | Edit::PasteObjects { .. } => Label::of("Paste"),
             Edit::ApplyRedactions { .. } => Label::of("Apply redactions"),

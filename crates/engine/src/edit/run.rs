@@ -121,6 +121,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::DeleteObjects { .. }
         | Edit::DeleteDrawing { .. }
         | Edit::PullFromNextPage { .. }
+        | Edit::PushToNextPage { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
         | Edit::PasteContent { .. }
@@ -909,6 +910,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::DeleteDrawing { page, index } => pdfcraft_edit::text::delete_drawing(doc, *page, *index)?,
+        Edit::PushToNextPage { page } => {
+            if !pdfcraft_edit::text::push_to_next_page(doc, *page)? {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
+            }
+        }
         Edit::PullFromNextPage { page } => {
             // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.
             let mut pulls = 0;

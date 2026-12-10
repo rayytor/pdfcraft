@@ -48,7 +48,7 @@ pub mod forms;
 mod interp;
 mod lines;
 mod pull;
-pub use pull::{page_ends_short, pull_from_next_page};
+pub use pull::{page_ends_short, page_overflows, pull_from_next_page, push_to_next_page};
 mod push;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;

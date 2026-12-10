@@ -522,6 +522,13 @@ pub enum Edit {
     PullFromNextPage {
         page: usize,
     },
+    /// Move what overflows `page` (content that ends lower than the pages around it go, after
+    /// text was typed above it) to the top of the page after it, whose content moves down: what
+    /// a word processor does when text is typed. A paragraph is split where the page ends.
+    /// Refused, and nothing changes, when nothing overflows.
+    PushToNextPage {
+        page: usize,
+    },
     /// Edit text in a paragraph box: replace paragraph `block` (from `Document::text_blocks`),
     /// rewrapped to the box's width.
     EditTextBlock {

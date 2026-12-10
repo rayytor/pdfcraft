@@ -107,7 +107,9 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let in_body = |r: [f64; 4]| {
         let centre = (r[1] + r[3]) / 2.0;
         let background = r[2] - r[0] >= width * BACKGROUND && r[3] - r[1] >= height * BACKGROUND;
-        head.is_none_or(|h| centre < h) && foot.is_none_or(|f| centre > f) && r[3] > media[1] && r[1] < media[3] && !background
+        // What an overflow pushed under the page's lower edge is still the page's.
+        let on_page = r[3] > media[1] - height && r[1] < media[3];
+        head.is_none_or(|h| centre < h) && (foot.is_none_or(|f| centre > f) || r[3] <= media[1]) && on_page && !background
     };
     let mut things = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
@@ -298,6 +300,92 @@ pub fn page_ends_short(doc: &Document, page: usize) -> Result<bool, EditError> {
 /// the rest of that page up. Gives whether anything moved; `false` changes nothing: no room for
 /// the next page's first band, no next page, or pages of another size or turned.
 pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, EditError> {
+    pull(doc, page, None)
+}
+
+/// How low the content of `page` may go: as low as the pages around it go, but not onto its
+/// footer. `None` when no page around tells.
+fn floor(doc: &Document, page: usize, here: &Body) -> Result<Option<f64>, EditError> {
+    let around = lowest_around(doc, page, here.media, &[page])?;
+    Ok(around.map(|low| (here.media[1] + low).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP))))
+}
+
+/// The first band of `rows` that ends under `limit`: it and those after it overflow.
+fn overflow(rows: &[(Vec<usize>, f64, f64)], limit: f64) -> Option<usize> {
+    rows.iter().position(|(_, _, bottom)| *bottom < limit - 0.5)
+}
+
+/// Whether the content of `page` goes lower than the pages around it do (text was typed and what
+/// lay under it moved down).
+pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
+    let Some(media) = upright_box(doc, page)? else {
+        return Ok(false);
+    };
+    let here = body(doc, page, media)?;
+    Ok(floor(doc, page, &here)?.is_some_and(|limit| overflow(&bands(&here.things), limit).is_some()))
+}
+
+/// Moves what overflows `page` (the bands that end lower than the pages around it go) to the top
+/// of the page after it, whose content moves down by as much; then the rows of it that still
+/// fit come back, so a paragraph is split where the page ends. Gives whether anything moved;
+/// `false` changes nothing: nothing overflows, the whole page is one band, no next page, or
+/// pages of another size or turned. The next page may overflow in turn afterwards.
+pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditError> {
+    let next = page + 1;
+    let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
+        return Ok(false);
+    };
+    if !same_size(media, next_media) {
+        return Ok(false);
+    }
+    let here = body(doc, page, media)?;
+    let Some(limit) = floor(doc, page, &here)? else {
+        return Ok(false);
+    };
+    let rows = bands(&here.things);
+    let Some(first) = overflow(&rows, limit).filter(|first| *first > 0) else {
+        return Ok(false);
+    };
+    let there = body(doc, next, next_media)?;
+    let (top, bottom) = (rows[first].1, rows[rows.len() - 1].2);
+    let gap = (rows[first - 1].2 - top).max(0.0);
+    // They land where the next page's content begins, or as high as this page's does.
+    let land = there.things.iter().map(|(_, r)| r[3]).reduce(f64::max).unwrap_or(rows[0].1 - media[1] + next_media[1]);
+    let moved: Vec<Thing> = rows[first..].iter().flat_map(|(members, ..)| members.iter().map(|i| here.things[*i].0)).collect();
+    let targets: Vec<ObjectTarget> = moved
+        .iter()
+        .filter_map(|t| match t {
+            Thing::Paragraph(i) => Some(ObjectTarget { kind: ObjectKind::Text, index: *i }),
+            Thing::Picture(i) => Some(ObjectTarget { kind: ObjectKind::Image, index: *i }),
+            Thing::Path(_) => None,
+        })
+        .collect();
+    let shapes: Vec<(usize, [f64; 4])> =
+        moved.iter().filter_map(|t| if let Thing::Path(i) = t { Some((here.paths[*i].paint, here.paths[*i].rect)) } else { None }).collect();
+    let dx = match (here.left, there.left) {
+        (Some(a), Some(b)) if (a - b).abs() <= MAX_MIRROR => b - a,
+        _ => 0.0,
+    };
+    let mut work = doc.clone();
+    let copied = copy_objects_with_paths(&work, page, &targets, &shapes)?;
+    if let Some(lowest) = there.lowest() {
+        let things: Vec<Thing> = there.things.iter().map(|(t, _)| *t).collect();
+        let clips: Vec<usize> =
+            there.clips.iter().copied().filter(|i| there.paths[*i].rect[3] <= land + 0.5 && there.paths[*i].rect[1] >= lowest - 0.5).collect();
+        translate(&mut work, next, &there, &things, &clips, [0.0, -(top - bottom + gap.clamp(GAP[0], GAP[1]))])?;
+    }
+    paste_objects(&mut work, next, &copied, [dx, land - top])?;
+    remove(&mut work, page, &here, &moved)?;
+    // The rows of the first band that fit above the limit come back.
+    pull(&mut work, page, Some((limit - media[1], gap)))?;
+    *doc = work;
+    Ok(true)
+}
+
+/// [`pull_from_next_page`]; with `fixed`, the room ends that high above the page's lower edge
+/// instead of where the pages around end, and the first band lands that far under the page's
+/// last thing (what an overflow just moved away comes back to where it was).
+fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bool, EditError> {
     let next = page + 1;
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
@@ -311,7 +399,10 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
     };
-    let gap = rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(GAP[0], GAP[1]);
+    let gap = match fixed {
+        Some((_, gap)) => gap,
+        None => rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(GAP[0], GAP[1]),
+    };
     // With nothing left on the page, the first band lands as high as it was on its own.
     let end = here.lowest().unwrap_or(first_top - next_media[1] + media[1] + gap);
     // The first band does not fit even in all the room there can be: no need to read more pages.
@@ -324,8 +415,13 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     }
     // Heights are compared from each page's own lower edge.
     let from_foot = |b: &Body| b.lowest().map(|y| y - b.media[1]);
-    let around = lowest_around(doc, page, media, &[page, next])?;
-    let lowest = [from_foot(&here), from_foot(&there), around].into_iter().flatten().reduce(f64::min);
+    let lowest = match fixed {
+        Some((limit, _)) => Some(limit),
+        None => {
+            let around = lowest_around(doc, page, media, &[page, next])?;
+            [from_foot(&here), from_foot(&there), around].into_iter().flatten().reduce(f64::min)
+        }
+    };
     let Some(lowest) = lowest else {
         return Ok(false);
     };

@@ -384,6 +384,12 @@ impl Document {
         self.editor.as_ref().is_none_or(|e| pdfcraft_edit::text::page_ends_short(&e.cos, page).unwrap_or(true))
     }
 
+    /// Whether the page's content goes lower than the pages around it do: see
+    /// [`pdfcraft_edit::text::page_overflows`].
+    pub fn page_overflows(&self, page: usize) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_edit::text::page_overflows(&e.cos, page).unwrap_or(false))
+    }
+
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,
     /// so even a large crop-box origin cannot erase a small drag by cancellation.
     pub fn object_move_offset(&self, page: usize, delta: [f64; 2]) -> Result<[f64; 2], String> {
