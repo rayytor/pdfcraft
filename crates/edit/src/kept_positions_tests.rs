@@ -559,3 +559,24 @@ fn a_mark_over_a_letter_that_a_space_follows_stays_with_the_letter() {
     assert_eq!((mark.0 - k.0, mark.1 - k.1), (100, 650));
     assert_eq!((after.0 - k.0, after.1 - k.1), (1000, 0));
 }
+
+/// A font without a space glyph (InDesign's subsets) has its spaces drawn by the run beside
+/// them. The space behind a mark over a letter is not the mark's to draw: the mark takes no
+/// room in the row, and the space would take none either.
+#[test]
+fn the_space_behind_a_mark_over_a_letter_keeps_its_width_in_a_font_without_a_space() {
+    // "k" is at 122 to 127 and the mark over it; "of" starts a space further, at 132.
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm [(the) -500 (speed) -500 (k)] TJ /T1 6 Tf 1 0 0 1 123 706.5 Tm (^) Tj \
+                   /T1 10 Tf 1 0 0 1 132 700 Tm [(of) -500 (it) -500 (is) -500 (large)] TJ ET";
+    let widths = vec!["500"; 90].join(" ");
+    let mut doc = build(content, &format!("/FirstChar 33 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding"), "", Vec::new());
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].editor_text, "the speed k^ of it is large");
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("the speed k^ of it is larger"), &style).unwrap();
+    let doc = reopen(&doc);
+    let (k, mark, after) = (place_of(&doc, 'k'), place_of(&doc, '^'), place_of(&doc, 'o'));
+    assert_eq!((mark.0 - k.0, mark.1 - k.1), (100, 650));
+    assert_eq!((after.0 - k.0, after.1 - k.1), (1000, 0), "the letter, a space, then the next word");
+}

@@ -2394,12 +2394,21 @@ fn segment_underline_runs(
 /// The returned slot is the space's style index from before that reassignment, where the
 /// grouping key changed. Underlines stay with that style; the row itself keeps the neighbour's
 /// key so the space is not a group of its own.
-fn assign_subset_space_fonts(row: &mut [(char, usize, String)], metrics: &std::collections::BTreeMap<String, Metrics>) -> Vec<Option<usize>> {
+///
+/// A mark over a letter (`rides`) is no neighbour: it takes no room in the row, and a space in
+/// its run would take none either.
+fn assign_subset_space_fonts(
+    row: &mut [(char, usize, String)],
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    rides: impl Fn(usize) -> bool,
+) -> Vec<Option<usize>> {
     let mut right_any = vec![None; row.len()];
     let mut next_any: Option<(usize, String)> = None;
     for (i, item) in row.iter().enumerate().rev() {
         if item.0 != ' ' {
-            next_any = Some((item.1, item.2.clone()));
+            if !rides(item.1) {
+                next_any = Some((item.1, item.2.clone()));
+            }
         } else if let Some(slot) = right_any.get_mut(i) {
             *slot = next_any.clone();
         }
@@ -2408,7 +2417,9 @@ fn assign_subset_space_fonts(row: &mut [(char, usize, String)], metrics: &std::c
     let mut underline_style = vec![None; row.len()];
     for (i, item) in row.iter_mut().enumerate() {
         if item.0 != ' ' {
-            prev_any = Some((item.1, item.2.clone()));
+            if !rides(item.1) {
+                prev_any = Some((item.1, item.2.clone()));
+            }
             continue;
         }
         if metrics.get(&item.2).is_none_or(|m| m.encode(" ").is_some()) {
@@ -2978,7 +2989,7 @@ pub(crate) fn rewrite_styled_block(
         .iter()
         .map(|row| measure(row.get(..row.iter().take_while(|c| c.0 == ' ').count()).unwrap_or_default()))
         .collect::<Result<Vec<_>, _>>()?;
-    let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
+    let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, |line| rides(line).is_some())).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
