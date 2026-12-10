@@ -497,7 +497,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     let mut cache = HashMap::new();
     let mut lines: Vec<TextLine> = Vec::new();
     let mut carry = Carry::new();
-    carry.scopes = std::sync::Arc::new(super::structure::paragraph_scopes(doc, &p.dict));
+    carry.scopes = super::structure::paragraph_scopes(doc, &p.dict);
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
     let pieces = joined(&content_streams(doc, &p.dict)?);
