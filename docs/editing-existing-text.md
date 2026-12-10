@@ -223,6 +223,28 @@ and two saves/reopens on four pages; independent PDFium checks extraction and re
 No private document, font or screenshot
 is included in the repository.
 
+## Symbols set in their own frame (InDesign)
+
+InDesign anchors a formula symbol in the middle of a sentence as a small frame of its own, tags
+it as a paragraph inside the paragraph (`P > Story > P > Span`), and draws a vector arrow over
+it as one small glyph in a text object of its own. Three rules keep such a sentence one
+paragraph, and its symbols intact, when it is edited:
+
+- **Glyphs.** A letter the edit leaves alone is written with the glyph code the page drew it
+  with, also when the font has a lower code that reads the same ("ϑ" and "θ"). Typed letters
+  take the lowest code, as before. Letters only (Latin, Greek, Cyrillic, Armenian), and the
+  marks below.
+- **Marks.** One small raised glyph that starts over the last letter of the run before it is a
+  mark over that letter, not text after it (`over_marks` in `text_regions/grouping.rs`). It
+  joins the letter's row, moves and wraps with the letter, keeps its own size and rise, and
+  takes no room in the row. Spaces after the letter in its run do not part the two.
+- **Tags.** A paragraph element set between the kids of another paragraph, through grouping
+  elements only (`Story`, `Sect`, `Div`, `Span`…), is part of that paragraph (`paragraph_of`
+  in `text/structure.rs`). One that is its first or last kid is still its own.
+
+Not covered: a lowered subscript kerned back under the letter before it, and a framed symbol
+that opens or closes its paragraph.
+
 ## Paragraph numbers (automation)
 
 A paragraph's number is its position in a list that is regrouped from geometry on every read,
