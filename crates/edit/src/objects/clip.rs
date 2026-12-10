@@ -54,7 +54,30 @@ impl CopiedObjects {
 /// Copy `targets` (references from one [`editable_objects`] inventory of `page`). The document
 /// is not changed.
 pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Result<CopiedObjects, EditError> {
-    if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
+    if targets.is_empty() {
+        return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
+    }
+    copy(doc, page, targets, &[], false)
+}
+
+/// [`copy_objects`] with shapes the page's content paints besides: `paths` names each by the
+/// operator that paints it, with its box. The copy draws them too, each in its place in the
+/// page's drawing order (content pulled back from the next page takes its rules and boxes along).
+///
+/// This copy also keeps the `/ActualText` spans around the text it shows: in a font whose space
+/// glyph has no Unicode value each space is told by such a span, and without them the moved
+/// paragraphs would read with another character for every space.
+pub(crate) fn copy_objects_with_paths(
+    doc: &Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    paths: &[(usize, [f64; 4])],
+) -> Result<CopiedObjects, EditError> {
+    copy(doc, page, targets, paths, true)
+}
+
+fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, [f64; 4])], spans: bool) -> Result<CopiedObjects, EditError> {
+    if (targets.is_empty() && paths.is_empty()) || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
     }
     let mut inventory: BTreeMap<_, _> = editable_objects(doc, page)?.into_iter().map(|o| (o.target, o)).collect();
@@ -88,11 +111,17 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
             }
         }
     }
+    keep.extend(paths.iter().map(|(paint, _)| *paint));
     let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
-    let drawn = replay(&ops, &keep, &shows)?;
-    let rect = objects.iter().map(|o| o.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
+    let drawn = replay(&ops, &keep, &shows, spans)?;
+    let rect = objects
+        .iter()
+        .map(|o| o.rect)
+        .chain(paths.iter().map(|(_, r)| *r))
+        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+        .unwrap_or_default();
     Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects })
 }
 
@@ -102,12 +131,23 @@ fn paints(op: &Op) -> bool {
 }
 
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
-/// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]).
-fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i64)>) -> Result<Vec<Op>, EditError> {
+/// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]). With `spans`,
+/// an `/ActualText` span with an inline property list is kept around the copied text it holds.
+fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i64)>, spans: bool) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
     let mut out = Vec::new();
     let (mut depth, mut in_text) = (0usize, false);
     let (mut path, mut clips) = (Vec::new(), false);
+    // The marked-content sequences open now: an `/ActualText` span's operator, and whether the
+    // copy has opened it (it does when the first copied text in it is shown).
+    let mut marked: Vec<Option<(&Op, bool)>> = Vec::new();
+    let close_spans = |marked: &mut Vec<Option<(&Op, bool)>>, out: &mut Vec<Op>| {
+        for (_, open) in marked.iter_mut().rev().flatten() {
+            if std::mem::take(open) {
+                out.push(Op::new("EMC", Vec::new()));
+            }
+        }
+    };
     for (i, op) in ops.iter().enumerate().take(last.saturating_add(1)) {
         let kept = keep.contains(&i);
         match op.op.as_slice() {
@@ -128,6 +168,8 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                 out.push(op.clone());
             }
             b"ET" if in_text => {
+                // A span the copy opened inside this text object ends in it.
+                close_spans(&mut marked, &mut out);
                 in_text = false;
                 out.push(op.clone());
             }
@@ -156,6 +198,11 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                 }
                 match shows.get(&i) {
                     Some((tm, _)) if kept => {
+                        for (span, open) in marked.iter_mut().flatten() {
+                            if !std::mem::replace(open, true) {
+                                out.push((*span).clone());
+                            }
+                        }
                         out.push(Op::new("Tm", tm.0.map(Object::Real).to_vec()));
                         out.push(if op.is("TJ") { op.clone() } else { Op::new("Tj", op.operands.last().cloned().into_iter().collect()) });
                     }
@@ -174,7 +221,19 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                     out.push(Op::new("TL", vec![Object::Real(-y)]));
                 }
             }
-            b"Td" | b"Tm" | b"T*" | b"BDC" | b"BMC" | b"EMC" | b"MP" | b"DP" => {}
+            b"BDC" | b"BMC" => {
+                let actual_text = spans
+                    && op.is("BDC")
+                    && op.operands.len() == 2
+                    && op.operands.get(1).and_then(Object::as_dict).is_some_and(|d| d.len() == 1 && d.get(b"ActualText").is_some());
+                marked.push(actual_text.then_some((op, false)));
+            }
+            b"EMC" => {
+                if let Some(Some((_, true))) = marked.pop() {
+                    out.push(op.clone());
+                }
+            }
+            b"Td" | b"Tm" | b"T*" | b"MP" | b"DP" => {}
             b"Do" | b"sh" | b"BI" => {
                 if kept {
                     out.push(op.clone());
@@ -183,6 +242,7 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
             _ => out.push(op.clone()),
         }
     }
+    close_spans(&mut marked, &mut out);
     if in_text {
         out.push(Op::new("ET", Vec::new()));
     }

@@ -515,6 +515,12 @@ pub enum Edit {
         page: usize,
         index: usize,
     },
+    /// Fill the room at the foot of `page` with the first things of the page after it (whole
+    /// paragraphs, pictures and drawn shapes, as many as fit) and move the rest of that page up:
+    /// what a word processor does when text is deleted. Changes nothing when nothing fits.
+    PullFromNextPage {
+        page: usize,
+    },
     /// Edit text in a paragraph box: replace paragraph `block` (from `Document::text_blocks`),
     /// rewrapped to the box's width.
     EditTextBlock {

@@ -678,6 +678,35 @@ pub fn page_drawings(doc: &Document, page: usize) -> Result<Vec<PageDrawing>, Ed
     Ok(own_drawings(doc, page, &paths)?.into_iter().map(|i| PageDrawing { rect: paths[i].rect }).collect())
 }
 
+/// Takes the painted paths `which` (indexes into `paths`, the page's paths as it is now) off
+/// `page` in one pass. A path that also clips stops being painted and goes on clipping.
+pub(super) fn delete_paths(doc: &mut Document, page: usize, paths: &[PagePath], which: &[usize]) -> Result<(), EditError> {
+    if which.is_empty() {
+        return Ok(());
+    }
+    let mut paints: HashMap<usize, bool> = HashMap::new();
+    let mut builds: BTreeSet<usize> = BTreeSet::new();
+    for i in which {
+        let path = paths.get(*i).ok_or_else(|| EditError::Invalid("a drawn shape of the next page no longer exists".into()))?;
+        paints.insert(path.paint, path.clips);
+        if !path.clips {
+            builds.extend(path.ops.iter().copied());
+        }
+    }
+    let p = page_dict(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let data = splice(&pieces, &ops, |i| match paints.get(&i) {
+        Some(true) => (vec![Op::new("n", Vec::new())], false),
+        Some(false) => (Vec::new(), false),
+        None => (Vec::new(), !builds.contains(&i)),
+    });
+    let contents = rewritten_contents(doc, &streams, data)?;
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
 /// Deletes drawing `index` (from [`page_drawings`]) of `page`. A shape that also clips what is
 /// drawn after it stops being painted and goes on clipping. If it was the last thing in a row
 /// whose text was deleted before, what lies under the row moves up into its place.

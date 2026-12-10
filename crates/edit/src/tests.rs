@@ -21,6 +21,8 @@ mod lesson_books;
 mod make_room;
 #[path = "page_furniture_tests.rs"]
 mod page_furniture;
+#[path = "pull_tests.rs"]
+mod pull;
 #[path = "space_indent_tests.rs"]
 mod space_indent;
 #[path = "word_gap_tests.rs"]
