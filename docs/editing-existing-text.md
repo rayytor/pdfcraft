@@ -242,8 +242,16 @@ paragraph, and its symbols intact, when it is edited:
   elements only (`Story`, `Sect`, `Div`, `Span`…), is part of that paragraph (`paragraph_of`
   in `text/structure.rs`). One that is its first or last kid is still its own.
 
-Not covered: a lowered subscript kerned back under the letter before it, and a framed symbol
-that opens or closes its paragraph.
+Two details of such files the rules lean on. Every space of a body line is a glyph in an
+`/ActualText` span of its own: the span's characters have no glyph code, the letters around
+them keep theirs, and a space is never drawn in a mark's run (a font without a space glyph
+has its spaces drawn by the run beside them). And a subscript starts where its letter ends,
+which is a letter spacing before the end of the letter's run: an overlap of up to a tenth of
+the smaller size is still "behind" for joining a raised or lowered run to its row.
+
+Not covered: a framed symbol that opens or closes its paragraph, and a full stop raised to
+stand for a multiplication dot right after a superscript, which comes down to the baseline
+when its row is rewritten.
 
 ## Paragraph numbers (automation)
 
