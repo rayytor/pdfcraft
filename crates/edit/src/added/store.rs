@@ -1,7 +1,7 @@
 use super::draw::{draw, params};
 use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
-use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
+use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, contents, page_list, place_tagged};
 
 /// A text item's gray or CMYK ink. Items written before inks, and an ink out of range or not
 /// made only of numbers (a `/Gray` name, a `/CMYK` entry that isn't a number), have none: the
@@ -109,50 +109,68 @@ fn for_each_content_entry(doc: &Document, page: &pdfcraft_model::Page, mut visit
 pub fn scan_markers(doc: &Document) -> MarkerScan {
     let mut scan = MarkerScan::default();
     for (pi, page) in page_list(doc).iter().enumerate() {
-        for_each_content_entry(doc, page, |entry| {
-            with_resolved(doc, entry, |resolved| {
-                let Some(dict) = resolved.as_dict() else { return };
-                let tag = dict.name(b"PCMark");
-                let kind = if tag == Some(&b"HeaderFooter"[..]) {
-                    Some(MarkKind::HeaderFooter)
-                } else if tag == Some(&b"Watermark"[..]) {
-                    Some(MarkKind::Watermark)
-                } else if tag == Some(&b"Background"[..]) {
-                    Some(MarkKind::Background)
-                } else if tag == Some(&b"PrinterMarks"[..]) {
-                    Some(MarkKind::PrinterMarks)
-                } else {
-                    None
-                };
-                if let Some(kind) = kind
-                    && !scan.marks.contains(&kind)
-                {
-                    scan.marks.push(kind);
-                }
-
-                let Some(obj) = Object::as_ref(entry) else { return };
-                if tag != Some(TAG.as_bytes()) {
-                    return;
-                }
-                let Some(params_object) = dict.get(b"PCAdded") else { return };
-                with_resolved(doc, params_object, |resolved_params| {
-                    let Some(params) = resolved_params.as_dict() else { return };
-                    if let Some(content) = parse(doc, params) {
-                        // Display points depend on the page's /UserUnit. An item records the one it was
-                        // written for; none means 1, as for items written before display space followed
-                        // /UserUnit.
-                        let written = params
-                            .get(b"UserUnit")
-                            .and_then(Object::as_f64)
-                            .filter(|u| u.is_finite() && *u >= 1.0)
-                            .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT));
-                        scan.added.push(Added { page: pi, obj, content: content.scaled(page.user_unit(doc) / written) });
-                    }
-                });
-            });
-        });
+        scan_page(doc, pi, page, &mut scan);
     }
     scan
+}
+
+/// The added items of page `page` (from 0), in drawing order: what [`list_added`] lists for that
+/// page, read from that page alone. An edit of one page asks for its items several times over
+/// (a typed letter that pushes what lies below it does, and every change to a picture), and
+/// [`list_added`] reads every page of the document for each asking: 15 to 30 ms in a book of
+/// 417 pages, for an answer that is one page's.
+pub fn added_on(doc: &Document, page: usize) -> Vec<Added> {
+    let mut scan = MarkerScan::default();
+    if let Some(p) = pdfcraft_model::page(doc, page) {
+        scan_page(doc, page, &p, &mut scan);
+    }
+    scan.added
+}
+
+/// What the content entries of `page`, the document's page `pi` (from 0), add to `scan`.
+fn scan_page(doc: &Document, pi: usize, page: &pdfcraft_model::Page, scan: &mut MarkerScan) {
+    for_each_content_entry(doc, page, |entry| {
+        with_resolved(doc, entry, |resolved| {
+            let Some(dict) = resolved.as_dict() else { return };
+            let tag = dict.name(b"PCMark");
+            let kind = if tag == Some(&b"HeaderFooter"[..]) {
+                Some(MarkKind::HeaderFooter)
+            } else if tag == Some(&b"Watermark"[..]) {
+                Some(MarkKind::Watermark)
+            } else if tag == Some(&b"Background"[..]) {
+                Some(MarkKind::Background)
+            } else if tag == Some(&b"PrinterMarks"[..]) {
+                Some(MarkKind::PrinterMarks)
+            } else {
+                None
+            };
+            if let Some(kind) = kind
+                && !scan.marks.contains(&kind)
+            {
+                scan.marks.push(kind);
+            }
+
+            let Some(obj) = Object::as_ref(entry) else { return };
+            if tag != Some(TAG.as_bytes()) {
+                return;
+            }
+            let Some(params_object) = dict.get(b"PCAdded") else { return };
+            with_resolved(doc, params_object, |resolved_params| {
+                let Some(params) = resolved_params.as_dict() else { return };
+                if let Some(content) = parse(doc, params) {
+                    // Display points depend on the page's /UserUnit. An item records the one it was
+                    // written for; none means 1, as for items written before display space followed
+                    // /UserUnit.
+                    let written = params
+                        .get(b"UserUnit")
+                        .and_then(Object::as_f64)
+                        .filter(|u| u.is_finite() && *u >= 1.0)
+                        .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT));
+                    scan.added.push(Added { page: pi, obj, content: content.scaled(page.user_unit(doc) / written) });
+                }
+            });
+        });
+    });
 }
 
 fn validate(c: &Content) -> Result<(), EditError> {
@@ -209,9 +227,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
-    let all = page_list(doc);
-    check(&[page], all.len())?;
-    let p = &all[page];
+    let p = &one_page(doc, page)?;
     let view = p.view_matrix(doc);
     let user_unit = p.user_unit(doc);
     // The page gets its own copy of its resources with the item's fonts and images added, and
@@ -248,14 +264,19 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         }
         None => {
             // place_tagged appends a new stream; recover its reference.
-            let p = page_list(doc).swap_remove(page);
+            let p = one_page(doc, page)?;
             place_tagged(doc, &p, TAG, content.clone(), false)?;
-            let p = page_list(doc).swap_remove(page);
+            let p = one_page(doc, page)?;
             let r = contents(doc, &p)?.last().and_then(Object::as_ref).ok_or_else(|| EditError::Invalid("could not add the content".into()))?;
             doc.set(r, Object::Stream(stream));
             Ok(r)
         }
     }
+}
+
+/// Page `page` (from 0) as [`page_list`] lists it, without building the other pages.
+fn one_page(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
+    pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))
 }
 
 /// Every added item, page by page, in drawing order.
@@ -266,15 +287,11 @@ pub fn list_added(doc: &Document) -> Vec<Added> {
 /// Add an item to a page (0-based). Returns its index among the page's added items.
 pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize, EditError> {
     write(doc, page, c, None)?;
-    Ok(list_added(doc).iter().filter(|a| a.page == page).count() - 1)
+    Ok(added_on(doc, page).len() - 1)
 }
 
 fn find(doc: &Document, page: usize, index: usize) -> Result<Added, EditError> {
-    list_added(doc)
-        .into_iter()
-        .filter(|a| a.page == page)
-        .nth(index)
-        .ok_or_else(|| EditError::Invalid(format!("page {} has no added item {}", page + 1, index + 1)))
+    added_on(doc, page).into_iter().nth(index).ok_or_else(|| EditError::Invalid(format!("page {} has no added item {}", page + 1, index + 1)))
 }
 
 /// Replace item `index` of `page` (moved, resized, retyped or reformatted).
@@ -290,7 +307,7 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
 /// Remove item `index` of `page`.
 pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     let a = find(doc, page, index)?;
-    let p = page_list(doc).swap_remove(page);
+    let p = one_page(doc, page)?;
     let list: Vec<Object> = contents(doc, &p)?.into_iter().filter(|o| o.as_ref() != Some(a.obj)).collect();
     let fonts = own_fonts(doc, a.obj);
     // Only the page's own resources carry an item's fonts (`write` gives the page a copy).
@@ -316,7 +333,7 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
 /// alone. For previews on a copy of the document; the page's resources stay as they are.
 pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     let a = find(doc, page, index)?;
-    let p = page_list(doc).swap_remove(page);
+    let p = one_page(doc, page)?;
     // An item's stream starts from the page's initial graphics state: `place_tagged` closes
     // everything drawn before it, so it draws the same on its own.
     doc.update_dict(p.obj, |d| {

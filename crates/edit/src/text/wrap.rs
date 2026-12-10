@@ -145,7 +145,7 @@ pub(crate) fn added_picture_rects(doc: &Document, page: usize, added: &[usize]) 
     if added.is_empty() {
         return Ok(Vec::new());
     }
-    let items: Vec<crate::Added> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let items: Vec<crate::Added> = crate::added_on(doc, page);
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let images = crate::page_images(doc, page)?;

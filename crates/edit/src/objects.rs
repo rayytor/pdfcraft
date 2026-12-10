@@ -57,7 +57,7 @@ fn valid_rect(rect: [f64; 4]) -> bool {
 
 pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObject>, EditError> {
     checked_streams(doc, page)?;
-    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let added = crate::added_on(doc, page);
     if added.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
     }
@@ -151,7 +151,7 @@ struct AddedGeometry {
 /// from today's page rotation/crop/UserUnit. Read its original placement, including graphics
 /// state from preceding streams. MoveOrigin retains that basis after a byte-preserving move.
 fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeometry>), EditError> {
-    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let added = crate::added_on(doc, page);
     if added.is_empty() {
         return Ok((Pieces::default(), Vec::new()));
     }

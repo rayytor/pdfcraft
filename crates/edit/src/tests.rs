@@ -1132,6 +1132,35 @@ fn added_items_follow_the_page_user_unit() {
     assert_eq!((old.rect[0], old.rect[2], old.rect[3], old.size), (144.0, 600.0, 1400.0, 28.0), "scaled to points");
 }
 
+/// A page's added items are read from that page alone ([`added_on`]): the same items, in the
+/// same order, as the pass over every page lists for it. An edit of one page asks for them
+/// several times, and the pass over a 417-page book took 15 to 30 ms each time.
+#[test]
+fn one_pages_added_items_are_those_the_whole_document_lists_for_it() {
+    let mut doc = fixture();
+    let text = |s: &str, y: f64| Content::Text(AddedText { rect: [72.0, y, 300.0, y + 40.0], text: s.into(), size: 14.0, ..AddedText::default() });
+    assert_eq!(add_content(&mut doc, 2, &text("First", 600.0)).unwrap(), 0);
+    add_content(&mut doc, 0, &text("Elsewhere", 600.0)).unwrap();
+    assert_eq!(add_content(&mut doc, 2, &text("Second", 500.0)).unwrap(), 1, "the index among the page's own items");
+    for doc in [doc.clone(), reopen(&doc)] {
+        let all = list_added(&doc);
+        for page in 0..pdfcraft_model::pages(&doc).len() {
+            let expected: Vec<Added> = all.iter().filter(|a| a.page == page).cloned().collect();
+            assert_eq!(added_on(&doc, page), expected, "page {page}");
+        }
+        assert_eq!(added_on(&doc, 2).len(), 2);
+        assert!(added_on(&doc, 99).is_empty(), "a page that does not exist has no items");
+    }
+    // Changing and removing an item reach it by its place on its own page.
+    update_content(&mut doc, 2, 1, &text("Changed", 500.0)).unwrap();
+    let Content::Text(t) = &added_on(&doc, 2)[1].content else { panic!() };
+    assert_eq!(t.text, "Changed");
+    delete_content(&mut doc, 2, 0).unwrap();
+    assert_eq!(added_on(&doc, 2).len(), 1);
+    assert_eq!(added_on(&doc, 0).len(), 1);
+    assert!(matches!(add_content(&mut doc, 99, &text("Nowhere", 600.0)), Err(EditError::NoSuchPage(99))));
+}
+
 fn tagged_dictionary(tag: &str, added: Option<Object>) -> Dict {
     let mut dict = Dict::new();
     dict.set(b"PCMark".to_vec(), Object::name(tag));

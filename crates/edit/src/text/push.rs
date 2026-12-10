@@ -190,7 +190,7 @@ fn move_below(
             all.push((Thing::Paragraph(i), b.rect, true));
         }
     }
-    let added: BTreeSet<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).map(|a| a.obj).collect();
+    let added: BTreeSet<_> = crate::added_on(doc, page).into_iter().map(|a| a.obj).collect();
     for (i, image) in crate::images::selectable_images(doc, page, &added)? {
         if let Some(r) = image.visible_rect.filter(|r| !beside(*r)) {
             all.push((Thing::Picture(i), r, true));
