@@ -420,24 +420,26 @@ fn rides_over(base: &TextLine, mark: &TextLine) -> bool {
     let mut glyphs = mark.text.chars();
     let one = glyphs.next().is_some_and(|c| !c.is_whitespace()) && glyphs.next().is_none();
     let (b, m) = (base.frame_rect(), mark.frame_rect());
-    // Where the base's last letter starts: a line of several letters tells only when upright.
-    let letters = base.text.chars().count();
-    let letter = match letters {
-        1 => Some(b[0]),
-        _ if base.upright() && base.char_x.len() == letters => base.char_x.last().copied(),
-        _ => None,
+    // Where the base's last letter starts and ends: spaces may follow it in its run (InDesign
+    // sets a symbol and a space in a frame, and the mark after them). A line of several
+    // characters tells where each starts only when upright.
+    let count = base.text.chars().count();
+    let Some(last) = base.text.chars().rev().position(|c| !c.is_whitespace()).map(|back| count - 1 - back) else { return false };
+    let placed = base.upright() && base.char_x.len() == count;
+    let (start, end) = match (count, base.char_x.get(last)) {
+        (1, _) => (b[0], b[2]),
+        (_, Some(start)) if placed => (*start, base.char_x.get(last + 1).copied().unwrap_or(b[2])),
+        _ => return false,
     };
-    let Some(letter) = letter else { return false };
     let up = mark.frame_origin().1 - base.frame_origin().1;
     let slack = mark.size * 0.25;
-    one && !base.text.ends_with(char::is_whitespace)
-        && same_plane(base, mark)
+    one && same_plane(base, mark)
         && mark.size < base.size * 0.9
         && up > base.size * 0.3
         && up < base.size * 1.2
-        && m[0] >= letter - slack
-        && m[2] <= b[2] + slack
-        && (m[0] + m[2]) / 2.0 < b[2]
+        && m[0] >= start - slack
+        && m[2] <= end + slack
+        && (m[0] + m[2]) / 2.0 < end
 }
 
 /// The lines of `rows` that are marks drawn over a letter ([`rides_over`]): for each, the line
@@ -666,8 +668,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let mut prev_in_row: Option<&TextLine> = None;
         for &index in row {
             let Some(line) = lines.get(index) else { continue };
+            // A mark over a letter stands in no gap: what follows it is as far from that letter.
+            let riding = prev_in_row.is_some_and(|base| rides_over(base, line));
             // Some producers position separate words without encoding a space.
             if let Some(prev) = prev_in_row
+                && !riding
                 && !row_text.ends_with(char::is_whitespace)
                 && !line.text.starts_with(char::is_whitespace)
                 && line.frame_rect()[0] - prev.frame_rect()[2] > line.size * 0.12
@@ -681,7 +686,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             row_text.push_str(&line.text);
             block.invisible &= line.origin.state.render_mode == 3;
             block.lines.push(index);
-            prev_in_row = Some(line);
+            if !riding {
+                prev_in_row = Some(line);
+            }
         }
         if !block.text.is_empty() {
             if block.text.ends_with('-') {

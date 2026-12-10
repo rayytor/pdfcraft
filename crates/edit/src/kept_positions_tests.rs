@@ -537,3 +537,25 @@ fn colouring_a_word_with_a_mark_over_a_letter_keeps_the_mark() {
     assert_eq!(letters(&doc), before);
     assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1);
 }
+
+/// InDesign sets a symbol and the space after it in one run, and the mark over the symbol after
+/// both: the mark is still that letter's. The row is not parted between the space and the mark,
+/// and no second space is read after the mark.
+#[test]
+fn a_mark_over_a_letter_that_a_space_follows_stays_with_the_letter() {
+    // "k" starts at 122 and its space at 127; the mark is over the "k", from 123 to 126.
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed k ) Tj /T1 6 Tf 1 0 0 1 123 706.5 Tm (^) Tj \
+                   /T1 10 Tf 1 0 0 1 132 700 Tm (of it is large) Tj 1 0 0 1 72 688 Tm (and then it stops there.) Tj ET";
+    let mut doc = page(content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].editor_text, "the speed k ^of it is large\nand then it stops there.");
+    // Twelve letters to a row: "the speed k " fills the first, where "^of" has no room.
+    let style = text::BlockStyle { push_below: true, width: Some(60.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&blocks[0].editor_text.replacen("large", "larger", 1)), &style).unwrap();
+    let doc = reopen(&doc);
+    let (k, mark, after) = (place_of(&doc, 'k'), place_of(&doc, '^'), place_of(&doc, 'o'));
+    assert_eq!(k, (7200, 68800), "the letter opens the second row");
+    assert_eq!((mark.0 - k.0, mark.1 - k.1), (100, 650));
+    assert_eq!((after.0 - k.0, after.1 - k.1), (1000, 0));
+}

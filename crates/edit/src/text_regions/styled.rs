@@ -1180,12 +1180,12 @@ fn wrap_flowing(
     unflowed_width: impl Fn(usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
-    hyphen: impl Fn(&StyledChar) -> Option<String>,
+    glyphs: WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
     let mut tries = 0;
     loop {
         let row_width = |row: usize| flowed(flow, row).map_or_else(|| unflowed_width(row), |(s, start)| s.right - start);
-        let wrapped = wrap_styled_rows(chars, row_width, &measure, source, &hyphen)?;
+        let wrapped = wrap_styled_rows(chars, row_width, &measure, source, &glyphs)?;
         // A word wider than the room beside a picture: that room takes no text, and the rows are
         // laid out again.
         let mut over = None;
@@ -1208,13 +1208,30 @@ fn wrap_flowing(
     }
 }
 
+/// What wrapping asks of a character besides its width: `hyphen`, the font that draws a hyphen
+/// after it, if one can; `rides`, whether it is a mark drawn over the letter before it
+/// ([`super::grouping::over_marks`]), which no wrap parts from that letter.
+struct WrapGlyphs<H, R> {
+    hyphen: H,
+    rides: R,
+}
+
+/// Where the word that holds `chars[end - 1]` goes on to when a mark over its last letter
+/// follows: past the spaces drawn between the two (InDesign sets the letter and a space in one
+/// run, and the mark after them) and the mark. `end` when none does.
+fn past_mark(chars: &[StyledChar], end: usize, rides: impl Fn(&StyledChar) -> bool) -> usize {
+    let mark = end + chars.get(end..).unwrap_or_default().iter().take_while(|c| c.0 == ' ').count();
+    if chars.get(mark).is_some_and(rides) { mark + 1 } else { end }
+}
+
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: impl Fn(usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
-    hyphen: impl Fn(&StyledChar) -> Option<String>,
+    glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
+    let WrapGlyphs { hyphen, rides } = glyphs;
     let break_before = styled_break_before(chars);
     // The last source row start before the edit: until there, rows break only where the source's did.
     // Also one at the edit when the draft adds nothing there (it left out only the line break
@@ -1267,11 +1284,19 @@ fn wrap_styled_rows(
         if !item.0.is_whitespace() {
             // A word ends at a space, where Chinese, Japanese or Thai text may break inside it, or
             // where the source split it.
-            while chars.get(end).is_some_and(|c| !c.0.is_whitespace())
-                && !break_before.get(end).copied().unwrap_or(false)
-                && !source_break(end, following)
-            {
-                end += 1;
+            // Nor does it end before a mark over its last letter, whatever stands between them.
+            loop {
+                while chars.get(end).is_some_and(|c| !c.0.is_whitespace())
+                    && !break_before.get(end).copied().unwrap_or(false)
+                    && !source_break(end, following)
+                {
+                    end += 1;
+                }
+                let on = past_mark(chars, end, rides);
+                if on == end {
+                    break;
+                }
+                end = on;
             }
         }
         let word = chars.get(at..end).unwrap_or_default();
@@ -2939,8 +2964,15 @@ pub(crate) fn rewrite_styled_block(
         });
     let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap) =
-        wrap_flowing(&chars, &mut flow, flowed, unflowed_width, measure, &source_wraps, hyphen)?;
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_flowing(
+        &chars,
+        &mut flow,
+        flowed,
+        unflowed_width,
+        measure,
+        &source_wraps,
+        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some() },
+    )?;
     // How wide the spaces each row opens with are drawn.
     let openings = rows
         .iter()
@@ -3115,7 +3147,9 @@ pub(crate) fn rewrite_styled_block(
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
             // Over its letter: back from where the letter ends, as far as the source drew it.
-            let drawn_x = x + ride.filter(|_| positions.is_none()).unwrap_or(0.0);
+            // The spaces between the two were widened with the row's: the mark is not moved by that.
+            let between = row.get(..pos).unwrap_or_default().iter().rev().take_while(|c| c.0 == ' ').count();
+            let drawn_x = x + ride.filter(|_| positions.is_none()).map_or(0.0, |start| start - stretch * between as f64);
             let (ax, ay) = back.apply(drawn_x - source.origin.x, run_baseline - source.origin.baseline);
             tm[4] += ax;
             tm[5] += ay;
