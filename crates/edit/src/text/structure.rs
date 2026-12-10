@@ -14,6 +14,11 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, SourceIdentity};
 
 /// Structure types that are a paragraph of their own, as [`super::interp`] reads content tags.
 const PARAGRAPHS: [&[u8]; 11] = [b"P", b"H", b"H1", b"H2", b"H3", b"H4", b"H5", b"H6", b"LI", b"TD", b"TH"];
+/// The paragraph types that hold a line of text, in which a frame can be anchored.
+const HOSTS: [&[u8]; 8] = [b"P", b"H", b"H1", b"H2", b"H3", b"H4", b"H5", b"H6"];
+/// Structure types that only group what they hold (ISO 32000-2 §14.8.4), looked through on the
+/// way from a paragraph to the paragraph it is anchored in.
+const GROUPING: [&[u8]; 8] = [b"Sect", b"Div", b"Span", b"NonStruct", b"Art", b"Part", b"Document", b"Private"];
 /// How deep a number tree or a structure element's parents are followed.
 const MAX_DEPTH: usize = 32;
 /// The most marked-content identifiers one page's array is read for.
@@ -169,23 +174,68 @@ fn read_scopes(doc: &Document, key: i64, read: &mut HashSet<u32>) -> HashMap<i64
 }
 
 /// The paragraph element `element` is or is inside, as a scope number.
+///
+/// A paragraph set inside another paragraph's text is part of that paragraph. InDesign tags a
+/// text frame anchored in a line that way: a `/Sect` (its "Story") among the kids of the
+/// paragraph's `/P`, with a `/P` of its own. A symbol set as such a frame (Dokuman: the ϑ of
+/// "çizgisel sürat (ϑ) denir" in a physics book) was a paragraph by itself and cut the paragraph
+/// around it in three, which a typed letter then laid out one over the other.
+///
+/// The frame must stand between other kids of the outer paragraph: one anchored before its
+/// first word or after its last is a label hung beside it (the "A", "B" before the paragraphs of
+/// a reading text) and stays a paragraph of its own. Only grouping elements are looked through
+/// on the way out ([`GROUPING`]): a paragraph in a table cell, a list item, a note or a figure
+/// that is itself anchored in a paragraph stays its own, and so does one under a type this
+/// does not know.
 fn paragraph_of(doc: &Document, element: &Object, roles: &Dict, read: &mut HashSet<u32>) -> Option<usize> {
     let mut at = element.clone();
+    let mut found = None;
+    // The element the walk came up from.
+    let mut below = None;
     for _ in 0..MAX_DEPTH {
-        let Object::Ref(r) = at else { return None };
+        let Object::Ref(r) = at else { break };
         let held = follow(doc, &at, read);
-        let dict = held.as_dict()?;
+        let Some(dict) = held.as_dict() else { break };
         if dict.get(b"Type").and_then(Object::as_name) == Some(b"StructTreeRoot".as_slice()) {
-            return None;
+            break;
         }
-        let kind = dict.get(b"S").and_then(Object::as_name).map(|s| role(s, roles))?;
-        if PARAGRAPHS.contains(&kind.as_slice()) {
-            return usize::try_from(r.num).ok().map(|n| STRUCTURE + n);
+        let Some(kind) = dict.get(b"S").and_then(Object::as_name).map(|s| role(s, roles)) else { break };
+        let scope = usize::try_from(r.num).ok().map(|n| STRUCTURE + n);
+        if found.is_none() {
+            if PARAGRAPHS.contains(&kind.as_slice()) {
+                found = scope;
+                // Only text set as a paragraph of its own can be a frame in another's line.
+                if !HOSTS.contains(&kind.as_slice()) {
+                    break;
+                }
+            }
+        } else if HOSTS.contains(&kind.as_slice()) {
+            if !below.is_some_and(|below| between_kids(doc, dict, below, read)) {
+                break;
+            }
+            found = scope;
+        } else if !GROUPING.contains(&kind.as_slice()) {
+            break;
         }
-        let parent = dict.get(b"P")?.clone();
-        at = parent;
+        let Some(parent) = dict.get(b"P") else { break };
+        below = Some(r.num);
+        at = parent.clone();
     }
-    None
+    found
+}
+
+/// Whether the element numbered `kid` stands among the kids of `element` with a kid before it
+/// and a kid after it.
+fn between_kids(doc: &Document, element: &Dict, kid: u32, read: &mut HashSet<u32>) -> bool {
+    let Some(kids) = element.get(b"K") else { return false };
+    // The array itself may be given by reference; a kid that is one is told by its number.
+    let kids = match kids {
+        Object::Ref(r) if r.num == kid => return false,
+        other => follow(doc, other, read),
+    };
+    let Some(kids) = kids.as_array() else { return false };
+    let at = kids.iter().position(|k| matches!(k, Object::Ref(r) if r.num == kid));
+    at.is_some_and(|at| at > 0 && at + 1 < kids.len())
 }
 
 /// A structure type as the role map makes it a standard one.
@@ -390,6 +440,45 @@ mod tests {
         // Another page of the same document has scopes of its own.
         doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"StructParents".to_vec(), Object::Int(4))).unwrap();
         assert!(scopes_kept_in(&kept, &doc, &page(&doc)).is_empty());
+    }
+
+    /// A page whose identifiers 0 and 2 are of the paragraph 30 and 1 of the paragraph 32, which is
+    /// inside the element 31 of type `wrapper`, a kid of 30 where `kids` (30's `/K`) puts it.
+    fn framed(kids: &str, wrapper: &str) -> HashMap<i64, usize> {
+        let elements = [
+            format!("<< /Type /StructElem /S /P /P 4 0 R /K {kids} >>"),
+            format!("<< /Type /StructElem /S /{wrapper} /P 30 0 R /K 32 0 R >>"),
+            "<< /Type /StructElem /S /P /P 31 0 R /K 1 >>".to_owned(),
+            "[0 31 0 R 2]".to_owned(),
+        ];
+        let doc = tagged(13, &["<< /Nums [13 [30 0 R 32 0 R 30 0 R]] >>"], &elements.iter().map(String::as_str).collect::<Vec<_>>());
+        read_scopes(&doc, 13, &mut HashSet::new())
+    }
+
+    /// InDesign tags a text frame anchored in a line as a paragraph of its own inside a section
+    /// among the kids of the line's paragraph (Dokuman: the symbol ϑ in "çizgisel sürat (ϑ) denir"
+    /// of a physics book, which cut its paragraph in three): between other kids of that
+    /// paragraph it is part of it.
+    #[test]
+    fn a_paragraph_set_between_the_parts_of_another_is_part_of_it() {
+        let (outer, inner) = (STRUCTURE + 30, STRUCTURE + 32);
+        let whole = HashMap::from([(0, outer), (1, outer), (2, outer)]);
+        let apart = HashMap::from([(0, outer), (1, inner), (2, outer)]);
+        assert_eq!(framed("[0 31 0 R 2]", "Sect"), whole);
+        assert_eq!(framed("[0 31 0 R 2]", "Div"), whole);
+        // The kids given by reference.
+        assert_eq!(framed("33 0 R", "Sect"), whole);
+        // Anchored before the first word or after the last, it is a label hung beside the
+        // paragraph (the "A", "B" before the paragraphs of a reading text), and the only kid is
+        // no part of a line either.
+        assert_eq!(framed("[31 0 R 0 2]", "Sect"), apart);
+        assert_eq!(framed("[0 2 31 0 R]", "Sect"), apart);
+        assert_eq!(framed("31 0 R", "Sect"), apart);
+        // Inside something that is more than a grouping (a note, a figure, a table cell), or a
+        // type this does not know, it stays a paragraph of its own.
+        for wrapper in ["Note", "Figure", "TD", "Story"] {
+            assert_eq!(framed("[0 31 0 R 2]", wrapper), apart, "{wrapper}");
+        }
     }
 
     #[test]
