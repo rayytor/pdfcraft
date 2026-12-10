@@ -467,3 +467,73 @@ fn typing_keeps_the_glyph_of_each_letter_it_leaves_alone() {
         assert_eq!(theta_codes(&doc), [128, 129, 128, 129], "{content}");
     }
 }
+
+/// A page with a small mark drawn over the letter "k" by its own position (in an InDesign physics
+/// book, the arrow of a vector over its symbol): "k" starts at 127 and is 5 wide, the mark is 3
+/// wide and starts at 128, 6.5 above the row's baseline.
+fn marked_letter() -> Document {
+    page(
+        "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\(k) Tj /T1 6 Tf 1 0 0 1 128 706.5 Tm (^) Tj \
+         /T1 10 Tf 1 0 0 1 132 700 Tm (\\) of it is large) Tj 1 0 0 1 72 688 Tm (and then it stops there.) Tj ET",
+    )
+}
+
+/// Where the page draws `c` (the first one): hundredths of a point, x then y.
+fn place_of(doc: &Document, c: char) -> (i64, i64) {
+    letters(doc).into_iter().find(|l| l.0 == c).map(|l| (l.2, l.1)).unwrap_or_else(|| panic!("no {c:?} on the page"))
+}
+
+/// A mark drawn over a letter is part of that letter's paragraph, which it no longer cuts in
+/// three, and a word typed before it moves the letter and its mark together: the mark stays
+/// where it was over the letter, and the text after it follows the letter, not the mark.
+#[test]
+fn a_mark_drawn_over_a_letter_stays_over_it_when_a_word_is_typed_before_it() {
+    let mut doc = marked_letter();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let block = &blocks[0];
+    assert_eq!(block.editor_text, "the speed (k^) of it is large\nand then it stops there.");
+    let draft = block.editor_text.replacen("the speed", "the very great speed", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let (v, mark, after) = (place_of(&doc, 'k'), place_of(&doc, '^'), place_of(&doc, ')'));
+    assert_eq!(v, (12700 + 11 * 500, 70000), "eleven letters further along the row");
+    assert_eq!((mark.0 - v.0, mark.1 - v.1), (100, 650), "the mark over its letter as before");
+    assert_eq!((after.0 - v.0, after.1 - v.1), (500, 0), "the text after it right behind the letter");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(words(&blocks[0].editor_text), words(&draft));
+}
+
+/// The letter and its mark wrap to the next row together, and a letter typed right behind the
+/// mark is a letter of the row, not another mark: as large as the row's and on its baseline.
+#[test]
+fn a_mark_drawn_over_a_letter_wraps_with_it_and_typed_text_behind_it_is_the_rows() {
+    let mut doc = marked_letter();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = block.editor_text.replacen("(k^)", "(k^x)", 1);
+    // Twelve letters to a row: the letter with the mark opens the second.
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, width: Some(60.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let (v, mark, typed) = (place_of(&doc, 'k'), place_of(&doc, '^'), place_of(&doc, 'x'));
+    assert!(v.1 < 70000, "the letter is on a lower row: {v:?}");
+    assert_eq!((mark.0 - v.0, mark.1 - v.1), (100, 650));
+    assert_eq!((typed.0 - v.0, typed.1 - v.1), (500, 0));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let typed = lines.iter().find(|l| l.text.contains('x')).expect("the typed letter");
+    assert!((typed.size - 10.0).abs() < 0.01, "{typed:?}");
+}
+
+/// Colouring the words around the mark leaves every letter, and the mark, where it was.
+#[test]
+fn colouring_a_word_with_a_mark_over_a_letter_keeps_the_mark() {
+    let mut doc = marked_letter();
+    let before = letters(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let at = block.reflow_text.find("(k^)").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &colour(at..at + 4)).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(letters(&doc), before);
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1);
+}

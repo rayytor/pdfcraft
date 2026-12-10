@@ -485,6 +485,8 @@ struct StyledLines<'a> {
     spans: Vec<(std::ops::Range<usize>, usize)>,
     underlines: HashMap<usize, bool>,
     overrides: HashMap<usize, &'a RangeStyle>,
+    /// For each line a range's style added to `lines`: the source line it is a restyled copy of.
+    parents: HashMap<usize, usize>,
 }
 
 type StyledChar = (char, usize, String);
@@ -1329,6 +1331,7 @@ fn apply_range_styles<'a>(
     let mut styled_spans = Vec::new();
     let mut underlines = HashMap::new();
     let mut overrides = HashMap::new();
+    let mut parents = HashMap::new();
     for (span, source) in sources {
         let mut edges = vec![span.start, span.end];
         for range in ranges {
@@ -1387,6 +1390,7 @@ fn apply_range_styles<'a>(
                     line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
                 }
                 index = styled_lines.len();
+                parents.insert(index, source);
                 styled_lines.push(line);
                 if let Some(range) = selected {
                     overrides.insert(index, range);
@@ -1398,7 +1402,7 @@ fn apply_range_styles<'a>(
             styled_spans.push((start..end, index));
         }
     }
-    StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides }
+    StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, parents }
 }
 
 /// Makes `line` bold or not and italic or not in its own typeface (Dokuman): the page's face of
@@ -2088,11 +2092,16 @@ pub(crate) fn source_glyphs(block: &TextBlock, lines: &[TextLine], draft: &str) 
     // Several subsets going by one name: a code of one is not a code of the line's font.
     let origin = editor_origins(block, lines, |source| !source.mixed_fonts && source.char_code.len() == source.text.chars().count());
     let (map, _, _) = draft_origins(block, draft);
+    // A mark over a letter is one glyph of a symbol font, whatever character it reads as.
+    let over = super::grouping::over_marks(&block.rows, lines);
     let mut out: Vec<Option<(usize, u32)>> = draft
         .chars()
         .zip(map)
         .map(|(c, from)| {
-            let (line, at) = from.filter(|_| keeps_glyph(c)).and_then(|e| origin.get(e).copied().flatten())?;
+            let (line, at) = from.and_then(|e| origin.get(e).copied().flatten())?;
+            if !(keeps_glyph(c) || over.contains_key(&line)) {
+                return None;
+            }
             let code = lines.get(line)?.char_code.get(at).copied().filter(|code| *code != crate::text::NO_CODE)?;
             Some((line, code))
         })
@@ -2617,6 +2626,40 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// `sources` with each mark over a letter (`over`, see [`super::grouping::over_marks`]) styling
+/// only itself: what is typed right behind it takes the style of its letter's line, not the
+/// mark's (small, raised and drawn back over the letter).
+fn marks_style_themselves(
+    draft: &str,
+    sources: Vec<(std::ops::Range<usize>, usize)>,
+    over: &HashMap<usize, (usize, f64)>,
+    lines: &[TextLine],
+    style: &BlockStyle,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    // The styles the edit itself gave stand as given.
+    if over.is_empty() || !style.sources.is_empty() {
+        return sources;
+    }
+    let mut out = Vec::with_capacity(sources.len());
+    for (range, source) in sources {
+        let Some((base, _)) = over.get(&source) else {
+            out.push((range, source));
+            continue;
+        };
+        let text = draft.get(range.clone()).unwrap_or_default();
+        let mark = lines.get(source).and_then(|l| l.text.chars().next());
+        let own = mark.filter(|c| text.starts_with(*c)).map_or(0, char::len_utf8);
+        let cut = range.start + own;
+        if own > 0 {
+            out.push((range.start..cut, source));
+        }
+        if cut < range.end {
+            out.push((cut..range.end, *base));
+        }
+    }
+    out
+}
+
 /// How far apart the paragraph's rows are: the last step between two of them.
 fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
     block
@@ -2719,7 +2762,10 @@ pub(crate) fn rewrite_styled_block(
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
+    // The marks drawn over a letter: each is drawn again where it was from its letter's end.
+    let over = super::grouping::over_marks(&block.rows, lines);
     let sources = draft_sources(block, draft, style)?;
+    let sources = marks_style_themselves(draft, sources, &over, lines, style);
     let mut styled = apply_range_styles(first, lines, sources, &ranges, style);
     let p = page_dict(doc, page)?;
     let crop = p.crop(doc);
@@ -2738,6 +2784,10 @@ pub(crate) fn rewrite_styled_block(
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
+    let parents = styled.parents;
+    // A mark over a letter, in its own style or one a range gave it: where it starts from the
+    // end of the letter before it.
+    let rides = |index: usize| over.get(parents.get(&index).unwrap_or(&index)).map(|(_, start)| *start);
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
@@ -2796,20 +2846,23 @@ pub(crate) fn rewrite_styled_block(
         if item.0 == '\t' && !source_encodes(m, "\t") {
             return tab_advance(item, space_of(&item.2, m));
         }
-        source_width(
-            m,
-            &item.0.to_string(),
-            size_of(source, item.1),
-            space_of(&item.2, m),
-            overrides
-                .get(&item.1)
-                .and_then(|r| r.char_spacing)
-                .or(style.char_spacing)
-                .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
-            source.origin.state.word_spacing,
-        ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
-            * across(source)
-            * calibration.get(&item.1).copied().unwrap_or(1.0)
+        let natural =
+            source_width(
+                m,
+                &item.0.to_string(),
+                size_of(source, item.1),
+                space_of(&item.2, m),
+                overrides
+                    .get(&item.1)
+                    .and_then(|r| r.char_spacing)
+                    .or(style.char_spacing)
+                    .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
+                source.origin.state.word_spacing,
+            ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
+                * across(source)
+                * calibration.get(&item.1).copied().unwrap_or(1.0);
+        // A mark over a letter moves the row on only by what it reaches past that letter.
+        rides(item.1).map_or(natural, |start| (start + natural).max(0.0))
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
@@ -3051,14 +3104,19 @@ pub(crate) fn rewrite_styled_block(
             // On its own source line's baseline too: a bullet in a symbol font sits lower or
             // higher than the words beside it. Elsewhere as far above or below the row's as in the
             // source (a degree sign drawn raised).
-            let lifted = baseline + raised.get(&item.1).copied().unwrap_or(0.0);
+            // A mark over a letter in a style a range gave it is as far up as its source.
+            let ride = rides(item.1);
+            let up = raised.get(&item.1).or_else(|| ride.and_then(|_| raised.get(parents.get(&item.1)?)));
+            let lifted = baseline + up.copied().unwrap_or(0.0);
             let run_baseline = positions.and_then(|xs| xs.first()).map_or(lifted, |p| p.1);
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, run_baseline - source.origin.baseline);
+            // Over its letter: back from where the letter ends, as far as the source drew it.
+            let drawn_x = x + ride.filter(|_| positions.is_none()).unwrap_or(0.0);
+            let (ax, ay) = back.apply(drawn_x - source.origin.x, run_baseline - source.origin.baseline);
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);

@@ -408,10 +408,74 @@ fn is_hyphen(text: &str) -> bool {
     matches!(text.trim_end(), "-" | "\u{2010}" | "\u{2011}" | "\u{00AD}")
 }
 
+/// Whether `mark` is a mark drawn over the last letter of `base`: one glyph, distinctly smaller,
+/// put by its own position above that letter and within its width, where no run that follows a
+/// letter starts. InDesign draws the arrow of a vector that way over its symbol (Dokuman: a
+/// physics book), each in a text object of its own.
+///
+/// Such a mark is part of the letter's row, and a rewrite keeps it over the letter
+/// ([`over_marks`]). Read as a run of its own it cut the paragraph in three: it starts before
+/// the letter ends, so it opened a row, and the text after it another.
+fn rides_over(base: &TextLine, mark: &TextLine) -> bool {
+    let mut glyphs = mark.text.chars();
+    let one = glyphs.next().is_some_and(|c| !c.is_whitespace()) && glyphs.next().is_none();
+    let (b, m) = (base.frame_rect(), mark.frame_rect());
+    // Where the base's last letter starts: a line of several letters tells only when upright.
+    let letters = base.text.chars().count();
+    let letter = match letters {
+        1 => Some(b[0]),
+        _ if base.upright() && base.char_x.len() == letters => base.char_x.last().copied(),
+        _ => None,
+    };
+    let Some(letter) = letter else { return false };
+    let up = mark.frame_origin().1 - base.frame_origin().1;
+    let slack = mark.size * 0.25;
+    one && !base.text.ends_with(char::is_whitespace)
+        && same_plane(base, mark)
+        && mark.size < base.size * 0.9
+        && up > base.size * 0.3
+        && up < base.size * 1.2
+        && m[0] >= letter - slack
+        && m[2] <= b[2] + slack
+        && (m[0] + m[2]) / 2.0 < b[2]
+}
+
+/// The lines of `rows` that are marks drawn over a letter ([`rides_over`]): for each, the line
+/// whose last letter it is over, and where it starts from that line's end, along the row (less
+/// than nothing: it starts before the letter ends).
+pub(crate) fn over_marks(rows: &[Vec<usize>], lines: &[TextLine]) -> HashMap<usize, (usize, f64)> {
+    let mut out = HashMap::new();
+    for row in rows {
+        let mut base: Option<(usize, &TextLine)> = None;
+        for &i in row {
+            let Some(line) = lines.get(i) else { continue };
+            match base {
+                Some((b, letter)) if rides_over(letter, line) => {
+                    out.insert(i, (b, line.frame_rect()[0] - letter.frame_rect()[2]));
+                }
+                _ => base = Some((i, line)),
+            }
+        }
+    }
+    out
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
+    // For each row, its last line that is no mark over a letter: what comes next follows that.
+    let mut bases: Vec<usize> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
+        let before = bases.last().and_then(|i| lines.get(*i));
+        if mixed
+            && before.is_some_and(|base| rides_over(base, line))
+            && let Some(row) = rows.last_mut()
+        {
+            row.push(i);
+            continue;
+        }
+        // A mark over the row's last letter stands between that letter and this line.
+        let marked = rows.last().and_then(|r| r.last()) != bases.last();
+        let joins = before.is_some_and(|prev| {
             let gap = line.frame_rect()[0] - prev.frame_rect()[2];
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
@@ -440,7 +504,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // splits (InDesign), which is no label. Nor is a word whose letters come from two
                 // font objects of one face (two subsets, or a face added for letters a subset
                 // lacks), each in a text object of its own as a rewrite writes them.
+                // Nor is what follows a letter with a mark over it: the mark is of this row.
                 && (prev.origin.bt_op == line.origin.bt_op
+                    || marked
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || prev.font != line.font
@@ -448,10 +514,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     || line.text.starts_with(char::is_whitespace)
                     || is_hyphen(&line.text))
         });
-        if joins && let Some(row) = rows.last_mut() {
+        if joins
+            && let Some(row) = rows.last_mut()
+            && let Some(base) = bases.last_mut()
+        {
             row.push(i);
+            *base = i;
         } else {
             rows.push(vec![i]);
+            bases.push(i);
         }
     }
     let mut blocks: Vec<TextBlock> = Vec::new();
