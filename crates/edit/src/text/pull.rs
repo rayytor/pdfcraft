@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_cos::Document;
 
-use super::push::{PagePath, furniture, page_paths, translate_paths};
+use super::push::{PagePath, furniture_where, page_paths, translate_paths};
 use super::{
     BlockKey, BlockStyle, EditError, TextBlock, content_streams, joined, page_dict, rewrite_block, text_blocks, text_lines, translate_blocks,
 };
@@ -35,6 +35,8 @@ const GAP: [f64; 2] = [4.0, 24.0];
 const DEFAULT_GAP: f64 = 12.0;
 /// The room ends this far above the page's footer at the least (points).
 const FOOT_GAP: f64 = 2.0;
+/// What is drawn no farther than this under the footer's text belongs to the footer (points).
+const FOOT_ZONE: f64 = 6.0;
 /// How many pages before and after tell how low text goes.
 const AROUND: usize = 2;
 /// A paragraph split over two pages has at least this many rows on each.
@@ -91,29 +93,36 @@ fn upright_box(doc: &Document, page: usize) -> Result<Option<[f64; 4]>, EditErro
 
 fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError> {
     let blocks = text_blocks(doc, page)?;
-    let fixed = furniture(doc, page, &blocks);
+    let height = media[3] - media[1];
+    let fixed = furniture_where(doc, page, &blocks, true);
     let middle = (media[1] + media[3]) / 2.0;
-    let (mut head, mut foot) = (None::<f64>, None::<f64>);
+    let (mut head, mut foot, mut foot_end) = (None::<f64>, None::<f64>, None::<f64>);
     for i in &fixed {
         let r = blocks[*i].rect;
         if (r[1] + r[3]) / 2.0 >= middle {
             head = Some(head.map_or(r[1], |h| h.min(r[1])));
         } else {
             foot = Some(foot.map_or(r[3], |f| f.max(r[3])));
+            foot_end = Some(foot_end.map_or(r[1], |f| f.min(r[1])));
         }
     }
-    let (width, height) = (media[2] - media[0], media[3] - media[1]);
-    // In the body: its middle between the header and the footer, on the page, and no background.
-    let in_body = |r: [f64; 4]| {
+    let width = media[2] - media[0];
+    // In the body: its middle under the header, on the page (or pushed under its lower edge by an
+    // overflow), and no background. What is drawn beside the footer belongs to the footer; text
+    // that is not the footer itself is body text wherever an overflow pushed it.
+    let placed = |r: [f64; 4]| {
         let centre = (r[1] + r[3]) / 2.0;
         let background = r[2] - r[0] >= width * BACKGROUND && r[3] - r[1] >= height * BACKGROUND;
-        // What an overflow pushed under the page's lower edge is still the page's.
-        let on_page = r[3] > media[1] - height && r[1] < media[3];
-        head.is_none_or(|h| centre < h) && (foot.is_none_or(|f| centre > f) || r[3] <= media[1]) && on_page && !background
+        head.is_none_or(|h| centre < h) && r[3] > media[1] - height && r[1] < media[3] && !background
     };
+    let by_footer = |r: [f64; 4]| {
+        let centre = (r[1] + r[3]) / 2.0;
+        foot.zip(foot_end).is_some_and(|(top, end)| centre <= top && centre >= end - FOOT_ZONE)
+    };
+    let in_body = |r: [f64; 4]| placed(r) && !by_footer(r);
     let mut things = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
-        if !fixed.contains(&i) && in_body(b.rect) {
+        if !fixed.contains(&i) && placed(b.rect) {
             things.push((Thing::Paragraph(i), b.rect));
         }
     }

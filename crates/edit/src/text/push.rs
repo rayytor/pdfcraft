@@ -288,6 +288,13 @@ fn move_below(
 /// numbers, another number.
 /// Running headers and footers sit where they do on every page; body text does not repeat.
 pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
+    furniture_where(doc, page, blocks, false)
+}
+
+/// [`furniture`]; with `overflowed`, text below a paragraph that repeats on no other page does
+/// not keep the paragraph from being at the foot of the page: text that overflowed the page lies
+/// under the page number until it is moved on.
+pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::TextBlock], overflowed: bool) -> BTreeSet<usize> {
     const NEAR: f64 = 2.0;
     let number = |t: &str| {
         let t = t.trim();
@@ -298,23 +305,32 @@ pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]
         .flatten()
         .filter_map(|p| super::text_lines(doc, p).ok())
         .collect();
+    // One-row paragraphs that a page around draws in the same place.
+    let repeats: Vec<bool> = blocks
+        .iter()
+        .map(|b| {
+            let text = b.editor_text.trim();
+            let same = |l: &super::TextLine| {
+                let r = l.rect;
+                (r[1] - b.rect[1]).abs() < NEAR
+                    && (r[3] - b.rect[3]).abs() < NEAR
+                    && r[0] < b.rect[2] + NEAR
+                    && b.rect[0] < r[2] + NEAR
+                    && (l.text.trim() == text || (number(&l.text) && number(text)))
+            };
+            b.rows.len() == 1 && others.iter().any(|lines| lines.iter().any(same))
+        })
+        .collect();
     let mut out = BTreeSet::new();
     for (i, b) in blocks.iter().enumerate() {
-        // At the foot or the head of the page: no other text wholly below it, or none above.
-        let edge = !blocks.iter().any(|o| o.rect[3] <= b.rect[1]) || !blocks.iter().any(|o| o.rect[1] >= b.rect[3]);
-        if b.rows.len() != 1 || !edge {
+        if !repeats[i] {
             continue;
         }
-        let text = b.editor_text.trim();
-        let same = |l: &super::TextLine| {
-            let r = l.rect;
-            (r[1] - b.rect[1]).abs() < NEAR
-                && (r[3] - b.rect[3]).abs() < NEAR
-                && r[0] < b.rect[2] + NEAR
-                && b.rect[0] < r[2] + NEAR
-                && (l.text.trim() == text || (number(&l.text) && number(text)))
-        };
-        if others.iter().any(|lines| lines.iter().any(same)) {
+        // At the foot or the head of the page: no other text wholly below it, or none above.
+        let counts = |j: usize| !overflowed || repeats[j];
+        let below = blocks.iter().enumerate().any(|(j, o)| o.rect[3] <= b.rect[1] && counts(j));
+        let above = blocks.iter().any(|o| o.rect[1] >= b.rect[3]);
+        if !below || !above {
             out.insert(i);
         }
     }
