@@ -249,6 +249,12 @@ has its spaces drawn by the run beside them). And a subscript starts where its l
 which is a letter spacing before the end of the letter's run: an overlap of up to a tenth of
 the smaller size is still "behind" for joining a raised or lowered run to its row.
 
+A font with no space it can show (these files: the space glyph has no Unicode value) has its
+spaces rewritten as gaps. Spaces a gap can't tell (before a row's first word, or several
+together) get an `/ActualText` span of their own around their gaps, and `interp.rs` reads such a
+glyph-less span of spaces back. One span around the whole run is wrong: every reader then
+spreads the run's letters evenly over its box, and a cursor stands letters away from its place.
+
 Not covered: a framed symbol that opens or closes its paragraph, and a full stop raised to
 stand for a multiplication dot right after a superscript, which comes down to the baseline
 when its row is rewritten.

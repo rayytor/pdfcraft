@@ -785,7 +785,10 @@ impl MarkedContent {
         self.layers.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
-            if tail.iter().any(|s| s.glyph_count > 0) {
+            // Spaces alone may stand on a gap that paints nothing: this engine writes the spaces a
+            // gap can't tell that way (see `source_show`).
+            let spaces_on_a_gap = !tail.is_empty() && !logical.is_empty() && logical.chars().all(|c| c == ' ');
+            if tail.iter().any(|s| s.glyph_count > 0) || spaces_on_a_gap {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {

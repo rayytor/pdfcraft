@@ -12057,6 +12057,21 @@ fn a_run_of_spaces_in_a_subset_without_a_space_glyph_keeps_its_width() {
     assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, "ab  ba   ab");
 }
 
+/// Only the spaces a gap can't tell are in `/ActualText` spans, each stretch in its own, around
+/// its gaps alone. A span around the whole run made PDFium, Poppler and this engine spread the
+/// run's letters evenly over its box, so a cursor stood letters away from where it was drawn
+/// (Dokuman: a list item that starts with three spaces).
+#[test]
+fn only_the_spaces_a_gap_cannot_tell_are_in_actual_text_spans() {
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj /F1 12 Tf ( ) Tj /F2 12 Tf (ba) Tj ET");
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "  ab ba  ab").unwrap().substituted, None);
+    let doc = reopen(&doc);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert_eq!(content.matches("/ActualText (  )").count(), 2, "{content}");
+    assert_eq!(content.matches("/ActualText").count(), 2, "{content}");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "  ab ba  ab");
+}
+
 /// Spaces drawn as TJ gaps in a subset without a space glyph are wrapped in `/ActualText`, so
 /// repeated spaces and leading indents read back through `text_lines`, `editor_text`, and text
 /// extraction, and survive a second edit without shifting the line or miscalibrating its scale

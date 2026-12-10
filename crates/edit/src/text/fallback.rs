@@ -751,26 +751,64 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
     if !adjustment.is_finite() {
         return Err(EditError::Invalid("the source font's space advance is invalid".into()));
     }
-    let mut out = Vec::new();
-    for (i, word) in text.split(' ').enumerate() {
-        if i > 0 {
-            out.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
+    let space_op = || Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]);
+    let word_op = |word: &str| -> Result<Op, EditError> {
+        let bytes = metrics.encode(word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
+        Ok(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]))
+    };
+    // Text whose typing order is not its drawing order keeps one span around the whole run: the
+    // span's text is what tells the order.
+    let logical = crate::bidi::to_logical(&if metrics.visual_order { crate::indic::to_logical(text) } else { text.to_owned() });
+    if logical != text {
+        let mut out = Vec::new();
+        for (i, word) in text.split(' ').enumerate() {
+            if i > 0 {
+                out.push(space_op());
+            }
+            if !word.is_empty() {
+                out.push(word_op(word)?);
+            }
         }
-        if !word.is_empty() {
-            let bytes = metrics.encode(word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
-            out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
+        let told_by_gaps = !text.starts_with(' ') && !text.contains("  ");
+        if out.iter().any(|op| op.is("Tj")) && !told_by_gaps {
+            let mut properties = Dict::new();
+            properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
+            out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
+            out.push(Op::new("EMC", Vec::new()));
         }
+        return Ok(out);
     }
     // Words one space apart read back by their gaps, as the font's own text does; only spaces a gap
     // can't tell (before the first word, or several together) need `/ActualText`. A word ending in
     // its space keeps it out too: Poppler reads that space and the gap after it as two.
-    let told_by_gaps = !text.starts_with(' ') && !text.contains("  ");
-    if out.iter().any(|op| op.is("Tj")) && !told_by_gaps {
-        let logical = crate::bidi::to_logical(&if metrics.visual_order { crate::indic::to_logical(text) } else { text.to_owned() });
-        let mut properties = Dict::new();
-        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
-        out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
-        out.push(Op::new("EMC", Vec::new()));
+    //
+    // Those spaces get a span of their own, around their gap alone. One span around the whole
+    // run would make every reader (PDFium, Poppler, this engine) spread the run's letters evenly
+    // over its box: a cursor or a selection then sits letters away from where it is drawn (seen
+    // on a list item that starts with three spaces, a physics book, page 138).
+    let has_word = text.chars().any(|c| c != ' ');
+    let mut out = Vec::new();
+    let mut rest = text;
+    let mut at_start = true;
+    while !rest.is_empty() {
+        let spaces = rest.len() - rest.trim_start_matches(' ').len();
+        if spaces > 0 {
+            if has_word && (at_start || spaces > 1) {
+                let mut properties = Dict::new();
+                properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&" ".repeat(spaces))));
+                out.push(Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
+                out.extend((0..spaces).map(|_| space_op()));
+                out.push(Op::new("EMC", Vec::new()));
+            } else {
+                out.extend((0..spaces).map(|_| space_op()));
+            }
+            rest = &rest[spaces..];
+        } else {
+            let end = rest.find(' ').unwrap_or(rest.len());
+            out.push(word_op(&rest[..end])?);
+            rest = &rest[end..];
+        }
+        at_start = false;
     }
     Ok(out)
 }
