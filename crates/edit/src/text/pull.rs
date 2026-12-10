@@ -119,7 +119,26 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
         let centre = (r[1] + r[3]) / 2.0;
         foot.zip(foot_end).is_some_and(|(top, end)| centre <= top && centre >= end - FOOT_ZONE)
     };
-    let in_body = |r: [f64; 4]| placed(r) && !by_footer(r);
+    // What is drawn beside the footer belongs to it when a page around draws the like at that
+    // height (a rule or an ornament by the page number); a shape an overflow pushed down there
+    // does not repeat. The pages around are read only when something lies there.
+    let around = std::cell::OnceCell::new();
+    let repeats = |r: [f64; 4]| {
+        let others: &Vec<[f64; 4]> = around.get_or_init(|| {
+            let mut out = Vec::new();
+            for p in [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)].into_iter().flatten() {
+                out.extend(page_paths(doc, p).unwrap_or_default().into_iter().map(|path| path.rect));
+                let added: BTreeSet<_> = crate::added_on(doc, p).into_iter().map(|a| a.obj).collect();
+                out.extend(
+                    crate::images::selectable_images(doc, p, &added).unwrap_or_default().into_iter().filter_map(|(_, image)| image.visible_rect),
+                );
+            }
+            out
+        });
+        // The same size at the same height; left and right pages mirror each other.
+        others.iter().any(|o| (o[1] - r[1]).abs() < 2.0 && (o[3] - r[3]).abs() < 2.0 && ((o[2] - o[0]) - (r[2] - r[0])).abs() < 2.0)
+    };
+    let in_body = |r: [f64; 4]| placed(r) && !(by_footer(r) && repeats(r));
     let mut things = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         if !fixed.contains(&i) && placed(b.rect) {
