@@ -126,3 +126,31 @@ fn a_page_that_ends_high_above_its_neighbours_ends_short() {
     assert!(text::page_ends_short(&doc, 2).unwrap());
     assert!(!text::page_ends_short(&doc, 3).unwrap());
 }
+
+#[test]
+fn a_paragraph_alone_gives_its_first_rows_and_goes_on_at_the_top_of_its_page() {
+    let names = ["Row one of it.", "Row two of it.", "Row three of it.", "Row four of it.", "Row five of it.", "Row six of it."];
+    let paragraph: Vec<String> = names.iter().enumerate().map(|(i, t)| format!("1 0 0 1 72 {} Tm ({t}) Tj", 700 - 12 * i)).collect();
+    let second = format!("BT /T1 10 Tf {} ET {}", paragraph.join(" "), line(100.0, "Second page last."));
+    let first = [line(700.0, "First page text."), line(160.0, "First page last.")].join(" ");
+    let third = [line(700.0, "Third page."), line(100.0, "Third page last.")].join(" ");
+    let mut doc = book(&[&first, &second, &third]);
+    assert_eq!(text::text_blocks(&doc, 1).unwrap().iter().filter(|b| b.rows.len() == 6).count(), 1, "the six rows are one paragraph");
+    assert!(text::pull_from_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 0), rows(&doc, 1));
+    let came = here.len() - 2;
+    // Some rows came, and neither page has one row alone.
+    assert!((2..=4).contains(&came), "{here:?}");
+    let texts: Vec<&str> = here[2..].iter().map(|(t, _)| t.as_str()).chain(there.iter().map(|(t, _)| t.as_str())).collect();
+    assert_eq!(texts[..6], names, "{here:?} {there:?}");
+    // They are under the page's last row, a row apart as they were.
+    assert!(here[2].1 < 160.0 - 10.0, "{here:?}");
+    assert!((here[2].1 - here[3].1 - 12.0).abs() < 0.01, "{here:?}");
+    // The rest goes on where the paragraph began, and what was under it rose with it.
+    assert!((there[0].1 - 700.0).abs() < 0.01, "{there:?}");
+    assert!((there.last().unwrap().1 - (100.0 + 12.0 * came as f64)).abs() < 0.01, "{there:?}");
+    // The rest is one paragraph, and its rows are still rows.
+    let rest = text::text_blocks(&doc, 1).unwrap().into_iter().find(|b| b.rows.len() == 6 - came);
+    assert!(rest.is_some());
+}

@@ -4,7 +4,10 @@
 //!
 //! Things are taken in bands from the top of the next page down (a band is everything whose
 //! heights overlap: a list item with its number and box, a picture with the labels on it, a table
-//! with its rules). Only whole bands move, as many as fit; a paragraph is never split in two.
+//! with its rules). Whole bands move, as many as fit. When the band after them is one paragraph
+//! alone, its first rows move too, as many as fit, and the paragraph goes on at the top of the
+//! next page; neither part is left with a single row. The rows keep their places within each
+//! part, to the letter.
 //! Paragraphs, pictures and the shapes the page's own content paints move. Page numbers, running
 //! headers and what is drawn beside them stay, and so does a background as large as the page.
 //!
@@ -20,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use pdfcraft_cos::Document;
 
 use super::push::{PagePath, furniture, page_paths, translate_paths};
-use super::{BlockKey, BlockStyle, EditError, TextBlock, content_streams, joined, page_dict, rewrite_block, text_blocks, translate_blocks};
+use super::{
+    BlockKey, BlockStyle, EditError, TextBlock, content_streams, joined, page_dict, rewrite_block, text_blocks, text_lines, translate_blocks,
+};
 use crate::images::{ImageChange, change_image, translate_images};
 use crate::objects::{ObjectKind, ObjectTarget, copy_objects_with_paths, paste_objects};
 
@@ -32,6 +37,8 @@ const DEFAULT_GAP: f64 = 12.0;
 const FOOT_GAP: f64 = 2.0;
 /// How many pages before and after tell how low text goes.
 const AROUND: usize = 2;
+/// A paragraph split over two pages has at least this many rows on each.
+const MIN_ROWS: usize = 2;
 /// A page that ends this much of its height above the pages around it ends short: the last page
 /// of a chapter.
 const SHORT: f64 = 0.2;
@@ -215,6 +222,45 @@ fn remove(doc: &mut Document, page: usize, body: &Body, things: &[Thing]) -> Res
     Ok(())
 }
 
+/// A row of a paragraph: its top and bottom, the operators that show it, and their boxes.
+struct Row {
+    top: f64,
+    bottom: f64,
+    shows: Vec<(usize, [f64; 4])>,
+}
+
+/// The rows of the paragraph a band is, from the top down, when the band is one upright paragraph
+/// of rows one under the other that can be split between two pages.
+fn rows_to_split(doc: &Document, page: usize, body: &Body, band: &[usize]) -> Result<Option<Vec<Row>>, EditError> {
+    let [only] = band else { return Ok(None) };
+    let Thing::Paragraph(index) = body.things[*only].0 else {
+        return Ok(None);
+    };
+    let block = &body.blocks[index];
+    if block.rows.len() < 2 * MIN_ROWS || block.rotation.abs() > 0.01 || block.invisible {
+        return Ok(None);
+    }
+    let lines = text_lines(doc, page)?;
+    let mut rows = Vec::new();
+    for row in &block.rows {
+        let mut out = Row { top: f64::NEG_INFINITY, bottom: f64::INFINITY, shows: Vec::new() };
+        for l in row.iter().filter_map(|i| lines.get(*i)) {
+            out.top = out.top.max(l.rect[3]);
+            out.bottom = out.bottom.min(l.rect[1]);
+            out.shows.extend(l.ops.iter().map(|op| (*op, l.rect)));
+        }
+        if out.shows.is_empty() {
+            return Ok(None);
+        }
+        rows.push(out);
+    }
+    // One under the other, and no operator shows two rows.
+    let stacked = rows.windows(2).all(|w| w[1].top < w[0].top && w[1].bottom < w[0].bottom);
+    let mut seen = BTreeSet::new();
+    let apart = rows.iter().flat_map(|r| r.shows.iter()).all(|(op, _)| seen.insert(*op));
+    Ok((stacked && apart).then_some(rows))
+}
+
 fn same_size(a: [f64; 4], b: [f64; 4]) -> bool {
     (a[2] - a[0] - (b[2] - b[0])).abs() <= SAME_SIZE && (a[3] - a[1] - (b[3] - b[1])).abs() <= SAME_SIZE
 }
@@ -271,7 +317,10 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     // The first band does not fit even in all the room there can be: no need to read more pages.
     let floor = here.foot.map_or(media[1], |f| f + FOOT_GAP);
     if first_top - first_bottom + gap > end - floor + 0.5 {
-        return Ok(false);
+        let first_rows = rows_to_split(doc, next, &there, &rows[0].0)?;
+        if first_rows.is_none_or(|r| first_top - r[MIN_ROWS - 1].bottom + gap > end - floor + 0.5) {
+            return Ok(false);
+        }
     }
     // Heights are compared from each page's own lower edge.
     let from_foot = |b: &Body| b.lowest().map(|y| y - b.media[1]);
@@ -283,7 +332,15 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     let limit = (media[1] + lowest).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP));
     let room = end - limit;
     let count = rows.iter().take_while(|(_, _, bottom)| first_top - bottom + gap <= room + 0.5).count();
-    if count == 0 {
+    // The band after those, when it is a paragraph alone, gives its first rows.
+    let split = match rows.get(count) {
+        Some((band, ..)) => rows_to_split(doc, next, &there, band)?.and_then(|para| {
+            let fit = para.iter().take_while(|r| first_top - r.bottom + gap <= room + 0.5).count().min(para.len() - MIN_ROWS);
+            (fit >= MIN_ROWS).then_some((there.things[band[0]].0, para, fit))
+        }),
+        None => None,
+    };
+    if count == 0 && split.is_none() {
         return Ok(false);
     }
     let moved: Vec<Thing> = rows[..count].iter().flat_map(|(members, ..)| members.iter().map(|i| there.things[*i].0)).collect();
@@ -301,14 +358,31 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
             Thing::Path(_) => None,
         })
         .collect();
-    let shapes: Vec<(usize, [f64; 4])> =
+    let mut shapes: Vec<(usize, [f64; 4])> =
         moved.iter().filter_map(|t| if let Thing::Path(i) = t { Some((there.paths[*i].paint, there.paths[*i].rect)) } else { None }).collect();
+    let mut removed = moved.clone();
     let mut work = doc.clone();
+    // A split paragraph: its first rows go with the rest; its other rows are drawn again where
+    // they are, as a paragraph of their own, and the paragraph itself is taken off.
+    let mut rest = None;
+    if let Some((paragraph, para, fit)) = &split {
+        shapes.extend(para[..*fit].iter().flat_map(|r| r.shows.iter().copied()));
+        let tail: Vec<(usize, [f64; 4])> = para[*fit..].iter().flat_map(|r| r.shows.iter().copied()).collect();
+        rest = Some(copy_objects_with_paths(&work, next, &[], &tail)?);
+        removed.push(*paragraph);
+    }
     let copied = copy_objects_with_paths(&work, next, &targets, &shapes)?;
     paste_objects(&mut work, page, &copied, [dx, dy])?;
-    remove(&mut work, next, &there, &moved)?;
+    remove(&mut work, next, &there, &removed)?;
+    if let Some(rest) = &rest {
+        paste_objects(&mut work, next, rest, [0.0, 0.0])?;
+    }
     // The rest of the next page moves up to where its first band began.
-    if let Some((_, top, _)) = rows.get(count) {
+    let new_top = match &split {
+        Some((_, para, fit)) => Some(para[*fit].top),
+        None => rows.get(count).map(|(_, top, _)| *top),
+    };
+    if let Some(top) = &new_top {
         let rise = first_top - top;
         let after = body(&work, next, next_media)?;
         let lowest = after.lowest().unwrap_or(next_media[1]);
