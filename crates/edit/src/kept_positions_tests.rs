@@ -580,3 +580,20 @@ fn the_space_behind_a_mark_over_a_letter_keeps_its_width_in_a_font_without_a_spa
     assert_eq!((mark.0 - k.0, mark.1 - k.1), (100, 650));
     assert_eq!((after.0 - k.0, after.1 - k.1), (1000, 0), "the letter, a space, then the next word");
 }
+
+/// A subscript set a hair back under the letter before it (InDesign: the letter's run ends
+/// with its letter spacing, and the subscript starts where the letter itself does) is on that
+/// letter's row, as one that starts exactly behind it is. It no longer cuts the paragraph in two.
+#[test]
+fn a_subscript_set_a_hair_back_under_its_letter_is_on_the_letters_row() {
+    for start in ["127", "126.9"] {
+        // "the force F" ends at 127; "net" is small and 2 pt lower.
+        let content = format!(
+            "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the force F) Tj /T1 6 Tf 1 0 0 1 {start} 698 Tm (net) Tj \
+             /T1 10 Tf 1 0 0 1 136 700 Tm ( = m a is the law) Tj 1 0 0 1 72 688 Tm (and then it stops there.) Tj ET"
+        );
+        let blocks = text::text_blocks(&page(&content), 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{start}: {blocks:?}");
+        assert_eq!(blocks[0].editor_text, "the force Fnet = m a is the law\nand then it stops there.", "{start}");
+    }
+}
