@@ -517,7 +517,8 @@ pub enum Edit {
     },
     /// Fill the room at the foot of `page` with the first things of the page after it (whole
     /// paragraphs, pictures and drawn shapes, as many as fit) and move the rest of that page up:
-    /// what a word processor does when text is deleted. Changes nothing when nothing fits.
+    /// what a word processor does when text is deleted. Refused, and nothing changes, when
+    /// nothing fits.
     PullFromNextPage {
         page: usize,
     },

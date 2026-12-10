@@ -231,6 +231,13 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
         return Ok(false);
     };
     let gap = rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(GAP[0], GAP[1]);
+    // With nothing left on the page, the first band lands as high as it was on its own.
+    let end = here.lowest().unwrap_or(first_top - next_media[1] + media[1] + gap);
+    // The first band does not fit even in all the room there can be: no need to read more pages.
+    let floor = here.foot.map_or(media[1], |f| f + FOOT_GAP);
+    if first_top - first_bottom + gap > end - floor + 0.5 {
+        return Ok(false);
+    }
     // Heights are compared from each page's own lower edge.
     let from_foot = |b: &Body| b.lowest().map(|y| y - b.media[1]);
     let mut lowest = [from_foot(&here), from_foot(&there)].into_iter().flatten().reduce(f64::min);
@@ -246,8 +253,6 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
         return Ok(false);
     };
     let limit = (media[1] + lowest).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP));
-    // With nothing left on the page, the first band lands as high as it was on its own.
-    let end = here.lowest().unwrap_or(first_top - next_media[1] + media[1] + gap);
     let room = end - limit;
     let count = rows.iter().take_while(|(_, _, bottom)| first_top - bottom + gap <= room + 0.5).count();
     if count == 0 {

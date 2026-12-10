@@ -910,7 +910,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::DeleteDrawing { page, index } => pdfcraft_edit::text::delete_drawing(doc, *page, *index)?,
         Edit::PullFromNextPage { page } => {
-            pdfcraft_edit::text::pull_from_next_page(doc, *page)?;
+            // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.
+            let mut pulls = 0;
+            while pulls < 8 && pdfcraft_edit::text::pull_from_next_page(doc, *page)? {
+                pulls += 1;
+            }
+            if pulls == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing of the next page fits at the foot of this page".into())));
+            }
         }
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {
