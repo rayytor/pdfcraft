@@ -455,7 +455,11 @@ fn typing_keeps_the_glyph_of_each_letter_it_leaves_alone() {
     let plain = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\201 and the angle \\200 of it and its speed \\201 again.) Tj ET";
     let mixed = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\201 and the ) Tj /T1 8 Tf (angle) Tj /T1 10 Tf ( \\200 of it) Tj \
                  1 0 0 1 72 688 Tm (and its speed \\201 again.) Tj ET";
-    for content in [plain, mixed] {
+    // A space drawn in a span that says what it reads as, as InDesign draws each one: the
+    // letters around it still have their codes.
+    let spanned = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\201 and the) Tj /Span <</ActualText <FEFF0020>>> BDC ( ) Tj EMC \
+                   (angle \\200 of it and its speed \\201 again.) Tj ET";
+    for content in [plain, mixed, spanned] {
         let mut doc = two_thetas(content);
         assert_eq!(theta_codes(&doc), [129, 128, 129], "{content}");
         let block = text::text_blocks(&doc, 0).unwrap().remove(0);

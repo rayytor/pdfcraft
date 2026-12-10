@@ -810,8 +810,9 @@ impl MarkedContent {
                     // longer span (a ligature) have no place of their own.
                     let n = logical.chars().count();
                     first.char_x = if n == 1 || logical.chars().all(char::is_whitespace) { vec![first.rect[0]; n] } else { Vec::new() };
-                    // The replacement's characters are not the glyphs': none has a code.
-                    first.char_code.clear();
+                    // The replacement's characters are not the glyphs': none has a code. The
+                    // characters around the span keep theirs (InDesign draws each space in one).
+                    first.char_code = vec![NO_CODE; n];
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];
