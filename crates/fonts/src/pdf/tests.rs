@@ -2177,3 +2177,36 @@ fn an_embedded_type1_programs_own_encoding_governs() {
     assert_eq!(m.text_of(32).as_deref(), Some(" "));
     assert_eq!(m.text_of(11), None);
 }
+
+/// A font that shows one character with two glyphs (ϑ and θ, both read "θ", in the Calibri
+/// subset of an InDesign physics book): text written from its characters takes the lowest code,
+/// and a stand-in keeps the other glyph, so letters an edit leaves alone are not redrawn as
+/// another shape (the book's symbol for speed came back as the one for an angle).
+#[test]
+fn a_stand_in_writes_the_code_it_was_asked_for() {
+    let encoding = "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange";
+    let to_unicode = "4 beginbfchar <0010> <03B8> <0020> <03B8> <0030> <0041> <0040> <00660069> endbfchar";
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, encoding, Vec::new(), to_unicode);
+    let mut m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.decode(&[0, 0x10, 0, 0x20]), "θθ");
+    assert_eq!(m.encode("θ").as_deref(), Some(&[0, 0x10][..]), "the lowest code is the one written");
+    // The code `encode` writes anyway needs no stand-in; a code that shows another character,
+    // several characters or nothing has none.
+    assert_eq!(m.stand_in(0x10, 'θ'), None);
+    assert_eq!(m.stand_in(0x30, 'θ'), None);
+    assert_eq!(m.stand_in(0x40, 'f'), None);
+    assert_eq!(m.stand_in(0x50, 'θ'), None);
+    let other = m.stand_in(0x20, 'θ').expect("the second glyph has a stand-in");
+    assert!(is_stand_in(other) && !is_stand_in('θ'));
+    assert_eq!(m.stand_in(0x20, 'θ'), Some(other), "one code, one stand-in");
+    assert_eq!(m.plain(other), 'θ');
+    assert_eq!(m.plain('A'), 'A');
+    let text: String = ['A', other, 'θ'].iter().collect();
+    assert_eq!(m.encode(&text).as_deref(), Some(&[0, 0x30, 0, 0x20, 0, 0x10][..]), "each θ in the glyph it had");
+    assert_eq!(m.decode(&m.encode(&text).unwrap()), "Aθθ", "and the page reads as before");
+    // A stand-in is no character of the font's own: none is given for one.
+    assert_eq!(m.stand_in(0x20, other), None);
+    // Metrics read anew know nothing of it.
+    assert_eq!(Metrics::from_dict(&doc, &f).encode(&text), None);
+}

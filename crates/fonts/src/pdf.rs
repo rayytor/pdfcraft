@@ -75,7 +75,13 @@ pub struct Metrics {
     /// read that fails without one, such as an empty stream behind a filter nothing decodes,
     /// doesn't set it, with or without anything left.
     pub past_allowance: bool,
+    /// Stand-in characters for codes [`Metrics::encode`] would not choose; see [`Metrics::stand_in`].
+    stand_ins: HashMap<char, u32>,
 }
+
+/// The first and the last character [`Metrics::stand_in`] gives out: Supplementary Private Use
+/// Area-A, which no font's text is expected to hold.
+const STAND_INS: (u32, u32) = (0xF_0000, 0xF_FFFD);
 
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o))
@@ -909,6 +915,7 @@ impl Metrics {
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             outlined_cids: Vec::new(),
             past_allowance: false,
+            stand_ins: HashMap::new(),
         }
     }
 
@@ -1242,6 +1249,36 @@ impl Metrics {
         Some(bytes[4 - self.code_len.clamp(1, 4)..].to_vec())
     }
 
+    /// A character that [`Metrics::encode`] writes as `code`, for a `code` that shows `c` and
+    /// is not the one `encode` writes for `c`: a font can show one character with several glyphs
+    /// (ϑ and θ both read "θ" in an InDesign book's Calibri subset; a small capital and its
+    /// letter), and text written back from its characters alone would change every such glyph to
+    /// the one of the lowest code. The stand-in is the same for a code each time it is asked
+    /// for, and [`Metrics::plain`] gives back `c`. `None` when `encode` writes `code` for `c`
+    /// anyway, when `code` does not show exactly `c` with a glyph, and when the stand-ins are
+    /// used up.
+    pub fn stand_in(&mut self, code: u32, c: char) -> Option<char> {
+        if self.past_allowance || is_stand_in(c) || !self.shows(code, c) {
+            return None;
+        }
+        let written = self.encode(c.encode_utf8(&mut [0; 4]))?;
+        if self.codes(&written).first().map(|(code, _)| *code) == Some(code) {
+            return None;
+        }
+        if let Some((stand_in, _)) = self.stand_ins.iter().find(|(_, held)| **held == code) {
+            return Some(*stand_in);
+        }
+        let next = STAND_INS.0.checked_add(u32::try_from(self.stand_ins.len()).ok()?).filter(|next| *next <= STAND_INS.1)?;
+        let stand_in = char::from_u32(next)?;
+        self.stand_ins.insert(stand_in, code);
+        Some(stand_in)
+    }
+
+    /// The character a stand-in ([`Metrics::stand_in`]) stands for; any other character itself.
+    pub fn plain(&self, c: char) -> char {
+        self.stand_ins.get(&c).and_then(|code| self.unicode.text(*code)).and_then(|text| only_char(&text)).unwrap_or(c)
+    }
+
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
         // A refused read cannot establish the mappings or glyphs needed to write new text.
         // Empty text needs neither and remains usable for erasing existing text.
@@ -1262,6 +1299,12 @@ impl Metrics {
                 if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
                     keep_plain(&mut reverse, c, code, &self.unicode.variants);
                 }
+            }
+        }
+        // A stand-in is written as the code it stands for, whatever else may show it.
+        for (stand_in, code) in &self.stand_ins {
+            if wanted.contains(stand_in) {
+                reverse.insert(*stand_in, *code);
             }
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
@@ -1286,6 +1329,11 @@ fn code_units(b: &[u8]) -> Vec<u16> {
 /// UTF-16BE (with surrogates) from CMap hex bytes.
 fn utf16(b: &[u8]) -> String {
     String::from_utf16_lossy(&code_units(b))
+}
+
+/// Whether `c` is one of the characters [`Metrics::stand_in`] gives out.
+pub fn is_stand_in(c: char) -> bool {
+    (STAND_INS.0..=STAND_INS.1).contains(&u32::from(c))
 }
 
 /// The character `s` is made of, if it is exactly one.
