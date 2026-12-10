@@ -37,7 +37,7 @@ pub use fallback::strip_subset_tag;
 pub(crate) use regions::justified_edge;
 use regions::{
     GapStretch, LOOSE_GAP_STRETCH, alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred,
-    rewrite_changed_words, rewrite_styled_block, row_limits,
+    rewrite_changed_words, rewrite_styled_block, row_limits, source_glyphs,
 };
 pub use session::TextSession;
 
@@ -111,6 +111,7 @@ use fallback::{add_type3_font, is_type3_fallback};
 pub(crate) use fallback::{glyph_path, type3_font_dict, unique_font_name};
 #[cfg(test)]
 pub(crate) use interp::METRICS_BUILT;
+pub(crate) use interp::NO_CODE;
 use interp::{Origin, Paint, union};
 #[cfg(test)]
 pub(crate) use lines::dropped_advances_within;
@@ -144,6 +145,12 @@ pub struct TextLine {
     /// in drawing order; empty when that can't be told (turned or vertical text, `/ActualText`,
     /// text put into another order). Valid only while it has one entry per character.
     pub(crate) char_x: Vec<f64>,
+    /// The code each character of `text` was drawn with, in the font of the run it is in
+    /// ([`interp::NO_CODE`] for a space no glyph drew); empty when that can't be told
+    /// (`/ActualText`). Valid only while it has one entry per character. A rewrite draws the
+    /// letters an edit left alone with these codes: a font can show one character with several
+    /// glyphs, and would otherwise draw each as the first of them.
+    pub(crate) char_code: Vec<u32>,
     /// The font's resource name and `/BaseFont` (or Type 3 descriptor's `/FontName`), and its size in text space.
     pub font: String,
     pub base_font: String,

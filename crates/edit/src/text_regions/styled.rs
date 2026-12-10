@@ -2049,6 +2049,94 @@ fn plain_ranges(style: &BlockStyle) -> bool {
         && style.line_spacing.is_none()
 }
 
+/// Each character of the paragraph's editor text: the source line it is of and its place in
+/// that line's text. `None` for one no line shows as it reads (a wrap's newline), and for those
+/// of a line whose text was put into another order or that `told` does not accept.
+fn editor_origins(block: &TextBlock, lines: &[TextLine], told: impl Fn(&TextLine) -> bool) -> Vec<Option<(usize, usize)>> {
+    let editor = &block.editor_text;
+    let mut origin: Vec<Option<(usize, usize)>> = vec![None; editor.chars().count()];
+    for (range, line) in &block.spans {
+        let (Some(sub), Some(source)) = (editor.get(range.clone()), lines.get(*line)) else { continue };
+        if !told(source) || source.logical_order || source.visual_order {
+            continue;
+        }
+        let Some(at) = source.text.find(sub) else { continue };
+        let first = source.text[..at].chars().count();
+        let start = editor[..range.start].chars().count();
+        for k in 0..sub.chars().count() {
+            if let Some(slot) = origin.get_mut(start + k) {
+                *slot = Some((*line, first + k));
+            }
+        }
+    }
+    origin
+}
+
+/// For each character of `draft` that the edit left alone and that a glyph of the page drew: the
+/// source line it is of and the code it was drawn with. Only for the letters whose glyph a
+/// rewrite keeps by a stand-in ([`Metrics::stand_in`]); `None` for every other.
+///
+/// A font can show one character with several glyphs, and a row written back from its characters
+/// alone took the first of them for each (Dokuman: in an InDesign physics book ϑ, the symbol for
+/// speed, and θ, the one for an angle, both read "θ"; typing a word into the paragraph turned
+/// every ϑ of the rows it rewrote into θ).
+pub(crate) fn source_glyphs(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<Option<(usize, u32)>> {
+    let count = draft.chars().count();
+    if draft.chars().any(pdfcraft_fonts::pdf::is_stand_in) || pdfcraft_fonts::source_shaping::required(draft) {
+        return vec![None; count];
+    }
+    // Several subsets going by one name: a code of one is not a code of the line's font.
+    let origin = editor_origins(block, lines, |source| !source.mixed_fonts && source.char_code.len() == source.text.chars().count());
+    let (map, _, _) = draft_origins(block, draft);
+    let mut out: Vec<Option<(usize, u32)>> = draft
+        .chars()
+        .zip(map)
+        .map(|(c, from)| {
+            let (line, at) = from.filter(|_| keeps_glyph(c)).and_then(|e| origin.get(e).copied().flatten())?;
+            let code = lines.get(line)?.char_code.get(at).copied().filter(|code| *code != crate::text::NO_CODE)?;
+            Some((line, code))
+        })
+        .collect();
+    out.resize(count, None);
+    out
+}
+
+/// Whether `c` is a letter a stand-in may take the place of while a paragraph is laid out: one of
+/// an alphabet that wraps between words only (Latin, Greek, Cyrillic, Armenian), as the stand-in,
+/// which no rule knows, wraps too. Spaces, digits, punctuation and the letters of scripts with
+/// rules of their own are told apart by what they are, and stay themselves.
+fn keeps_glyph(c: char) -> bool {
+    c.is_alphabetic() && matches!(u32::from(c), 0x41..=0x58f | 0x1e00..=0x1fff)
+}
+
+/// Gives each letter of `chars` that the edit left alone, and that its source drew with another
+/// glyph than the one its font writes for the character, a stand-in for that glyph
+/// ([`source_glyphs`]), so the rewrite measures and draws it as the page had it. Letters the
+/// edit typed and letters in another font than their source's are written as before, and so is
+/// all of it where a font program shapes the text (`shaped`).
+fn keep_source_glyphs(
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    mut chars: Vec<StyledChar>,
+    metrics: &mut std::collections::BTreeMap<String, Metrics>,
+    shaped: bool,
+) -> Vec<StyledChar> {
+    if shaped || chars.len() != draft.chars().count() || chars.iter().zip(draft.chars()).any(|(c, d)| c.0 != d) {
+        return chars;
+    }
+    for (c, kept) in chars.iter_mut().zip(source_glyphs(block, lines, draft)) {
+        let Some((line, code)) = kept else { continue };
+        if lines.get(line).is_none_or(|source| source.font != c.2) {
+            continue;
+        }
+        if let Some(stand_in) = metrics.get_mut(&c.2).and_then(|m| m.stand_in(code, c.0)) {
+            c.0 = stand_in;
+        }
+    }
+    chars
+}
+
 /// For each rewritten row, where the source drew each of its characters (user space x, and the
 /// baseline of its source line), when the
 /// row is a source row whose characters an edit that keeps letter widths (`keeps_widths`: a colour)
@@ -2066,26 +2154,13 @@ fn exact_rows(
 ) -> Vec<Option<Vec<(f64, f64)>>> {
     let none = vec![None; rows.len()];
     let draft_chars: Vec<char> = draft.chars().collect();
-    if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| c.0 != *d) {
+    // A letter kept in its source's own glyph goes by a stand-in ([`keep_source_glyphs`]).
+    let plain = |c: &StyledChar| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0));
+    if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| plain(c) != *d) {
         return none;
     }
-    // Each editor character's source line and its place in that line's text.
     let editor = &block.editor_text;
-    let mut origin: Vec<Option<(usize, usize)>> = vec![None; editor.chars().count()];
-    for (range, line) in &block.spans {
-        let (Some(sub), Some(source)) = (editor.get(range.clone()), lines.get(*line)) else { continue };
-        if source.char_x.len() != source.text.chars().count() || source.logical_order || source.visual_order {
-            continue;
-        }
-        let Some(at) = source.text.find(sub) else { continue };
-        let first = source.text[..at].chars().count();
-        let start = editor[..range.start].chars().count();
-        for k in 0..sub.chars().count() {
-            if let Some(slot) = origin.get_mut(start + k) {
-                *slot = Some((*line, first + k));
-            }
-        }
-    }
+    let origin = editor_origins(block, lines, |source| source.char_x.len() == source.text.chars().count());
     let (map, _, _) = draft_origins(block, draft);
     let untouched = untouched_rows(block, draft, row_ranges);
     let editor_chars: Vec<char> = editor.chars().collect();
@@ -2680,7 +2755,9 @@ pub(crate) fn rewrite_styled_block(
     }
     .prepare()?;
     let thai = prepared.thai;
-    let chars = prepared.values;
+    // Not where a font program shapes the text: it is given the characters themselves.
+    let shaped = !(thai.outlined.is_empty() && thai.program.is_empty());
+    let chars = keep_source_glyphs(block, lines, draft, prepared.values, &mut metrics, shaped);
     let substituted = prepared.substituted;
     let prepared_fonts = prepared.fonts;
     let phrase_size = block.phrase_size();
@@ -2944,7 +3021,7 @@ pub(crate) fn rewrite_styled_block(
         };
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
         let em = anchor.size.abs();
-        let text: String = row.iter().map(|c| c.0).collect();
+        let text: String = row.iter().map(|c| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0))).collect();
         // Beside a picture a row is stretched all the way: the text's edge there is straight.
         let most = if slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
         let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));

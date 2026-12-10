@@ -12,7 +12,7 @@ use super::lines::{
 use super::{
     Dict, Document, EditError, GapStretch, HashMap, HashSet, LOOSE_GAP_STRETCH, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession,
     alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, justified_edge, page_blocks, parse,
-    rewrite_changed_words, rewrite_styled_block, row_limits,
+    rewrite_changed_words, rewrite_styled_block, row_limits, source_glyphs,
 };
 
 /// What replacing a line did.
@@ -541,6 +541,25 @@ fn paragraph_text(text: &str) -> String {
             c if row_break(c) => '\n',
             c if paragraph_separator(c) => ' ',
             c => c,
+        })
+        .collect()
+}
+
+/// `text` (a paragraph's [`paragraph_text`]) with each letter the edit left alone, and that the
+/// page drew in font `name` with another glyph than the one `metrics` writes for the character,
+/// as a stand-in for that glyph ([`Metrics::stand_in`]).
+fn keep_source_glyphs(metrics: &mut Metrics, name: &str, block: &TextBlock, lines: &[TextLine], text: String) -> String {
+    // The text for writing back has the draft's characters one for one, but for a `\r\n`.
+    if text.contains('\r') {
+        return text;
+    }
+    let kept = source_glyphs(block, lines, &text);
+    text.chars()
+        .zip(kept)
+        .map(|(c, kept)| {
+            kept.filter(|(line, _)| lines.get(*line).is_some_and(|source| source.font == name))
+                .and_then(|(_, code)| metrics.stand_in(code, c))
+                .unwrap_or(c)
         })
         .collect()
 }
@@ -1199,11 +1218,17 @@ pub(crate) fn rewrite_block_from(
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
-    let source = source_font(doc, &fonts_res, &font_name, first, &flat, style, drawn_word_gap(&b, &lines));
+    let mut source = source_font(doc, &fonts_res, &font_name, first, &flat, style, drawn_word_gap(&b, &lines));
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let hebrew = flat.chars().any(crate::bidi::is_hebrew);
+    // Written in the paragraph's own font, each letter the edit left alone keeps the glyph the
+    // page drew it with, by a stand-in the font writes as that glyph (see `source_glyphs`).
+    let text = match source.metrics.as_mut().filter(|_| reuse && upright && !hebrew && !visual_indic) {
+        Some(m) => keep_source_glyphs(m, &font_name, &b, &lines, text),
+        None => text,
+    };
     let source_advances: HashMap<char, Option<f64>> = source
         .metrics
         .as_ref()

@@ -476,6 +476,8 @@ pub(super) struct Shown {
     pub(super) ink: Vec<[f64; 4]>,
     /// Where each character of `text` starts (see [`TextLine::char_x`]).
     pub(super) char_x: Vec<f64>,
+    /// The code each character of `text` was drawn with (see [`TextLine::char_code`]).
+    pub(super) char_code: Vec<u32>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -808,6 +810,8 @@ impl MarkedContent {
                     // longer span (a ligature) have no place of their own.
                     let n = logical.chars().count();
                     first.char_x = if n == 1 || logical.chars().all(char::is_whitespace) { vec![first.rect[0]; n] } else { Vec::new() };
+                    // The replacement's characters are not the glyphs': none has a code.
+                    first.char_code.clear();
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];
@@ -834,6 +838,15 @@ struct TextRunState<'a> {
     hard_break: bool,
     soft_gap: usize,
 }
+
+/// The code each character of `text` was drawn with, from those read with it: none when they
+/// are not one for each character.
+fn user_char_codes(codes: Vec<u32>, text: &str) -> Vec<u32> {
+    if codes.len() == text.chars().count() { codes } else { Vec::new() }
+}
+
+/// In [`TextLine::char_code`]: a character no glyph drew (a space read from a gap).
+pub(crate) const NO_CODE: u32 = u32::MAX;
 
 /// Where each character of `text` starts on the page, from its starts `xs` along the run (text
 /// space): upright, unturned runs only, as elsewhere a character's start is no single x.
@@ -884,10 +897,13 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // Gives the characters `text` gained since its length was `seen` (bytes) the start `x`:
     // counting only what was added keeps a long run's reading linear.
     let mut seen = 0usize;
-    let mut sync = |text: &str, xs: &mut Vec<f64>, x: f64| {
+    // The code each character of `text` was drawn with ([`NO_CODE`] for a space read from a gap).
+    let mut codes: Vec<u32> = Vec::new();
+    let mut sync = |text: &str, xs: &mut Vec<f64>, codes: &mut Vec<u32>, x: f64, code: u32| {
         let added = text.get(seen..).map_or(0, |t| t.chars().count());
         seen = text.len();
         xs.extend(std::iter::repeat_n(x, added));
+        codes.extend(std::iter::repeat_n(code, added));
     };
     // Vertical text (§9.4.4): the pen moves along y instead, and each glyph is centred
     // on it horizontally; `half` is half the widest glyph.
@@ -918,7 +934,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     if vertical.is_none() && !blank && in_word && !after_number && unmarked_word_gap(&mut text, tracking, ts.size * ts.scale) {
                         in_word = false;
                     }
-                    sync(&text, &mut xs, x_text);
+                    sync(&text, &mut xs, &mut codes, x_text, NO_CODE);
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -927,7 +943,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                                 .checked_sub(t.len())
                                 .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
                             text.push_str(t);
-                            sync(&text, &mut xs, x_text);
+                            sync(&text, &mut xs, &mut codes, x_text, code);
                         }
                         None => decodable = false,
                     }
@@ -983,7 +999,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // and its kerns stay under a tenth of one.
                     if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP && !text.ends_with(' ') {
                         text.push(' ');
-                        sync(&text, &mut xs, x_text);
+                        sync(&text, &mut xs, &mut codes, x_text, NO_CODE);
                         gap_space = true;
                     }
                     // A word gap is part of the layout; a smaller number is kerning.
@@ -1029,6 +1045,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         })
         .collect();
     let char_x = user_char_x(&xs, &text, vertical.is_some(), &trm0, ts.rise);
+    let char_code = user_char_codes(codes, &text);
     let size_user = (trm0.0[2].powi(2) + trm0.0[3].powi(2)).sqrt() * ts.size;
     // A numeric-only TJ adjusts the current text matrix but paints no glyphs.
     // Outside an `/ActualText` replacement it must not create a phantom editable
@@ -1064,6 +1081,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         frame,
         ink,
         char_x,
+        char_code,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,

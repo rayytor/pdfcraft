@@ -421,3 +421,49 @@ fn a_short_bar_beside_a_short_row_does_not_make_it_a_wrap() {
     let block = blocks.iter().find(|b| b.reflow_text.contains("nnnn?")).expect("the question");
     assert!(block.reflow_text.contains("nnnn?\n(Oo"), "{:?}", block.reflow_text);
 }
+
+/// A page whose font `/T1` shows "θ" with two glyphs, codes 128 and 129 (in an InDesign physics
+/// book ϑ, the symbol for speed, and θ, the one for an angle, both read "θ"); `content` draws it.
+fn two_thetas(content: &str) -> Document {
+    let widths = vec!["500"; 98].join(" ");
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <00> <FF> endcodespacerange \
+                1 beginbfrange <20> <7A> <0020> endbfrange 2 beginbfchar <80> <03B8> <81> <03B8> endbfchar \
+                endcmap CMapName currentdict /CMap defineresource pop end end";
+    let font = format!("/FirstChar 32 /LastChar 129 /Widths [{widths}] /Encoding /WinAnsiEncoding /ToUnicode 6 0 R");
+    build(content, &font, "", vec![format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())])
+}
+
+/// The code each "θ" of the page is drawn with, in reading order.
+fn theta_codes(doc: &Document) -> Vec<u32> {
+    let mut lines = text::text_lines(doc, 0).unwrap();
+    lines.sort_by(|a, b| b.baseline()[1].total_cmp(&a.baseline()[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+    let mut out = Vec::new();
+    for line in lines {
+        assert_eq!(line.char_code.len(), line.text.chars().count(), "{line:?}");
+        out.extend(line.text.chars().zip(&line.char_code).filter(|(c, _)| *c == 'θ').map(|(_, code)| *code));
+    }
+    out
+}
+
+/// A word typed into a paragraph leaves each letter it did not touch in the glyph the page drew
+/// it with, in the rows it writes again too: of two glyphs that read as one character, the
+/// second is not redrawn as the first. A typed "θ" takes the first, as before.
+#[test]
+fn typing_keeps_the_glyph_of_each_letter_it_leaves_alone() {
+    // One row in one style (the single-style rewrite), and a paragraph with a word in a smaller
+    // size (the mixed-style one).
+    let plain = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\201 and the angle \\200 of it and its speed \\201 again.) Tj ET";
+    let mixed = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (the speed \\201 and the ) Tj /T1 8 Tf (angle) Tj /T1 10 Tf ( \\200 of it) Tj \
+                 1 0 0 1 72 688 Tm (and its speed \\201 again.) Tj ET";
+    for content in [plain, mixed] {
+        let mut doc = two_thetas(content);
+        assert_eq!(theta_codes(&doc), [129, 128, 129], "{content}");
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        let draft = block.editor_text.replacen("the speed", "the very great θ speed", 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+        let doc = reopen(&doc);
+        let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words(&text::text_blocks(&doc, 0).unwrap()[0].editor_text), words(&draft), "{content}");
+        assert_eq!(theta_codes(&doc), [128, 129, 128, 129], "{content}");
+    }
+}

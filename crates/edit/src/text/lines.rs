@@ -570,6 +570,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 frame: s.frame,
                 ink: s.ink.clone(),
                 char_x: s.char_x.clone(),
+                char_code: s.char_code.clone(),
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
                 size: s.size,
@@ -695,6 +696,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             frame: s.frame,
             ink: s.ink.clone(),
             char_x: s.char_x.clone(),
+            char_code: s.char_code.clone(),
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
             size: s.size,
@@ -973,6 +975,15 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
 /// Carries [`TextLine::char_x`] over a join of run `s` onto line `l` (before `l.text` grows): a
 /// space the join puts between them starts where `s`'s first character does.
 fn join_positions(l: &mut TextLine, s: &super::interp::Shown, spaced: bool) {
+    // The codes likewise; the space has none.
+    if l.char_code.len() == l.text.chars().count() && s.char_code.len() == s.text.chars().count() {
+        if spaced {
+            l.char_code.push(super::interp::NO_CODE);
+        }
+        l.char_code.extend(s.char_code.iter().copied());
+    } else {
+        l.char_code.clear();
+    }
     let known = !l.char_x.is_empty() && l.char_x.len() == l.text.chars().count() && s.char_x.len() == s.text.chars().count();
     if !known || (s.char_x.is_empty() && !s.text.is_empty()) {
         l.char_x.clear();
