@@ -117,3 +117,12 @@ fn a_full_page_takes_nothing() {
     // Nor does the last page, which has no page after it.
     assert!(!text::pull_from_next_page(&mut doc, 2).unwrap());
 }
+
+#[test]
+fn a_page_that_ends_high_above_its_neighbours_ends_short() {
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let doc = book(&[&full("First page."), &full("Second page."), &line(700.0, "The chapter ends."), &full("A new chapter.")]);
+    assert!(!text::page_ends_short(&doc, 1).unwrap());
+    assert!(text::page_ends_short(&doc, 2).unwrap());
+    assert!(!text::page_ends_short(&doc, 3).unwrap());
+}

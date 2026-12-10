@@ -32,6 +32,9 @@ const DEFAULT_GAP: f64 = 12.0;
 const FOOT_GAP: f64 = 2.0;
 /// How many pages before and after tell how low text goes.
 const AROUND: usize = 2;
+/// A page that ends this much of its height above the pages around it ends short: the last page
+/// of a chapter.
+const SHORT: f64 = 0.2;
 /// Pages whose boxes differ by more than this (points) are not of one layout.
 const SAME_SIZE: f64 = 1.0;
 /// Left and right pages are lined up when their text starts no farther apart than this.
@@ -212,6 +215,39 @@ fn remove(doc: &mut Document, page: usize, body: &Body, things: &[Thing]) -> Res
     Ok(())
 }
 
+fn same_size(a: [f64; 4], b: [f64; 4]) -> bool {
+    (a[2] - a[0] - (b[2] - b[0])).abs() <= SAME_SIZE && (a[3] - a[1] - (b[3] - b[1])).abs() <= SAME_SIZE
+}
+
+/// How low the pages around `page` go (`AROUND` each way, of its size, without `skip`), from
+/// each page's own lower edge.
+fn lowest_around(doc: &Document, page: usize, media: [f64; 4], skip: &[usize]) -> Result<Option<f64>, EditError> {
+    let mut lowest = None::<f64>;
+    for p in (page.saturating_sub(AROUND)..=page + AROUND).filter(|p| !skip.contains(p)) {
+        let Ok(Some(m)) = upright_box(doc, p) else { continue };
+        if same_size(media, m)
+            && let Some(y) = body(doc, p, m)?.lowest()
+        {
+            lowest = Some(lowest.map_or(y - m[1], |l| l.min(y - m[1])));
+        }
+    }
+    Ok(lowest)
+}
+
+/// Whether `page` ends well above the pages around it, as the last page of a chapter does (or
+/// has nothing on it). What comes after such a page starts on a page of its own: when the page
+/// gives its first things to the page before it, it is not filled up again from the page after.
+pub fn page_ends_short(doc: &Document, page: usize) -> Result<bool, EditError> {
+    let Some(media) = upright_box(doc, page)? else {
+        return Ok(true);
+    };
+    let Some(end) = body(doc, page, media)?.lowest() else {
+        return Ok(true);
+    };
+    let around = lowest_around(doc, page, media, &[page])?;
+    Ok(around.is_some_and(|low| end - media[1] - low > (media[3] - media[1]) * SHORT))
+}
+
 /// Fills the room at the foot of `page` with the first things of the page after it, and moves
 /// the rest of that page up. Gives whether anything moved; `false` changes nothing: no room for
 /// the next page's first band, no next page, or pages of another size or turned.
@@ -220,8 +256,7 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
     };
-    let same = |a: [f64; 4], b: [f64; 4]| (a[2] - a[0] - (b[2] - b[0])).abs() <= SAME_SIZE && (a[3] - a[1] - (b[3] - b[1])).abs() <= SAME_SIZE;
-    if !same(media, next_media) {
+    if !same_size(media, next_media) {
         return Ok(false);
     }
     let here = body(doc, page, media)?;
@@ -240,15 +275,8 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     }
     // Heights are compared from each page's own lower edge.
     let from_foot = |b: &Body| b.lowest().map(|y| y - b.media[1]);
-    let mut lowest = [from_foot(&here), from_foot(&there)].into_iter().flatten().reduce(f64::min);
-    for p in (page.saturating_sub(AROUND)..=next + AROUND - 1).filter(|p| *p != page && *p != next) {
-        let Ok(Some(m)) = upright_box(doc, p) else { continue };
-        if same(media, m)
-            && let Some(y) = from_foot(&body(doc, p, m)?)
-        {
-            lowest = Some(lowest.map_or(y, |l| l.min(y)));
-        }
-    }
+    let around = lowest_around(doc, page, media, &[page, next])?;
+    let lowest = [from_foot(&here), from_foot(&there), around].into_iter().flatten().reduce(f64::min);
     let Some(lowest) = lowest else {
         return Ok(false);
     };

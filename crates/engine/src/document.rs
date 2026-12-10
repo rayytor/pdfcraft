@@ -378,6 +378,12 @@ impl Document {
         pdfcraft_edit::text::page_layout(&editor.cos, page).map_err(|e| e.to_string())
     }
 
+    /// Whether the page ends well above the pages around it, as a chapter's last page does: see
+    /// [`pdfcraft_edit::text::page_ends_short`]. `true` too when the page can't be read.
+    pub fn page_ends_short(&self, page: usize) -> bool {
+        self.editor.as_ref().is_none_or(|e| pdfcraft_edit::text::page_ends_short(&e.cos, page).unwrap_or(true))
+    }
+
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,
     /// so even a large crop-box origin cannot erase a small drag by cancellation.
     pub fn object_move_offset(&self, page: usize, delta: [f64; 2]) -> Result<[f64; 2], String> {
