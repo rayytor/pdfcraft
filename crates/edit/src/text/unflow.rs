@@ -49,7 +49,7 @@ fn paras(doc: &Document, page: usize) -> Result<Vec<Para>, EditError> {
     let lines = text_lines(doc, page)?;
     let blocks = page_blocks(doc, page, &lines);
     let fixed = furniture(doc, page, &blocks);
-    let own = |l: &TextLine| streams.get(l.stream).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
+    let own = |l: &TextLine| streams.get(l.stream).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     let mut out: Vec<Para> = blocks
         .iter()
         .enumerate()

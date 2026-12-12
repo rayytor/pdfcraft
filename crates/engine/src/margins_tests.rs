@@ -257,3 +257,25 @@ fn carries_evenly(body: &str, count: usize) {
     assert!(s.get(id).unwrap().text_blocks(1).len() < there, "something came back");
     even(&s, "pulled back");
 }
+
+#[test]
+fn text_carried_to_the_next_page_flows_around_a_picture_there() {
+    let body = "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the distant hills, and everybody goes home.";
+    let text: Vec<String> = (1..=40).map(|i| format!("{i} {body}")).collect();
+    let style = BlockStyle { paragraphs: true, push_below: true, ..Default::default() };
+    let (mut s, id) = new_document(Some([72.0; 4]), "A");
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: text.join("\n"), style }).unwrap();
+    settle(&mut s, id);
+    let mut png = Vec::new();
+    let mut enc = png::Encoder::new(&mut png, 20, 10);
+    enc.set_color(png::ColorType::Rgb);
+    enc.write_header().unwrap().write_image_data(&[90; 600]).unwrap();
+    let rect = [200.0, 600.0, 400.0, 700.0];
+    s.apply(id, Edit::AddImage { page: 1, rect: Some(rect), name: "p.png".into(), bytes: std::sync::Arc::new(png) }).unwrap();
+    s.apply(id, Edit::WrapText { page: 1, base: None, around: Vec::new(), beside: vec![0] }).unwrap();
+    let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+    for l in pdfcraft_edit::text_lines(cos, 1).unwrap() {
+        let r = l.rect;
+        assert!(r[0] >= rect[2] || r[2] <= rect[0] || r[1] >= rect[3] || r[3] <= rect[1], "under the picture: {:?}", l.text);
+    }
+}

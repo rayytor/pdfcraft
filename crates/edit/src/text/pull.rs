@@ -162,11 +162,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let own = |op: &usize| {
-        ops.get(*op)
-            .and_then(|o| streams.get(pieces.pieces_of(o).0))
-            .is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none_or(|tag| tag == "Pasted"))
-    };
+    let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     let mut clips = Vec::new();
     for (i, p) in paths.iter().enumerate() {
         // An underline goes with its text.

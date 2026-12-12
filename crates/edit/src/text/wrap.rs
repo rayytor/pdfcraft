@@ -83,7 +83,7 @@ fn contents_list(doc: &Document, page: usize) -> Result<(pdfcraft_model::Page, V
 /// Whether a `/Contents` entry is one of the page's own streams: not an added item, a mark or a
 /// wrapper PdfCraft placed (all tagged `/PCMark`).
 fn own(doc: &Document, entry: &Object) -> bool {
-    crate::place::stream_tag(doc, entry).is_none()
+    crate::place::is_own(doc, entry)
 }
 
 /// The page's own content as it is now, to put back later with [`restore_layout`].

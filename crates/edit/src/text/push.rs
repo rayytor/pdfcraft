@@ -235,8 +235,7 @@ pub(super) fn move_below(
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let own =
-        |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
+    let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     for (i, p) in paths.iter().enumerate() {
         if !p.rule && !beside(p.rect) && p.ops.iter().all(own) {
             all.push((Thing::Path(i), p.rect, p.painted));
@@ -728,8 +727,7 @@ fn own_drawings(doc: &Document, page: usize, paths: &[PagePath]) -> Result<Vec<u
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let own =
-        |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
+    let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     Ok(paths.iter().enumerate().filter(|(_, p)| p.painted && p.ops.iter().all(own) && own(&p.paint)).map(|(i, _)| i).collect())
 }
 

@@ -169,6 +169,12 @@ pub(crate) fn stream_tag(doc: &Document, o: &Object) -> Option<String> {
     obj.as_dict()?.name(b"PCMark").map(|n| String::from_utf8_lossy(n).into_owned())
 }
 
+/// Whether a `/Contents` entry is the page's own content: not an added item, a mark or a wrapper.
+/// Text and pictures carried over from another page (`Pasted`) are the page's own from then on.
+pub(crate) fn is_own(doc: &Document, o: &Object) -> bool {
+    stream_tag(doc, o).is_none_or(|tag| tag == "Pasted")
+}
+
 pub(crate) fn tagged(tag: &str) -> Dict {
     let mut d = Dict::new();
     d.set(b"PCMark".to_vec(), Object::name(tag));
