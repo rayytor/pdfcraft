@@ -1051,20 +1051,11 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
 }
 
 fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
-    // Dokuman: when only the formatting changes and it makes letters wider or narrower, the
-    // paragraph flows again as it does after typing (its wraps rejoined), instead of keeping each
-    // row, which would leave a word that no longer fits on a row of its own. Byte offsets stay
-    // valid: the two texts differ only where a space became a line break.
-    let resized = style.ranges.iter().any(|r| {
-        r.size.is_some()
-            || r.family.is_some()
-            || r.resource.is_some()
-            || r.bold.is_some()
-            || r.italic.is_some()
-            || r.script.is_some()
-            || r.char_spacing.is_some()
-            || r.scale.is_some()
-    });
+    // Dokuman: when only the formatting changes, the paragraph's wraps stay wraps. Taken as line
+    // breaks, they became typed ones: a row with a coloured word was no longer stretched to the
+    // edge, words typed later did not flow past it, and a word set larger that no longer fit its
+    // row stood on a row of its own. (Where no letter's width changes the source's wraps are kept
+    // anyway, see [`SourceWraps`].)
     // The ranges are byte offsets of `text`: another text is used in its place only where every
     // offset stays valid, a space and a line break swapped at most. (The reflow text may differ
     // from the editor text in more: a wrapped row's indent spaces left out, a split word's hyphen.)
@@ -1073,7 +1064,7 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
     let draft = match text {
         _ if flowing => &block.reflow_text,
         Some(text) if text != block.text => text,
-        Some(text) if resized && same_offsets(&block.reflow_text, text) => &block.reflow_text,
+        Some(text) if same_offsets(&block.reflow_text, text) => &block.reflow_text,
         Some(text) if !same_offsets(&block.editor_text, text) => text,
         _ => &block.editor_text,
     };

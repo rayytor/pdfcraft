@@ -293,3 +293,36 @@ fn an_underline_in_a_justified_paragraph_ends_at_its_words() {
         assert!((drawn[0][0] - left).abs() < 0.1 && (drawn[0][2] - right).abs() < 0.1, "step {step}: the word is at {left} to {right}: {drawn:?}");
     }
 }
+
+/// Underlining or colouring a word of a justified paragraph leaves its wraps wraps, and its rows
+/// at the edge: the row's end became a line break as if typed there, which ended the stretch and
+/// kept later words from flowing past it.
+#[test]
+fn a_word_marked_in_a_justified_paragraph_leaves_its_wraps() {
+    let rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, row) in rows.iter().enumerate() {
+        let tw = if i + 1 < rows.len() { 0.5 } else { 0.0 };
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    for underline in [true, false] {
+        let mut doc = page(&content, "/WinAnsiEncoding", 250);
+        let ends = |doc: &Document| row_words(doc).iter().map(|r| r.last().unwrap()[1]).collect::<Vec<_>>();
+        // Typed into first, so that its rows are the rewrite's own.
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text.replace("mm", "mmm")), &text::BlockStyle::default()).unwrap();
+        let before = ends(&doc);
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert!(!block.reflow_text.contains('\n'), "{block:?}");
+        let at = block.reflow_text.find("hhhh").unwrap();
+        let range = match underline {
+            true => text::RangeStyle { range: at..at + 4, underline: Some(true), ..Default::default() },
+            false => text::RangeStyle { range: at..at + 4, color: Some([1.0, 0.0, 0.0]), ..Default::default() },
+        };
+        text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+        let after = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert_eq!(after.reflow_text, block.reflow_text);
+        assert!(ends(&doc).iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.1), "{:?} {before:?}", ends(&doc));
+    }
+}
