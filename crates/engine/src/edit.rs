@@ -535,6 +535,13 @@ pub enum Edit {
     PushToNextPageAuto {
         page: usize,
     },
+    /// Keep margins (top, right, bottom, left, in points) with `pages`: where their text may go
+    /// when it overflows a page or is pulled back to one ([`crate::Document::page_margins`]).
+    /// Pages added beside a page of the same size take its margins over. Nothing drawn changes.
+    SetPageMargins {
+        pages: Vec<usize>,
+        margins: [f64; 4],
+    },
     /// Edit text in a paragraph box: replace paragraph `block` (from `Document::text_blocks`),
     /// rewrapped to the box's width.
     EditTextBlock {

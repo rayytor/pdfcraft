@@ -1,0 +1,132 @@
+//! Margins kept with a page ([`Edit::SetPageMargins`]), and where a document that is being
+//! written overflows from page to page.
+
+use crate::{BlockStyle, DocId, Edit, Session};
+
+const A4: [f64; 2] = [595.0, 842.0];
+
+/// Paragraphs as typed into a new document: an empty line between each two.
+fn typed(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("Paragraph {i}: the quick brown fox jumps over the lazy dog while the sun sets slowly behind the distant hills, and everybody goes home for a warm dinner with the family."))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn new_document(margins: Option<[f64; 4]>, text: &str) -> (Session, DocId) {
+    let mut s = Session::default();
+    let blank = s.create_blank(A4[0], A4[1], 1).unwrap();
+    let id = s.open("new.pdf", None, blank, None).unwrap();
+    if let Some(margins) = margins {
+        s.apply(id, Edit::SetPageMargins { pages: vec![0], margins }).unwrap();
+    }
+    s.apply(
+        id,
+        Edit::CreateTextBlock {
+            page: 0,
+            rect: [72.0, 72.0, A4[0] - 72.0, A4[1] - 72.0],
+            text: text.into(),
+            style: BlockStyle { size: Some(12.0), width: Some(A4[0] - 144.0), line_spacing: Some(1.5), ..Default::default() },
+        },
+    )
+    .unwrap();
+    (s, id)
+}
+
+fn lowest(s: &Session, id: DocId, page: usize) -> f64 {
+    s.get(id).unwrap().text_blocks(page).iter().map(|b| b.rect[1]).fold(f64::INFINITY, f64::min)
+}
+
+fn all_text(s: &Session, id: DocId) -> String {
+    let doc = s.get(id).unwrap();
+    (0..doc.info.pages.len()).flat_map(|p| doc.text_blocks(p)).map(|b| b.reflow_text.clone()).collect::<Vec<_>>().join(" ")
+}
+
+/// Moves what overflows on until nothing does, as the program does after typing.
+fn settle(s: &mut Session, id: DocId) {
+    let mut page = 0;
+    while page < s.get(id).unwrap().info.pages.len() {
+        if s.get(id).unwrap().page_overflows(page) {
+            s.apply(id, Edit::PushToNextPageAuto { page }).unwrap_or_else(|e| panic!("page {} says it overflows, but: {e}", page + 1));
+        }
+        page += 1;
+    }
+}
+
+#[test]
+fn a_new_document_fills_pages_down_to_its_margin_and_goes_on() {
+    let margins = [72.0, 72.0, 72.0, 72.0];
+    let (mut s, id) = new_document(Some(margins), &typed(30));
+    settle(&mut s, id);
+    let pages = s.get(id).unwrap().info.pages.len();
+    assert!(pages >= 3, "{pages} pages");
+    for page in 0..pages {
+        assert!(lowest(&s, id, page) >= 71.5, "page {} goes down to {}", page + 1, lowest(&s, id, page));
+        let kept = s.get(id).unwrap().page_margins(page);
+        assert_eq!(kept, Some(margins), "page {} has the margins", page + 1);
+    }
+    // Full pages are full: less than a paragraph and its empty line is left over.
+    assert!(lowest(&s, id, 0) < 72.0 + 60.0, "{}", lowest(&s, id, 0));
+    let text = all_text(&s, id);
+    let places: Vec<usize> = (1..=30).map(|i| text.find(&format!("Paragraph {i}:")).unwrap_or_else(|| panic!("paragraph {i} is gone"))).collect();
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+#[test]
+fn every_length_of_text_settles_with_or_without_margins() {
+    for margins in [Some([72.0; 4]), None] {
+        for count in 10..=18 {
+            for end in ["", "\n\n"] {
+                let (mut s, id) = new_document(margins, &format!("{}{end}", typed(count)));
+                settle(&mut s, id);
+                let text = all_text(&s, id);
+                for i in 1..=count {
+                    assert!(text.contains(&format!("Paragraph {i}:")), "{margins:?}, {count} paragraphs: {i} is gone");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_last_page_with_little_on_it_does_not_tell_where_pages_end() {
+    for margins in [Some([72.0; 4]), None] {
+        let (mut s, id) = new_document(margins, &typed(15));
+        settle(&mut s, id);
+        assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "{margins:?}");
+        assert!(lowest(&s, id, 1) > 400.0, "the last page is mostly empty");
+        assert!(!s.get(id).unwrap().page_overflows(0), "{margins:?}: the first page is no fuller than it may be");
+    }
+}
+
+#[test]
+fn text_comes_back_down_to_the_margin_after_a_deletion() {
+    let (mut s, id) = new_document(Some([72.0; 4]), &typed(22));
+    settle(&mut s, id);
+    let before = s.get(id).unwrap().text_blocks(1).len();
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    for _ in 0..4 {
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 2, text: String::new(), style: style.clone() }).unwrap();
+    }
+    s.apply(id, Edit::PullFromNextPage { page: 0 }).unwrap();
+    let left = s.get(id).unwrap().text_blocks(1).len();
+    assert!(left > 0 && left < before, "{before} paragraphs on the second page, then {left}");
+    assert!(lowest(&s, id, 0) >= 71.5 && lowest(&s, id, 0) < 72.0 + 60.0, "{}", lowest(&s, id, 0));
+}
+
+#[test]
+fn margins_survive_saving_and_go_to_blank_pages_of_the_same_size() {
+    let margins = [50.0, 60.0, 70.0, 80.0];
+    let (mut s, id) = new_document(Some(margins), "One line.");
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: A4[0], height: A4[1] }).unwrap();
+    s.apply(id, Edit::InsertBlankPage { at: 2, width: 300.0, height: 300.0 }).unwrap();
+    let bytes = s.save_bytes(id).unwrap();
+    s.check_save(id, &bytes).unwrap();
+    let mut s = Session::default();
+    let id = s.open("again.pdf", None, bytes, None).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!([doc.page_margins(0), doc.page_margins(1), doc.page_margins(2)], [Some(margins), Some(margins), None]);
+    // Margins that leave no room are refused, and nothing changes.
+    assert!(s.apply(id, Edit::SetPageMargins { pages: vec![0, 1], margins: [0.0, 300.0, 0.0, 300.0] }).is_err());
+    assert_eq!(s.get(id).unwrap().page_margins(0), Some(margins));
+}
