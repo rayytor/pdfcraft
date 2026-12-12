@@ -340,7 +340,9 @@ impl ContentJob {
 /// Edits a job can carry: paragraphs made or rewritten and text wrapping, alone or batched.
 fn packable(edit: &Edit) -> bool {
     match edit {
-        Edit::EditTextBlock { .. } | Edit::CreateTextBlock { .. } | Edit::WrapText { .. } => scope_of(edit) == Scope::Content,
+        Edit::EditTextBlock { .. } | Edit::CreateTextBlock { .. } | Edit::WrapText { .. } | Edit::StraightenText { .. } => {
+            scope_of(edit) == Scope::Content
+        }
         Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(packable),
         _ => false,
     }

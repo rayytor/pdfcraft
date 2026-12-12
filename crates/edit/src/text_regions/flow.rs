@@ -55,6 +55,8 @@ pub(crate) struct Flow {
     slots: Vec<Slot>,
     /// The first line not looked at: from it on every line is free.
     end: usize,
+    /// No row is where it would be anyway: all of them are laid out anew.
+    anew: bool,
 }
 
 /// What [`Flow::new`] is laid out from.
@@ -90,9 +92,15 @@ impl Flow {
             blocked: HashSet::new(),
             slots: Vec::new(),
             end: 0,
+            anew: false,
         };
         flow.build();
         flow
+    }
+
+    /// A column without pictures in which every row is laid out anew, one under the other.
+    pub(crate) fn anew(shape: FlowShape) -> Self {
+        Self { anew: true, ..Self::new(shape, &[]) }
     }
 
     /// The baseline of line `line`.
@@ -118,6 +126,9 @@ impl Flow {
     /// How many rows from the top are where they would be without the pictures: on their own
     /// line, the column's whole width.
     pub(crate) fn leading_free(&self) -> usize {
+        if self.anew {
+            return 0;
+        }
         self.slots.iter().enumerate().take_while(|(i, s)| s.free && s.line == *i).count()
     }
 

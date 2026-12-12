@@ -189,6 +189,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RemoveKerning { .. }
         | Edit::ConvertTextToOutlines { .. }
         | Edit::WrapText { .. }
+        | Edit::StraightenText { .. }
         | Edit::PrepareText { .. }
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
@@ -1112,6 +1113,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ConvertTextToOutlines { page, block } => {
             pdfcraft_edit::convert_text_to_outlines(doc, *page, *block)?;
         }
+        Edit::StraightenText { page, pictures } => pdfcraft_edit::text::straighten_text(doc, *page, pictures)?,
         Edit::WrapText { page, base, around, beside } => pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around, beside)?,
         Edit::PrepareText { page } => {
             let result = pdfcraft_edit::text::forms::prepare(doc, *page)?;

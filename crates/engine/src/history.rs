@@ -109,6 +109,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::RemoveKerning { .. }
         | Edit::ConvertTextToOutlines { .. }
         | Edit::WrapText { .. }
+        | Edit::StraightenText { .. }
         | Edit::PrepareText { .. }
         | Edit::EditPageImage { .. }
         | Edit::EnhanceScan { .. }

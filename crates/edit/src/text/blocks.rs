@@ -682,6 +682,22 @@ pub struct BlockStyle {
     /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
     /// a margin away, and the text goes on below it. Not a change of formatting.
     pub flow_around: Vec<usize>,
+    /// The paragraph no longer flows around a picture (Dokuman): its rows, which a picture
+    /// shortened or parted, go on one under the other again, as wide as given here. Not a change
+    /// of formatting.
+    pub unflow: Option<Unflow>,
+}
+
+/// Where the rows of a paragraph go that a picture stood beside ([`BlockStyle::unflow`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unflow {
+    /// Where its first row starts, and the rows after it (user space).
+    pub first: f64,
+    pub left: f64,
+    /// The edge its rows end at.
+    pub right: f64,
+    /// How far apart its rows are.
+    pub leading: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

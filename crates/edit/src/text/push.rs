@@ -51,7 +51,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let upright = source.rotation.abs() < 0.01;
     // Flowing around a picture, the paragraph is laid out from its text with its wraps rejoined,
     // as the rewrite lays it out.
-    let draft = text.unwrap_or(if style.flow_around.is_empty() { &source.editor_text } else { &source.reflow_text });
+    let draft = text.unwrap_or(if style.flow_around.is_empty() && style.unflow.is_none() { &source.editor_text } else { &source.reflow_text });
     // Grown by rows, not by a font that reaches lower (a word set in a bold stand-in with a
     // deeper descent pushed the text below down by three points): the lowest baseline's move.
     let (grown, drafted) = if upright {
@@ -66,7 +66,15 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         (0.0, None)
     };
     let rows = source.rows.len().max(1) as f64;
-    let shape = Shape { rect: source.rect, row: ((source.rect[3] - source.rect[1]) / rows).max(1.0) };
+    let mut row = (source.rect[3] - source.rect[1]) / rows;
+    if !style.flow_around.is_empty() || style.unflow.is_some() {
+        // Two rows may be on one line, a picture between them, or lines without a row beside it:
+        // as high as its highest run instead.
+        let lines = super::text_lines(doc, page)?;
+        let heights = source.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect[3] - l.rect[1]);
+        row = heights.fold(0.0, f64::max);
+    }
+    let shape = Shape { rect: source.rect, row: row.max(1.0) };
     // Emptied, the paragraph gives up all of its room; shorter by a row or more, those rows.
     let emptied = upright && draft.trim().is_empty() && !source.editor_text.trim().is_empty();
     let rise = if emptied {
@@ -101,6 +109,26 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         *doc = work;
         return Ok(edit);
     }
+    let typed = text.is_some() && !style.flow_around.is_empty();
+    // Typed shorter, a paragraph of a text that flows around pictures gives up its rows as any
+    // other does. What went on below or beside a picture then comes back up as far as it may.
+    if let Some(rise) = rise.filter(|_| typed) {
+        let emptied = EmptiedRows::load(doc, page)?;
+        let mut work = doc.clone();
+        let edit = rewrite_block_unchecked(&mut work, page, block, text, &plain)?;
+        if rise == Move::Closed {
+            emptied.settle(&mut work, page, Some(shape))?;
+        } else {
+            let now = text_blocks(&work, page)?;
+            move_below(&mut work, page, &now, None, &shape, rise)?;
+        }
+        let pictures = super::wrap::added_picture_rects(&work, page, &style.flow_around)?;
+        let lost = if let Move::Up(lost) = rise { lost } else { shape.rect[3] - shape.rect[1] };
+        super::unflow::straighten(&mut work, page, &pictures, lost + shape.row)?;
+        super::wrap::flow_around(&mut work, page, &style.flow_around, &[], false)?;
+        *doc = work;
+        return Ok(edit);
+    }
     if !(grown.is_finite() && grown > MIN_GROWTH) {
         // Nothing below moves: the layout already wrote this draft into a copy of `doc`, as the
         // rewrite would (the same rewrite of the same document), so it is kept rather than
@@ -120,21 +148,25 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let index = BlockKey::of(&source)
         .find(&text_blocks(&work, page)?, block)
         .ok_or_else(|| EditError::Invalid("the paragraph changed while the text below it moved".into()))?;
+    // What went on below a picture keeps its distance when this paragraph grows past the picture.
+    let pictures = if typed { super::wrap::added_picture_rects(&work, page, &style.flow_around)? } else { Vec::new() };
+    let parted = super::unflow::parted(&work, page, &pictures, 0.0)?;
     let edit = rewrite_block_unchecked(&mut work, page, index, text, &plain)?;
+    super::unflow::close(&mut work, page, &parted, &pictures)?;
     *doc = work;
     Ok(edit)
 }
 
 /// The edited paragraph as it was before the edit: its box and the height of one of its rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Shape {
-    rect: [f64; 4],
-    row: f64,
+pub(super) struct Shape {
+    pub(super) rect: [f64; 4],
+    pub(super) row: f64,
 }
 
 /// How what lies under an edited paragraph moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Move {
+pub(super) enum Move {
     /// Down by this many points: the paragraph grew.
     Down(f64),
     /// Up by this many points: the paragraph lost rows.
@@ -160,7 +192,7 @@ enum Thing {
 ///
 /// Gives how far up things moved (0 when nothing lies under it), or `None` for a [`Move::Closed`]
 /// that moved nothing because something is still drawn in the paragraph's row.
-fn move_below(
+pub(super) fn move_below(
     doc: &mut Document,
     page: usize,
     blocks: &[super::TextBlock],

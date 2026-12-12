@@ -1348,15 +1348,14 @@ pub(crate) fn rewrite_block_from(
     if b.invisible {
         crate::check_on_top(doc, &p)?;
     }
-    if around.is_empty()
-        && let Some(edit) = text.and_then(|draft| rewrite_changed_words(doc, page, &b, &lines, draft, style, max_glyphs))
-    {
+    let flowing = !around.is_empty() || style.unflow.is_some();
+    if !flowing && let Some(edit) = text.and_then(|draft| rewrite_changed_words(doc, page, &b, &lines, draft, style, max_glyphs)) {
         return Ok(edit);
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style, !edges.is_empty() || !around.is_empty())?;
-    if !around.is_empty() && !dispatch.use_styled_path {
+    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style, !edges.is_empty() || flowing)?;
+    if flowing && !dispatch.use_styled_path {
         return Err(EditError::Invalid("this paragraph's text (turned, right-to-left or in another font) can't flow around a picture".into()));
     }
     // Underlined words in text of one style are justified with it.

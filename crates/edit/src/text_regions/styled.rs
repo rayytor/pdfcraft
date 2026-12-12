@@ -1060,7 +1060,7 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
     // offset stays valid, a space and a line break swapped at most. (The reflow text may differ
     // from the editor text in more: a wrapped row's indent spaces left out, a split word's hyphen.)
     // Flowing around a picture, the paragraph's own text has its wraps rejoined: its rows break anew.
-    let flowing = !style.flow_around.is_empty() && text.is_none_or(|t| t == block.reflow_text || t == block.text);
+    let flowing = (!style.flow_around.is_empty() || style.unflow.is_some()) && text.is_none_or(|t| t == block.reflow_text || t == block.text);
     let draft = match text {
         _ if flowing => &block.reflow_text,
         Some(text) if text != block.text => text,
@@ -2427,6 +2427,7 @@ fn plain_text(style: &BlockStyle) -> bool {
         push_below: false,
         paragraphs: false,
         flow_around: Vec::new(),
+        unflow: None,
         ..style.clone()
     } == BlockStyle::default()
 }
@@ -2928,6 +2929,48 @@ fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, wid
     Flow::new(shape, around)
 }
 
+/// The lines of `block` when its rows don't simply follow the source's: around the pictures
+/// `around`, or without them again ([`BlockStyle::unflow`]).
+fn block_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, width: f64, first: &TextLine, around: &[[f64; 4]]) -> Option<Flow> {
+    match style.unflow {
+        Some(to) => Some(unflowed(block, lines, to, first)),
+        None => (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, first, around)),
+    }
+}
+
+/// Where row `row` starts in its room `slot`: with its `indent` at the column's left edge `left`.
+fn slot_start(style: &BlockStyle, slot: Slot, row: usize, left: f64, indent: f64) -> f64 {
+    match style.unflow {
+        Some(to) if row == 0 => to.first,
+        Some(to) => to.left,
+        None if slot.left <= left + 0.01 => slot.left + indent,
+        None => slot.left,
+    }
+}
+
+/// The rows of `block`, which a picture shortened or parted, one under the other again
+/// ([`BlockStyle::unflow`]): the rows above the first gap on the lines they are on, the others a
+/// leading apart below them.
+fn unflowed(block: &TextBlock, lines: &[TextLine], to: crate::text::Unflow, first: &TextLine) -> Flow {
+    let mut baselines: Vec<f64> = Vec::new();
+    for b in block.rows.iter().filter_map(|row| main_line(row, lines)).map(|l| l.origin.baseline) {
+        match baselines.last() {
+            Some(last) if (last - b).abs() <= first.size * 0.3 => {}
+            Some(last) if last - b > to.leading * 1.5 => break,
+            _ => baselines.push(b),
+        }
+    }
+    Flow::anew(FlowShape {
+        left: to.left,
+        right: to.right,
+        size: first.size,
+        ascent: first.size * 0.8,
+        descent: first.size * 0.2,
+        baselines,
+        step: to.leading,
+    })
+}
+
 /// Apply optional CCW rotation around the block's centre to `block_ops` and `run_ctm`.
 fn apply_rotation_cm(
     block: &TextBlock,
@@ -3078,7 +3121,7 @@ pub(crate) fn rewrite_styled_block(
         && style.indent.is_none()
         && style.rotation.is_none()
         && !centered)
-        .then(|| keep_flow_justification(block, lines, &mut styled.lines, !around.is_empty()))
+        .then(|| keep_flow_justification(block, lines, &mut styled.lines, !around.is_empty() || style.unflow.is_some()))
         .flatten();
     let tab_gaps = tab_gaps(block, lines);
     let drawn_gap = drawn_word_gap(block, lines);
@@ -3248,12 +3291,12 @@ pub(crate) fn rewrite_styled_block(
     let flow_indent = |row: usize| flow_indent(&indents, row);
     // Rows flowing around pictures (Dokuman's Wrap Text Around) take the room their lines leave
     // beside them, from the first row a picture moves or shortens on.
-    let mut flow = (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, first, around));
+    let mut flow = block_flow(block, lines, style, width, first, around);
     // Such a row's room, and where it starts: a row at the column's left edge keeps its indent.
     let flowed = |flow: &Option<Flow>, row: usize| -> Option<(Slot, f64)> {
         let f = flow.as_ref().filter(|f| row >= f.leading_free())?;
         let s = f.slot(row);
-        Some((s, if s.left <= block.rect[0] + 0.01 { s.left + flow_indent(row) } else { s.left }))
+        Some((s, slot_start(style, s, row, block.rect[0], flow_indent(row))))
     };
     let unflowed_width = |row: usize| {
         let indent = indent_of(row);

@@ -64,8 +64,9 @@ pub use pull::{page_ends_short, page_overflows, pull_from_next_page, push_to_nex
 mod push;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
+mod unflow;
 mod wrap;
-pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, wrap_around_added};
+pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, straighten_text, wrap_around_added};
 
 /// The paragraphs `lines` (read from `page` of `doc`) make, judging each row that ends early by
 /// what the page draws beside it ([`group_blocks_around`]). `lines` must be [`text_lines`] of
@@ -108,7 +109,7 @@ mod structure;
 #[cfg(test)]
 use blocks::wrap;
 pub use blocks::{
-    BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, block_overlapping, clear_block,
+    BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, Unflow, block_overlapping, clear_block,
     reading_blocks, reading_blocks_checked, replace_block, text_blocks,
 };
 use blocks::{kept_words, paragraph_separator, row_break};

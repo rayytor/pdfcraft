@@ -318,7 +318,7 @@ impl Edit {
             Edit::RemoveKerning { .. } => Label::of("Remove kerning"),
             Edit::ConvertTextToOutlines { .. } => Label::of("Convert text to outlines"),
             Edit::WrapText { around, beside, .. } if around.is_empty() && beside.is_empty() => Label::of("Bring picture to front"),
-            Edit::WrapText { .. } => Label::of("Wrap text around picture"),
+            Edit::StraightenText { .. } | Edit::WrapText { .. } => Label::of("Wrap text around picture"),
             Edit::PrepareText { .. } => Label::of("Prepare grouped text"),
             Edit::RegisterTextFont { .. } => Label::of("Load document font"),
             Edit::MoveObjects { objects, .. } => plural("Move object", "Move objects", objects.len()),

@@ -21,7 +21,7 @@
 //! it grew (`text/push.rs`). The same refusals hold, and a paragraph the engine can't rewrite
 //! refuses the page.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, Object};
@@ -137,6 +137,15 @@ pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayo
     flow_around(&mut work, page, beside, &below, base.is_none())?;
     *doc = work;
     Ok(())
+}
+
+/// The text of `page` goes back to where it would be without the added pictures `added` (indexes
+/// among the page's added items), which it flows around or makes room below now: for a page whose
+/// text was typed into since, where no earlier layout can be put back (`text/unflow.rs`). Do this
+/// before such a picture moves, then make room around it again with [`wrap_around_added`].
+pub fn straighten_text(doc: &mut Document, page: usize, added: &[usize]) -> Result<(), EditError> {
+    let pictures = added_picture_rects(doc, page, added)?;
+    super::unflow::straighten(doc, page, &pictures, 0.0)
 }
 
 /// The boxes (user space) the added pictures `added` (indexes among the page's added items) are
@@ -432,7 +441,10 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
         ));
     }
     refuse_drawings_under(&work, page, &pictures, &hit)?;
-    let mut seen = HashSet::new();
+    if again {
+        super::unflow::widen(&mut work, page, &pictures)?;
+    }
+    let mut seen = HashMap::new();
     for _ in 0..MAX_FLOWS {
         let p = page_dict(&work, page)?;
         let streams = content_streams(&work, &p.dict)?;
@@ -451,7 +463,7 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
             .iter()
             .enumerate()
             .filter(|(_, b)| !b.invisible && !b.lines.is_empty() && b.lines.iter().all(own_line))
-            .filter(|(_, b)| reaches(b) || (again && !seen.contains(&key(b)) && shortened(b, &lines, &pictures)))
+            .filter(|(_, b)| reaches(b))
             .max_by(|a, b| a.1.rect[3].total_cmp(&b.1.rect[3]));
         let Some((index, block)) = next else {
             return finish_flow(doc, work, page, crop, &rows_before, &pictures, below);
@@ -460,34 +472,17 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
             return Err(EditError::Invalid("the picture covers a page number or a running header or footer, which stays where it is".into()));
         }
         // A paragraph rewrapped once doesn't reach under a picture any more: one that still does
-        // can't flow around it.
-        if !seen.insert(key(block)) {
+        // can't flow around it. (Several may have the same words: each has its turn.)
+        let same = blocks.iter().filter(|b| key(b) == key(block)).count();
+        let turns = seen.entry(key(block)).or_insert(0usize);
+        *turns += 1;
+        if *turns > same {
             return Err(EditError::Invalid("some text could not flow around the picture".into()));
         }
         let style = super::BlockStyle { flow_around: added.to_vec(), push_below: true, ..Default::default() };
         super::rewrite_block(&mut work, page, index, None, &style)?;
     }
     Err(EditError::Invalid("too much text on this page flows around the picture".into()))
-}
-
-/// How many rows below a picture a paragraph it shortened may have been pushed by typing above it.
-const PUSHED_ROWS: f64 = 12.0;
-
-/// Whether `b` is a paragraph a rewrap around one of `pictures` left shortened: one marked
-/// paragraph (a rewrite's) in a picture's column, starting less than [`PUSHED_ROWS`] rows below it,
-/// with a wrapped row that stops two ems or more short of its right edge or, after its first row,
-/// starts that far in from its left edge.
-fn shortened(b: &super::TextBlock, lines: &[super::TextLine], pictures: &[[f64; 4]]) -> bool {
-    let size = b.size.max(1.0);
-    let rows: Vec<[f64; 4]> = b.rows.iter().filter_map(|row| row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect).reduce(union)).collect();
-    let marked = b.lines.first().and_then(|i| lines.get(*i)).is_some_and(|l| l.scope.is_some());
-    let wrapped = |i: usize| b.rows.get(i + 1).and_then(|r| r.first()).and_then(|l| lines.get(*l)).is_some_and(|l| l.soft_break);
-    let short = rows.iter().enumerate().any(|(i, r)| wrapped(i) && (r[2] < b.rect[2] - 2.0 * size || (i > 0 && r[0] > b.rect[0] + 2.0 * size)));
-    let near = pictures.iter().any(|p| {
-        let m = super::regions::flow_margin(size);
-        b.rect[0] < p[2] + m && b.rect[2] > p[0] - m && b.rect[3] <= p[3] + m && b.rect[3] >= p[1] - PUSHED_ROWS * size * 1.5
-    });
-    rows.len() >= 2 && marked && short && near
 }
 
 /// A box or a table's rule (a drawn path of the page's own) running under a picture, through the
@@ -533,8 +528,10 @@ fn finish_flow(
         return Err(EditError::Invalid("some text could not flow around the picture".into()));
     }
     let no_room = || EditError::Invalid("there is no room on this page for the text to flow around the picture".into());
+    // On a page that says its margins what goes past them moves on to the next page afterwards
+    // (`push_to_next_page`), so it may leave the page here.
     let off = |rows: &[Row]| rows.iter().filter(|r| r.rect[1] < crop[1] - 0.5).count();
-    if off(&after) > off(before) {
+    if super::page_margins(&work, page).is_none() && off(&after) > off(before) {
         return Err(no_room());
     }
     // A row of text within half a row of a page number or a running header or footer.

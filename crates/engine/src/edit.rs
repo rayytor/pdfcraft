@@ -733,6 +733,14 @@ pub enum Edit {
         around: Vec<usize>,
         beside: Vec<usize>,
     },
+    /// The page's text goes back to where it would be without the added pictures `pictures`, which
+    /// it makes room for now: what comes before [`Edit::WrapText`] without a `base` when such a
+    /// picture is moved, resized or put in front of a text typed into since
+    /// ([`pdfcraft_edit::text::straighten_text`]).
+    StraightenText {
+        page: usize,
+        pictures: Vec<usize>,
+    },
     /// Replace an added image with another file (keeping its box and transforms).
     ReplaceImage {
         page: usize,

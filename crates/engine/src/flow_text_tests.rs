@@ -81,9 +81,14 @@ fn document(content: &str) -> Vec<u8> {
 
 /// Three paragraphs of 60, 50 and 40 words from 700 down.
 fn three_paragraphs() -> String {
-    let (a, end) = paragraph(&words(0, 60), 700.0, 18.0);
-    let (b, end) = paragraph(&words(60, 50), end - LEAD, 18.0);
-    let (c, _) = paragraph(&words(110, 40), end - LEAD, 18.0);
+    three_indented(18.0)
+}
+
+/// [`three_paragraphs`] with their first rows indented `indent`.
+fn three_indented(indent: f64) -> String {
+    let (a, end) = paragraph(&words(0, 60), 700.0, indent);
+    let (b, end) = paragraph(&words(60, 50), end - LEAD, indent);
+    let (c, _) = paragraph(&words(110, 40), end - LEAD, indent);
     format!("{a}{b}{c}")
 }
 
@@ -337,4 +342,116 @@ fn typing_in_a_paragraph_beside_the_picture_keeps_it_clear_of_the_picture() {
     // Still split around the picture.
     let rows = beside(&after, rect);
     assert!(rows.iter().any(|r| r[2] <= rect[0]) && rows.iter().any(|r| r[0] >= rect[2]));
+}
+
+/// `n` in the page's paragraph that holds `find` (the first such) becomes `with`, as typed: beside
+/// the added pictures `beside` when there are any.
+fn type_over(page: &mut Page, find: &str, with: &str, beside: Vec<usize>) {
+    let blocks = page.s.get(page.id).unwrap().text_blocks(0);
+    let (block, b) = blocks.iter().enumerate().find(|(_, b)| b.reflow_text.contains(find)).unwrap();
+    let text = b.reflow_text.replacen(find, with, 1);
+    let style = BlockStyle { push_below: true, flow_around: beside.clone(), ..Default::default() };
+    let mut edits = vec![Edit::EditTextBlock { page: 0, block, text, style }];
+    if !beside.is_empty() {
+        edits.push(Edit::WrapText { page: 0, base: None, around: Vec::new(), beside });
+    }
+    page.s.apply(page.id, Edit::Batch { label: "Edit text".into(), edits }).unwrap();
+}
+
+/// The page's rows of text, one under the other: their words, where they start and how high.
+fn rows(page: &Page) -> Vec<(String, f64, f64)> {
+    let mut out: Vec<(String, f64, f64)> = Vec::new();
+    for (text, r) in page.lines() {
+        match out.last_mut() {
+            Some(row) if (row.2 - r[1]).abs() < 1.0 => row.0.push_str(&format!(" {text}")),
+            _ => out.push((text, r[0], r[1])),
+        }
+    }
+    out.into_iter().map(|(t, x, y)| (t.split_whitespace().collect::<Vec<_>>().join(" "), x, y)).collect()
+}
+
+fn same_rows(a: &[(String, f64, f64)], b: &[(String, f64, f64)]) {
+    for (n, (a, b)) in a.iter().zip(b).enumerate() {
+        assert!(a.0 == b.0 && (a.1 - b.1).abs() < 1.0 && (a.2 - b.2).abs() < 1.0, "row {n}\n{a:?}\n{b:?}");
+    }
+    assert_eq!(a.len(), b.len());
+}
+
+/// `content` with its rows not stretched to the right edge, as text typed in Dokuman is.
+fn ragged(content: &str) -> String {
+    let parts: Vec<&str> = content.split(' ').collect();
+    let stretched = |i: usize| parts.get(i + 1) == Some(&"Tw");
+    (0..parts.len()).map(|i| if stretched(i) { "0" } else { parts[i] }).collect::<Vec<_>>().join(" ")
+}
+
+const MORE: &str = "quick and rather slow and by no means small or timid but still somewhat careful and thoughtful";
+
+#[test]
+fn typed_into_beside_a_picture_the_text_is_without_it_as_if_it_never_stood_there() {
+    // At the right, in the middle, too wide for text beside it, and at the left, over where the
+    // rows start (an indent the picture stood on is not kept).
+    let places = [
+        ([380.0, 600.0, 540.0, 680.0], 18.0),
+        ([250.0, 610.0, 350.0, 660.0], 18.0),
+        ([80.0, 600.0, 520.0, 680.0], 18.0),
+        ([60.0, 600.0, 220.0, 680.0], 0.0),
+        // Between two paragraphs: the second went on below it.
+        ([80.0, 565.0, 520.0, 655.0], 18.0),
+    ];
+    for (rect, indent) in places {
+        // A page made in Dokuman: left aligned between the margins it says it has.
+        let open = || {
+            let mut page = Page::open(&ragged(&three_indented(indent)));
+            page.s.apply(page.id, Edit::SetPageMargins { pages: vec![0], margins: [72.0, 600.0 - RIGHT, 72.0, LEFT] }).unwrap();
+            page
+        };
+        let mut plain = open();
+        type_over(&mut plain, "quick", MORE, Vec::new());
+        let mut page = open();
+        let base = page.base();
+        let index = page.add_picture(rect);
+        page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+        type_over(&mut page, "quick", MORE, vec![index]);
+        assert!(near(&page.lines(), rect, MARGIN - 0.5).is_empty());
+        page.s.apply(page.id, Edit::StraightenText { page: 0, pictures: vec![index] }).unwrap();
+        same_rows(&rows(&page), &rows(&plain));
+    }
+}
+
+#[test]
+fn text_typed_shorter_above_a_picture_comes_back_up_to_it() {
+    let rect = [80.0, 560.0, 520.0, 640.0];
+    let mut page = Page::open(&three_paragraphs());
+    let original = rows(&page);
+    type_over(&mut page, "quick", MORE, Vec::new());
+    let base = page.base();
+    let index = page.add_picture(rect);
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    type_over(&mut page, MORE, "quick", vec![index]);
+    let after = page.lines();
+    assert!(near(&after, rect, MARGIN - 0.5).is_empty());
+    let above = |rows: &[(String, f64, f64)]| rows.iter().filter(|r| r.2 > rect[3] + MARGIN).map(|r| r.0.clone()).collect::<Vec<_>>();
+    assert_eq!(above(&rows(&page)), above(&original));
+}
+
+#[test]
+fn on_a_page_with_margins_text_may_flow_past_the_foot_for_the_next_page() {
+    let (a, _) = (300..2000).step_by(10).map(|n| paragraph(&words(0, n), 760.0, 0.0)).find(|(_, end)| *end < 40.0).unwrap();
+    let mut page = Page::open(&a);
+    page.s.apply(page.id, Edit::SetPageMargins { pages: vec![0], margins: [72.0, 72.0, 36.0, 72.0] }).unwrap();
+    let base = page.base();
+    let before = page.words();
+    let index = page.add_picture([60.0, 400.0, 540.0, 640.0]);
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    assert_eq!(page.words(), before);
+    assert!(near(&page.lines(), [60.0, 400.0, 540.0, 640.0], MARGIN - 0.5).is_empty());
+}
+
+#[test]
+fn paragraphs_with_the_same_words_all_flow_around_the_picture() {
+    let (a, end) = paragraph(&words(0, 40), 700.0, 0.0);
+    let (b, end) = paragraph(&words(0, 40), end - LEAD, 0.0);
+    let (c, _) = paragraph(&words(0, 40), end - LEAD, 0.0);
+    let mut page = Page::open(&format!("{a}{b}{c}"));
+    wraps_cleanly(&mut page, [340.0, 580.0, 540.0, 680.0]);
 }
