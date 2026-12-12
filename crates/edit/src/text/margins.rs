@@ -34,6 +34,42 @@ pub(crate) fn side_margins(doc: &Document, page: &pdfcraft_model::Page) -> [f64;
     margins_of(doc, page).map_or([36.0, 36.0], |[_, right, _, left]| [left, right])
 }
 
+/// The left and right edges text on `page` runs between, for a paragraph (box `rect`, `rows` rows)
+/// the page's margins hold and that is laid out between them: a single row, or rows that nearly
+/// fill the space (a row's last word leaves up to a fifth of it free). `None` for a page without
+/// margins of its own, and for a paragraph laid out in a narrower box.
+pub(crate) fn column(doc: &Document, page: &pdfcraft_model::Page, rect: [f64; 4], rows: usize) -> Option<[f64; 2]> {
+    let [_, right, _, left] = margins_of(doc, page)?;
+    let crop = page.crop(doc);
+    let [l, r] = [crop[0] + left, crop[2] - right];
+    let holds = rect[0] >= l - 1.0 && rect[2] <= r + 1.0;
+    (holds && (rows == 1 || r - rect[2] <= (r - l) * 0.2)).then_some([l, r])
+}
+
+/// [`column`] for the alignment asked for: a paragraph aligned left keeps its own indent, one that
+/// was centred or at the right goes back to the margin.
+pub(crate) fn alignment_column(
+    doc: &Document,
+    page: &pdfcraft_model::Page,
+    rect: [f64; 4],
+    rows: usize,
+    style: &super::BlockStyle,
+    centred: bool,
+) -> Option<[f64; 2]> {
+    use crate::added::Align;
+    let align = style.align?;
+    if style.width.is_some() || style.offset.is_some() || style.rotation.is_some() {
+        return None;
+    }
+    let [l, r] = column(doc, page, rect, rows)?;
+    let indented = !centred && rect[0] - l <= (r - l) * 0.2;
+    match align {
+        Align::Center | Align::Right => Some([l, r]),
+        _ if indented => Some([rect[0].max(l), r]),
+        _ => Some([l, r]),
+    }
+}
+
 /// Whether `margins` leave room for text on a page `width` by `height` points.
 fn fits([top, right, bottom, left]: [f64; 4], width: f64, height: f64) -> bool {
     [top, right, bottom, left].iter().all(|m| m.is_finite() && *m >= 0.0) && left + right < width && top + bottom < height

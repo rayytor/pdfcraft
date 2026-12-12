@@ -295,7 +295,8 @@ impl ContentJob {
     fn prepare_ocr(&mut self, edit: Edit) -> Option<Edit> {
         Some(match edit {
             Edit::EditTextBlock { page, block, text, mut style } => {
-                let plain = pdfcraft_edit::BlockStyle { push_below: false, ..style.clone() } == pdfcraft_edit::BlockStyle::default();
+                let plain =
+                    pdfcraft_edit::BlockStyle { push_below: false, paragraphs: false, ..style.clone() } == pdfcraft_edit::BlockStyle::default();
                 if style.cover.is_none()
                     && page < self.pages.len()
                     && let Some(b) = self.base_blocks(page).and_then(|b| b.get(block).filter(|b| b.invisible).cloned())

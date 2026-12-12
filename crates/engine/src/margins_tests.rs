@@ -153,3 +153,30 @@ fn a_line_typed_on_into_a_paragraph_keeps_the_margin_and_the_line_spacing() {
         }
     }
 }
+
+/// Lines typed as paragraphs are each a paragraph once written, in both ways a paragraph may be
+/// written, and one can be centred without the others moving.
+#[test]
+fn lines_typed_as_paragraphs_are_paragraphs_of_their_own() {
+    let body = "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the distant hills, and everybody goes home.";
+    let text = format!("A title\n{body}\n\nThe end");
+    let word = RangeStyle { range: 2..7, bold: Some(true), ..Default::default() };
+    for ranges in [vec![], vec![word]] {
+        let style = BlockStyle { paragraphs: true, push_below: true, ranges, ..Default::default() };
+        let (mut s, id) = new_document(Some([72.0; 4]), "A");
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: text.clone(), style }).unwrap();
+        let read =
+            |s: &Session| -> Vec<(String, [f64; 4])> { s.get(id).unwrap().text_blocks(0).iter().map(|b| (b.reflow_text.clone(), b.rect)).collect() };
+        let before = read(&s);
+        assert_eq!(before.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["A title", body, "The end"]);
+        let centred = BlockStyle { align: Some(crate::TextAlign::Center), push_below: true, ..Default::default() };
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "A title".into(), style: centred }).unwrap();
+        let after = read(&s);
+        assert_eq!(after.len(), 3);
+        let middle = (after[0].1[0] + after[0].1[2]) / 2.0;
+        assert!((middle - A4[0] / 2.0).abs() < 1.0, "the title's middle is at {middle}");
+        for (b, a) in before.iter().zip(&after).skip(1) {
+            assert!(b.0 == a.0 && b.1.iter().zip(&a.1).all(|(b, a)| (b - a).abs() < 0.01), "{b:?} became {a:?}");
+        }
+    }
+}

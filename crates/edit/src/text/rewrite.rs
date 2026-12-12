@@ -604,6 +604,8 @@ struct ParaGeometry {
     crop: [f64; 4],
     /// The page's left and right margins.
     sides: [f64; 2],
+    /// The margins the paragraph is laid out between, where the page says them ([`super::column`]).
+    column: Option<[f64; 2]>,
     upright: bool,
     /// The text-to-user scale.
     k: f64,
@@ -632,6 +634,8 @@ impl ParaGeometry {
             None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + self.sides[0])),
             // A centred line is not stretched to the margin: its own box is the frame it is centred in.
             None if self.single_line && !self.centred => own.max(self.crop[2] - self.sides[1] - (left + self.dx)),
+            // Its box ends with its widest row: typed on, it has the room up to the page's margin.
+            None if !self.centred => own.max(self.column.map_or(0.0, |[_, edge]| edge - (left + self.dx))),
             None => own,
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
@@ -899,6 +903,9 @@ struct LineWriter<'a> {
     base_word_spacing: f64,
     lead: f64,
     space_after: f64,
+    /// Where the paragraph's first row starts, when each line is written as a paragraph of its own
+    /// ([`BlockStyle::paragraphs`]).
+    paragraphs: Option<[f64; 6]>,
 }
 
 /// What carries over from one line to the next.
@@ -966,7 +973,20 @@ impl LineWriter<'_> {
         let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
         let (shown, visible) = self.shown(line, body, justify_tw);
         let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
-        if index > 0 {
+        let step_y = if index > 0 { self.lead + if !soft { self.space_after } else { 0.0 } } else { 0.0 };
+        // A paragraph of its own: a text object of its own in a `/P` of its own, at its place.
+        // The text state goes on from one text object to the next (ISO 32000-1 §9.3.1).
+        let own = self.paragraphs.filter(|_| index > 0 && !soft);
+        if let Some(tm) = own {
+            cursor.y -= step_y;
+            cursor.x = dx;
+            if body.is_empty() {
+                return Ok((dx, dx, cursor.y));
+            }
+            ops.extend([Op::new("ET", vec![]), Op::new("EMC", vec![]), Op::new("BMC", vec![Object::name("P")]), Op::new("BT", vec![])]);
+            let at = Matrix([1.0, 0.0, 0.0, 1.0, cursor.x, cursor.y]).then(&Matrix(tm));
+            ops.push(Op::new("Tm", at.0.iter().map(|v| n(*v)).collect()));
+        } else if index > 0 {
             // Inside this text object, so the marker starts and ends here. `/PCHard` is a newline
             // that was already in the text. `/PCSoft` rejoins when the box widens, with `/N` the
             // exact number of separator characters the wrap consumed (0 for a Chinese/Japanese
@@ -981,12 +1001,13 @@ impl LineWriter<'_> {
             }
             ops.push(Op::new("EMC", vec![]));
         }
-        let step_y = if index > 0 { self.lead + if !soft { self.space_after } else { 0.0 } } else { 0.0 };
-        if index > 0 || dx != 0.0 {
-            ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step_y)]));
+        if own.is_none() {
+            if index > 0 || dx != 0.0 {
+                ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step_y)]));
+            }
+            cursor.x = dx;
+            cursor.y -= step_y;
         }
-        cursor.x = dx;
-        cursor.y -= step_y;
         // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3), so where a space is
         // shown with another code (a composite font, a generated Type 3 font, a subset without a
         // space) the extra space follows each space as a TJ adjustment instead.
@@ -1106,6 +1127,9 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
         drawn_from.render_mode = 0;
     }
     ops.extend(plan.state.paint_ops(&drawn_from, ctm.0));
+    if writer.paragraphs.is_some() {
+        ops.push(Op::new("BMC", vec![Object::name("P")]));
+    }
     ops.push(Op::new("BT", vec![]));
     let mut state = plan.state.clone();
     state.word_spacing = 0.0;
@@ -1119,6 +1143,9 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
     ops.push(Op::new("Tm", plan.tm.iter().map(|v| n(*v)).collect()));
     let spans = writer.write_all(wrapped, &mut cursor, &mut ops)?;
     ops.push(Op::new("ET", vec![]));
+    if writer.paragraphs.is_some() {
+        ops.push(Op::new("EMC", vec![]));
+    }
     if plan.reset_tr {
         ops.push(Op::new("Tr", vec![Object::Int(0)]));
     }
@@ -1277,7 +1304,14 @@ pub(crate) fn rewrite_block_from(
     // An alignment for a one-row paragraph is laid out across the column it sits in, as a
     // paragraph of that width moved to its left edge.
     let framed;
-    let style = match alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text)) {
+    // Where the page says its margins, that column is the space between them, for any paragraph.
+    let turned = b.rotation.abs() > 0.01;
+    let between = pdfcraft_model::page(doc, page).filter(|_| !turned).and_then(|found| {
+        let crop = found.crop(doc);
+        let centred = is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, b.size);
+        super::alignment_column(doc, &found, b.rect, b.rows.len(), style, centred)
+    });
+    let style = match between.or_else(|| alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text))) {
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
@@ -1391,6 +1425,7 @@ pub(crate) fn rewrite_block_from(
         frame,
         crop,
         sides: super::side_margins(doc, &p),
+        column: super::column(doc, &p, b.rect, b.rows.len()),
         upright,
         k,
         size,
@@ -1507,6 +1542,7 @@ pub(crate) fn rewrite_block_from(
         base_word_spacing,
         lead,
         space_after,
+        paragraphs: (style.paragraphs && text.contains('\n')).then_some(tm),
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts

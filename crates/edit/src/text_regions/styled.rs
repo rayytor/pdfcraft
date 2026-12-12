@@ -1088,7 +1088,7 @@ fn same_offsets(a: &str, b: &str) -> bool {
 }
 
 fn has_no_effective_style_change(block: &TextBlock, draft: &str, style: &BlockStyle) -> bool {
-    draft == block.editor_text && BlockStyle { push_below: false, ..style.clone() } == BlockStyle::default()
+    draft == block.editor_text && BlockStyle { push_below: false, paragraphs: false, ..style.clone() } == BlockStyle::default()
 }
 
 fn page_font_metrics(
@@ -1123,7 +1123,13 @@ fn page_font_metrics(
     (fonts, metrics)
 }
 
-fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(
+    doc: &Document,
+    page: &pdfcraft_model::Page,
+    block: &TextBlock,
+    style: &BlockStyle,
+    centred: bool,
+) -> Result<(f64, f64, f64), EditError> {
     if [
         style.size,
         style.line_spacing,
@@ -1153,7 +1159,9 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     let natural = if block.invisible || block.rows.len() == 1 {
         (page.crop(doc)[2] - crate::text::side_margins(doc, page)[1] - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
-        block.rect[2] - block.rect[0]
+        // Its box ends with its widest row: typed on, it has the room up to the page's margin.
+        let edge = crate::text::column(doc, page, block.rect, block.rows.len()).filter(|_| !centred).map_or(block.rect[2], |[_, edge]| edge - dx);
+        edge.max(block.rect[2]) - block.rect[0]
     };
     Ok((dx, dy, style.width.unwrap_or(natural).clamp(1.0, 14_400.0)))
 }
@@ -2362,8 +2370,15 @@ fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f6
 
 /// Whether `style` changes nothing but the text (and alignment of single rows, and pushing below).
 fn plain_text(style: &BlockStyle) -> bool {
-    BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), push_below: false, flow_around: Vec::new(), ..style.clone() }
-        == BlockStyle::default()
+    BlockStyle {
+        ranges: Vec::new(),
+        sources: Vec::new(),
+        aligns: Vec::new(),
+        push_below: false,
+        paragraphs: false,
+        flow_around: Vec::new(),
+        ..style.clone()
+    } == BlockStyle::default()
 }
 
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
@@ -2614,13 +2629,18 @@ fn push_whole_paragraph_marker(block_ops: &mut Vec<Op>, marked: bool, op: &str) 
 /// the text. `/PCSoft` is a wrap and rejoins when the box widens, with `/N` the exact number of
 /// separator characters it consumed (0 for a Chinese, Japanese or Thai word split), so a rejoin restores
 /// what was actually there instead of guessing a single space (#2529). Neither is a paragraph
-/// region, so the lines stay in one scope.
-fn push_row_break_marker(block_ops: &mut Vec<Op>, row_soft: &[bool], row_gap: &[usize], row_index: usize) {
+/// region, so the lines stay in one scope. With `paragraphs` a newline ends the `/P` the rows are
+/// in and starts another ([`BlockStyle::paragraphs`]).
+fn push_row_break_marker(block_ops: &mut Vec<Op>, row_soft: &[bool], row_gap: &[usize], row_index: usize, paragraphs: bool) {
     if row_soft.get(row_index).copied().unwrap_or(false) {
         let mut properties = Dict::new();
         let gap = row_gap.get(row_index).copied().unwrap_or(1);
         properties.set(b"N".to_vec(), Object::Int(i64::try_from(gap).unwrap_or(i64::MAX)));
         block_ops.push(Op::new("BDC", vec![Object::name("PCSoft"), Object::Dict(properties)]));
+    } else if paragraphs {
+        push_whole_paragraph_marker(block_ops, true, "EMC");
+        push_whole_paragraph_marker(block_ops, true, "BMC");
+        return;
     } else {
         block_ops.push(Op::new("BMC", vec![Object::name("PCHard")]));
     }
@@ -2978,7 +2998,7 @@ pub(crate) fn rewrite_styled_block(
     let rides = |index: usize| over.get(parents.get(&index).unwrap_or(&index)).map(|(_, start)| *start);
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
-    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, centered)?;
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
     let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
     let prepared = CharacterPreparation {
@@ -3171,7 +3191,9 @@ pub(crate) fn rewrite_styled_block(
     // Flowing around a picture every row is drawn anew, those above it with each letter where
     // it was (`exact` below): the paragraph is then one marked paragraph, its rows joined by the
     // wrap markers between them, and is read again as one however its rows sit.
-    kept.iter_mut().for_each(|k| *k &= flow.is_none());
+    // Lines that become paragraphs of their own are each marked as one, so all are drawn anew too.
+    let paragraphs = style.paragraphs && draft.contains('\n');
+    kept.iter_mut().for_each(|k| *k &= flow.is_none() && !paragraphs);
     // The rewritten rows are drawn together, after the last of them: a kept row between two of
     // them would come before the one above it in reading order, and be read as a paragraph apart.
     let rewritten = kept.iter().position(|k| !*k).zip(kept.iter().rposition(|k| !*k));
@@ -3251,7 +3273,7 @@ pub(crate) fn rewrite_styled_block(
             continue;
         }
         if !row.is_empty() && row_index > 0 {
-            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
+            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index, paragraphs && marked);
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
