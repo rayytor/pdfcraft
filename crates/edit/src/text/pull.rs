@@ -31,6 +31,12 @@ use crate::objects::{ObjectKind, ObjectTarget, copy_objects_with_paths, paste_ob
 
 /// A band lands no nearer than this to the thing above it, and no farther (points).
 const GAP: [f64; 2] = [4.0, 24.0];
+/// [`GAP`] for `page`: on one that says its margins (a document written in Dokuman) each line
+/// typed may be a paragraph, with no more space between two than between rows, and it stays so.
+fn gap_range(doc: &Document, page: usize) -> [f64; 2] {
+    if super::page_margins(doc, page).is_some() { [0.0, GAP[1]] } else { GAP }
+}
+
 /// The gap when the next page has one band only.
 const DEFAULT_GAP: f64 = 12.0;
 /// The room ends this far above the page's footer at the least (points).
@@ -486,6 +492,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
     }
     let there = body(doc, next, next_media)?;
     let (top, bottom) = (rows[first].1, rows[rows.len() - 1].2);
+    let [least, most] = gap_range(doc, page);
     let gap = (rows[first - 1].2 - top).max(0.0);
     let land = landing(doc, next, &there, rows[0].1 - media[1]);
     let moved: Vec<Thing> = rows[first..].iter().flat_map(|(members, ..)| members.iter().map(|i| here.things[*i].0)).collect();
@@ -509,7 +516,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
         let things: Vec<Thing> = there.things.iter().map(|(t, _)| *t).collect();
         let clips: Vec<usize> =
             there.clips.iter().copied().filter(|i| there.paths[*i].rect[3] <= land + 0.5 && there.paths[*i].rect[1] >= lowest - 0.5).collect();
-        translate(&mut work, next, &there, &things, &clips, [0.0, -(top - bottom + gap.clamp(GAP[0], GAP[1]))])?;
+        translate(&mut work, next, &there, &things, &clips, [0.0, -(top - bottom + gap.clamp(least, most))])?;
     }
     paste_objects(&mut work, next, &copied, [dx, land - top])?;
     remove(&mut work, page, &here, &moved)?;
@@ -536,9 +543,10 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
     };
+    let [least, most] = gap_range(doc, page);
     let gap = match fixed {
         Some((_, gap)) => gap,
-        None => rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(GAP[0], GAP[1]),
+        None => rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(least, most),
     };
     // With nothing left on the page, the first band lands as high as it was on its own.
     let end = here.lowest().unwrap_or(first_top - next_media[1] + media[1] + gap);
