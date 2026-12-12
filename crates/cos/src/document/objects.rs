@@ -992,8 +992,10 @@ impl Document {
             .collect();
         changed.extend(orphaned);
         for num in freed {
+            // The generation stays: a redo brings the object back under the one it had, and some
+            // readers (PDFium) pass over an entry that goes back to a lower generation.
             let generation = self.generation(num);
-            self.free(ObjRef::new(num, generation));
+            self.overlay.insert(num, Slot::Freed(generation));
         }
         let mut current_reader = current.object_reader();
         for num in changed {

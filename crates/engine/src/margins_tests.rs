@@ -279,3 +279,48 @@ fn text_carried_to_the_next_page_flows_around_a_picture_there() {
         assert!(r[0] >= rect[2] || r[2] <= rect[0] || r[1] >= rect[3] || r[3] <= rect[1], "under the picture: {:?}", l.text);
     }
 }
+
+/// Saves as the program does: the file just written is what the next save adds to.
+fn save(s: &mut Session, id: DocId) -> pdfcraft_cos::Document {
+    let bytes = s.save_bytes(id).unwrap();
+    s.mark_saved(id, bytes.clone(), None).unwrap();
+    pdfcraft_cos::Document::open(bytes).unwrap()
+}
+
+/// PDFium passes over an object whose generation is lower than one an earlier revision of the
+/// file gave for its number: the object is lost there, and the page drawn empty.
+fn none_lost(before: &pdfcraft_cos::Document, after: &pdfcraft_cos::Document) {
+    let old = before.object_numbers();
+    let back: Vec<u32> = after.object_numbers().into_iter().filter(|n| old.binary_search(n).is_err()).collect();
+    assert!(!back.is_empty(), "something came back");
+    for n in back {
+        assert!(after.generation(n) >= before.generation(n), "object {n}");
+    }
+}
+
+#[test]
+fn text_undone_saved_and_redone_is_kept_in_the_file() {
+    let (mut s, id) = new_document(Some([72.0; 4]), "Text");
+    save(&mut s, id);
+    let body = "More text, in a paragraph of its own.";
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: body.into(), style: BlockStyle::default() }).unwrap();
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: A4[0], height: A4[1] }).unwrap();
+    save(&mut s, id);
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    let undone = save(&mut s, id);
+    s.redo(id).unwrap();
+    s.redo(id).unwrap();
+    none_lost(&undone, &save(&mut s, id));
+}
+
+#[test]
+fn a_page_deleted_saved_and_brought_back_is_kept_in_the_file() {
+    let (mut s, id) = new_document(Some([72.0; 4]), "Text");
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: A4[0], height: A4[1] }).unwrap();
+    save(&mut s, id);
+    s.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+    let deleted = save(&mut s, id);
+    s.undo(id).unwrap();
+    none_lost(&deleted, &save(&mut s, id));
+}
