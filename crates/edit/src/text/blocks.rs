@@ -397,7 +397,7 @@ pub fn text_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, EditEr
     Ok(page_blocks(doc, page, &lines))
 }
 
-/// Remove a paragraph's glyphs for a temporary editor background. Numeric TJ adjustments
+/// Remove a paragraph's glyphs and its underlines for a temporary editor background. Numeric TJ adjustments
 /// preserve the text matrix, so unselected text positioned relative to it stays in place.
 /// Call this on a clone: it is a preview operation, not a document edit.
 pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), EditError> {
@@ -408,6 +408,7 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
     targets.iter().try_for_each(|line| line.ensure_editable())?;
     let mut drops = coincident_ops(&lines, &targets);
     drops.extend(target.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()));
+    let rules: std::collections::HashSet<usize> = super::decor::rules_with(&lines, &drops).into_iter().collect();
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict)?;
@@ -431,7 +432,7 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
         replacement.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
         patches.insert(s.op, replacement);
     }
-    let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
+    let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), !rules.contains(&i)), |v| (v, false)));
     let contents = rewritten_contents(doc, &streams, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
@@ -583,6 +584,15 @@ pub enum TextRenderMode {
 }
 
 impl TextRenderMode {
+    /// How `Tr` `mode` paints glyphs, whether it also clips with them or not.
+    pub(crate) fn of_pdf(mode: i64) -> Self {
+        match mode {
+            1 | 5 => Self::Stroke,
+            2 | 6 => Self::FillStroke,
+            _ => Self::Fill,
+        }
+    }
+
     /// PDF `Tr` operand value (0, 1, or 2).
     pub fn pdf_mode(self) -> i64 {
         match self {
@@ -614,9 +624,10 @@ pub struct BlockStyle {
     /// Rows (the text's lines between `\n`s) aligned other than the paragraph, by index; `None`
     /// and rows past the end follow `align` ([`crate::paragraph_align`]).
     pub aligns: Vec<Option<crate::added::Align>>,
-    /// Draw a line under each line of text.
+    /// Draw a line under each line of text, or (`Some(false)`) take it off. `None` keeps the line
+    /// under each run that has one ([`TextLine::underline`]).
     pub underline: Option<bool>,
-    /// Draw a strikethrough line across each line of text.
+    /// Draw a strikethrough line across each line of text, or take it off; see `underline`.
     pub strikethrough: Option<bool>,
     /// Baseline script position (normal, superscript, subscript).
     pub script: Option<TextScript>,

@@ -291,7 +291,7 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     for (i, path) in paths.iter().enumerate() {
         let r = path.rect;
         let in_own = path.ops.iter().all(|o| ops.get(*o).is_some_and(|op| own_piece(pieces.pieces_of(op).0)));
-        if !in_own || background(r) || inside_picture(r) || !in_column(r) {
+        if path.rule || !in_own || background(r) || inside_picture(r) || !in_column(r) {
             continue;
         }
         if r[3] <= split {
@@ -333,7 +333,7 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     for (item, shift) in &shifts {
         match item {
             Item::Row(i) => {
-                for op in rows[*i].lines.iter().flat_map(|l| lines[*l].ops.iter()) {
+                for op in rows[*i].lines.iter().flat_map(|l| lines[*l].ops.iter().chain(&lines[*l].rules)) {
                     if text_moves.insert(*op, [0.0, -shift]).is_some_and(|old| (old[1] + shift).abs() > 1e-9) {
                         return Err(EditError::Invalid("text drawn across two rows can't be moved apart".into()));
                     }
@@ -507,7 +507,7 @@ fn refuse_drawings_under(doc: &Document, page: usize, pictures: &[[f64; 4]], hit
         let inside = pictures.iter().any(|p| r[0] >= p[0] - NEAR && r[1] >= p[1] - NEAR && r[2] <= p[2] + NEAR && r[3] <= p[3] + NEAR);
         let in_own = path.ops.iter().all(|o| ops.get(*o).is_some_and(|op| own_piece(pieces.pieces_of(op).0)));
         let touches = |a: [f64; 4], b: [f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
-        if path.painted && in_own && !background && !inside && pictures.iter().any(|p| touches(r, *p)) && touches(r, text) {
+        if path.painted && !path.rule && in_own && !background && !inside && pictures.iter().any(|p| touches(r, *p)) && touches(r, text) {
             return Err(EditError::Invalid(
                 "a box or a table's rule runs through the text the picture covers, so the text can't flow around it".into(),
             ));

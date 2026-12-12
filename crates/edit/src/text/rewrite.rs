@@ -1,4 +1,5 @@
-use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
+use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap};
+use super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
     source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_show, source_space, source_width,
@@ -460,6 +461,8 @@ pub(crate) fn rewrite_block_with_limit(
 struct RewriteDispatch {
     upright: bool,
     use_styled_path: bool,
+    /// The paragraph's runs differ in nothing but their underlines and strikethrough lines.
+    marks_only: bool,
 }
 
 /// `beside`: some row has something beside it that keeps it short ([`beside_edges`]); only the
@@ -496,8 +499,11 @@ fn choose_rewrite_path(
             || pdfcraft_fonts::source_shaping::required(draft)
             || !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty()
     });
-    let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
-        || members.iter().any(|line| line.mixed_fonts || line.font != first.font || line.size != first.size || line.color != first.color);
+    let mixed_looks = members.iter().any(|line| line.mixed_fonts || line.font != first.font || line.size != first.size || line.color != first.color);
+    let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1) || mixed_looks;
+    // Nor does the single-style path tell underlined or raised words from the others.
+    let marks = |line: &TextLine| (line.underline, line.strikethrough, line.script);
+    let mixed_marks = members.iter().any(|line| marks(line) != marks(first));
     // Rows that start at different places (an indented first row) are each laid out from their own
     // start only by the styled path; the single-style one starts every row where the first does.
     let row_starts: Vec<f64> = block
@@ -507,20 +513,23 @@ fn choose_rewrite_path(
         .collect();
     let indented = upright
         && row_starts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - row_starts.iter().copied().fold(f64::INFINITY, f64::min) > first.size * 0.5;
-    let source_requires_styled_path = has_special_text
+    let other_reasons = has_special_text
         || registered_face
         || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
-        || has_multiple_runs
         || indented
         || beside;
+    let source_requires_styled_path = other_reasons || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
+        marks_only: mixed_marks && !mixed_looks && !other_reasons && !explicit_styled_text,
         use_styled_path: upright
             && !hebrew
             && !visual_indic
-            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
+            && (explicit_styled_text
+                || mixed_marks
+                || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
     })
 }
 
@@ -838,16 +847,18 @@ fn stroke_twin(fill: &Op) -> Op {
 }
 
 /// Underlines in text space (the paragraph's text matrix), in its fill colour.
-fn underline_ops(fill: &[Op], tm: &[f64; 6], size: f64, underlines: &[(f64, f64, f64)]) -> Vec<Op> {
+pub(super) fn underline_ops(fill: &[Op], tm: &[f64; 6], size: f64, underlines: &[(f64, f64, f64)]) -> Vec<Op> {
     let n = pdfcraft_content::num;
     let mut ops = vec![Op::new("q", vec![]), Op::new("cm", tm.iter().map(|v| n(*v)).collect())];
     ops.extend(fill.iter().map(stroke_twin));
-    ops.push(Op::new("w", vec![n(size * 0.06)]));
-    for (x0, x1, y) in underlines {
-        ops.push(Op::new("m", vec![n(*x0), n(*y)]));
-        ops.push(Op::new("l", vec![n(*x1), n(*y)]));
+    if fill.is_empty() {
+        ops.push(Op::new("G", vec![n(0.0)]));
     }
-    ops.push(Op::new("S", vec![]));
+    ops.push(Op::new("w", vec![n(size * WEIGHT)]));
+    // A row of no words has none.
+    for (x0, x1, y) in underlines.iter().filter(|(x0, x1, _)| x1 > x0) {
+        ops.extend(rule_ops((*x0, *y), (*x1, *y)));
+    }
     ops.push(Op::new("Q", vec![]));
     ops
 }
@@ -903,6 +914,8 @@ struct LineWriter<'a> {
     base_word_spacing: f64,
     lead: f64,
     space_after: f64,
+    /// What the paragraph is set as, for telling it from the page again.
+    script: TextScript,
     /// Where the paragraph's first row starts, when each line is written as a paragraph of its own
     /// ([`BlockStyle::paragraphs`]).
     paragraphs: Option<[f64; 6]>,
@@ -1017,6 +1030,7 @@ impl LineWriter<'_> {
             ops.push(Op::new("Tw", vec![n(tw)]));
             cursor.tw_set = tw;
         }
+        let shows = ops.len();
         // Each wrapped line in typing order; drawn left to right (right-to-left runs reversed).
         let visual = crate::bidi::to_visual(shown);
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
@@ -1033,6 +1047,7 @@ impl LineWriter<'_> {
                 }
             }
         }
+        mark_script(ops, shows, self.script);
         // Underlined/struck to the line's last word, over its stretched gaps.
         let w = (visible + justify_tw * interior as f64 * self.scale * self.k) / self.k;
         Ok((dx, dx + w, cursor.y))
@@ -1150,11 +1165,11 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
         ops.push(Op::new("Tr", vec![Object::Int(0)]));
     }
     if plan.underline {
-        let underlines: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise - plan.size * 0.12)).collect();
+        let underlines: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise + plan.size * UNDERLINE)).collect();
         ops.extend(underline_ops(&state.fill, &plan.tm, plan.size, &underlines));
     }
     if plan.strikethrough {
-        let strikes: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise + plan.size * 0.32)).collect();
+        let strikes: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise + plan.size * STRIKETHROUGH)).collect();
         ops.extend(underline_ops(&state.fill, &plan.tm, plan.size, &strikes));
     }
     ops.push(Op::new("Q", vec![]));
@@ -1183,7 +1198,7 @@ struct ParaStyle {
 
 /// Spacing and scaling (text state), with the chosen values. `phrase` is the size an OCR phrase
 /// is drawn at when none is chosen, in place of its first word's own (#3313).
-fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
+fn paragraph_style(first: &TextLine, style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
     if [
         style.size,
         style.line_spacing,
@@ -1206,18 +1221,19 @@ fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Resul
         return Err(EditError::Invalid("the paragraph's formatting must use finite numbers".into()));
     }
     let n = pdfcraft_content::num;
+    let o = &first.origin;
     let (font_name, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
     let k = o.k.max(1e-6);
     // The size in text space: points ÷ the text-to-user scale.
     let base_size = style.size.or(phrase).map_or(old_size, |pt| (pt / k).max(0.1));
     let mut size = base_size;
     let mut state = o.state.clone();
-    if let Some(script) = style.script {
+    if let Some(script) = style.script.filter(|script| *script != first.script || style.size.is_some()) {
+        // From the size and the height the text has without the script it is set in.
+        let plain_size = old_size / first.script.size_factor();
+        let base_size = if style.size.or(phrase).is_some() { base_size } else { plain_size };
         size = (base_size * script.size_factor()).max(0.1);
-        state.rise = match script {
-            super::blocks::TextScript::Normal => 0.0,
-            super::blocks::TextScript::Superscript | super::blocks::TextScript::Subscript => state.rise + base_size * script.rise_factor(),
-        };
+        state.rise += base_size * script.rise_factor() - plain_size * first.script.rise_factor();
     }
     if let Some(c) = style.char_spacing {
         state.char_spacing = c / k;
@@ -1322,6 +1338,7 @@ pub(crate) fn rewrite_block_from(
     // One clipping run is enough: rewriting the paragraph would drop its mask with the rest.
     let mut dropped = coincident_ops(&lines, &members);
     dropped.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
+    dropped.extend(super::decor::rules_with(&lines, &dropped));
     refuse_clipping_text(&lines, &dropped)?;
     let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     members.iter().try_for_each(|line| line.ensure_editable())?;
@@ -1342,9 +1359,10 @@ pub(crate) fn rewrite_block_from(
     if !around.is_empty() && !dispatch.use_styled_path {
         return Err(EditError::Invalid("this paragraph's text (turned, right-to-left or in another font) can't flow around a picture".into()));
     }
+    // Underlined words in text of one style are justified with it.
     // Asked for, justification of a mixed-style paragraph is refused rather than left-aligned; a
     // paragraph that is justified already keeps that by itself (`justified_edge`).
-    if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
+    if dispatch.use_styled_path && !dispatch.marks_only && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
     if dispatch.use_styled_path {
@@ -1360,7 +1378,7 @@ pub(crate) fn rewrite_block_from(
     let o = &first.origin;
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
-    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
+    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(first, style, b.phrase_size())?;
     let mut source = source_font(doc, &fonts_res, &font_name, first, &flat, style, drawn_word_gap(&b, &lines));
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
@@ -1542,6 +1560,7 @@ pub(crate) fn rewrite_block_from(
         base_word_spacing,
         lead,
         space_after,
+        script: style.script.unwrap_or(first.script),
         paragraphs: (style.paragraphs && text.contains('\n')).then_some(tm),
     };
     let at = if split { start } else { emit.bt_op };
@@ -1564,8 +1583,8 @@ pub(crate) fn rewrite_block_from(
         state: o_state,
         tm,
         size,
-        underline: style.underline == Some(true),
-        strikethrough: style.strikethrough == Some(true),
+        underline: style.underline.unwrap_or_else(|| members.iter().all(|l| l.underline)),
+        strikethrough: style.strikethrough.unwrap_or_else(|| members.iter().all(|l| l.strikethrough)),
         reset_tr,
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, font.show_font.clone())?;
@@ -1738,7 +1757,7 @@ fn vertical_encoding(doc: &Document, font: &Dict) -> Result<bool, EditError> {
     Err(EditError::Invalid("the text encoding is nested too deeply".into()))
 }
 
-/// The text-showing operators of paragraphs `indexes` (from [`page_blocks`] of the page's
+/// The text-showing operators of paragraphs `indexes`, and those of their underlines (from [`page_blocks`] of the page's
 /// lines), as indexes among the page's joined operators. `editable`: refuse a line that can't be
 /// edited (moving rewrites its operators; copying takes them as they are).
 pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], editable: bool) -> Result<std::collections::BTreeSet<usize>, EditError> {
@@ -1755,7 +1774,7 @@ pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], edit
             if editable {
                 l.ensure_editable()?;
             }
-            selected.extend(l.ops.iter().copied());
+            selected.extend(l.ops.iter().chain(&l.rules).copied());
         }
     }
     Ok(selected)
@@ -1864,6 +1883,22 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)))).count();
     if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
+    }
+    // The underlines of the moved text go as far.
+    let drawn: Vec<usize> = moves.keys().copied().filter(|i| ops.get(*i).is_some_and(|o| o.is("m") || o.is("l"))).collect();
+    if !drawn.is_empty() {
+        let ctms = super::push::transformations(&ops);
+        for i in drawn {
+            let (Some(op), Some(ctm), Some(&[dx, dy])) = (ops.get(i), ctms.get(i), moves.get(&i)) else { continue };
+            let inverse = ctm.invert().ok_or_else(|| EditError::Invalid("an underline has no area".into()))?;
+            let [x, y] = op.nums::<2>().ok_or_else(|| EditError::Invalid("an underline has an unreadable coordinate".into()))?;
+            let [a, b, c, d, _, _] = inverse.0;
+            let moved = [a.mul_add(dx, c * dy) + x, b.mul_add(dx, d * dy) + y];
+            if !moved.iter().all(|v| v.is_finite()) {
+                return Err(EditError::Invalid("the paragraph move is too large".into()));
+            }
+            patches.insert(i, vec![Op::new(if op.is("m") { "m" } else { "l" }, moved.map(n).to_vec())]);
+        }
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
     let contents = rewritten_contents(doc, &streams, data)?;

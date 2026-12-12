@@ -206,7 +206,7 @@ fn move_below(
     let own =
         |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::stream_tag(doc, &s.entry).is_none());
     for (i, p) in paths.iter().enumerate() {
-        if !beside(p.rect) && p.ops.iter().all(own) {
+        if !p.rule && !beside(p.rect) && p.ops.iter().all(own) {
             all.push((Thing::Path(i), p.rect, p.painted));
         }
     }
@@ -460,6 +460,9 @@ pub(super) struct PagePath {
     pub(super) paint: usize,
     /// Whether it is also a clipping path.
     pub(super) clips: bool,
+    /// Whether it is an underline or strikethrough line of a text ([`super::decor`]): it goes where
+    /// the text goes, and is never moved or copied by itself.
+    pub(super) rule: bool,
 }
 
 /// The boxes of what `page` draws besides text, in user space: its pictures and grouped artwork,
@@ -467,7 +470,7 @@ pub(super) struct PagePath {
 /// (see `row_limits`). A page whose content can't be read whole gives what could be read.
 pub(crate) fn drawn_boxes(doc: &Document, page: usize) -> Vec<[f64; 4]> {
     let mut boxes: Vec<[f64; 4]> = crate::page_images(doc, page).unwrap_or_default().into_iter().filter_map(|i| i.visible_rect).collect();
-    boxes.extend(page_paths(doc, page).unwrap_or_default().into_iter().filter(|p| p.painted).map(|p| p.rect));
+    boxes.extend(page_paths(doc, page).unwrap_or_default().into_iter().filter(|p| p.painted && !p.rule).map(|p| p.rect));
     boxes
 }
 
@@ -515,7 +518,7 @@ pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, E
             b"W" | b"W*" => clips = true,
             b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
                 if !building.is_empty() && rect.iter().all(|v| v.is_finite()) && out.len() < MAX_PATHS {
-                    out.push(PagePath { ops: std::mem::take(&mut building), rect, painted: !op.is("n"), paint: index, clips });
+                    out.push(PagePath { ops: std::mem::take(&mut building), rect, painted: !op.is("n"), paint: index, clips, rule: false });
                 }
                 building.clear();
                 clips = false;
@@ -524,7 +527,31 @@ pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, E
             _ => {}
         }
     }
+    if super::decor::strokes_lines(&ops) {
+        let rules: BTreeSet<usize> = super::text_lines(doc, page).unwrap_or_default().iter().flat_map(|l| l.rules.iter().copied()).collect();
+        out.iter_mut().for_each(|p| p.rule = rules.contains(&p.paint));
+    }
     Ok(out)
+}
+
+/// The transformation in force at each of `ops` (a page's, from its start).
+pub(super) fn transformations(ops: &[Op]) -> Vec<Matrix> {
+    let mut ctms = Vec::with_capacity(ops.len());
+    let (mut ctm, mut saved) = (Matrix::IDENTITY, Vec::new());
+    for op in ops {
+        ctms.push(ctm);
+        match op.op.as_slice() {
+            b"q" => saved.push(ctm),
+            b"Q" => ctm = saved.pop().unwrap_or(ctm),
+            b"cm" => {
+                if let Some(m) = Matrix::from_operands(&op.operands) {
+                    ctm = m.then(&ctm);
+                }
+            }
+            _ => {}
+        }
+    }
+    ctms
 }
 
 /// Moves paths `moves` (index into `paths` → points down) by rewriting their coordinates, in the
@@ -538,21 +565,7 @@ pub(super) fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     // The current transformation at each operator, to turn a move down the page into its own space.
-    let mut ctms = Vec::with_capacity(ops.len());
-    let (mut ctm, mut saved) = (Matrix::IDENTITY, Vec::new());
-    for op in &ops {
-        ctms.push(ctm);
-        match op.op.as_slice() {
-            b"q" => saved.push(ctm),
-            b"Q" => ctm = saved.pop().unwrap_or(ctm),
-            b"cm" => {
-                if let Some(m) = Matrix::from_operands(&op.operands) {
-                    ctm = m.then(&ctm);
-                }
-            }
-            _ => {}
-        }
-    }
+    let ctms = transformations(&ops);
     let mut patches: HashMap<usize, Vec<Op>> = HashMap::new();
     for (path, down) in moves {
         let path = paths.get(*path).ok_or_else(|| EditError::Invalid("a drawn line below the edit no longer exists".into()))?;
@@ -693,6 +706,12 @@ fn own_drawings(doc: &Document, page: usize, paths: &[PagePath]) -> Result<Vec<u
 pub fn page_drawings(doc: &Document, page: usize) -> Result<Vec<PageDrawing>, EditError> {
     let paths = page_paths(doc, page)?;
     Ok(own_drawings(doc, page, &paths)?.into_iter().map(|i| PageDrawing { rect: paths[i].rect }).collect())
+}
+
+/// The boxes of everything the page's content paints as a path, pasted and added content included.
+#[cfg(test)]
+pub(crate) fn painted_paths(doc: &Document, page: usize) -> Vec<[f64; 4]> {
+    page_paths(doc, page).unwrap().into_iter().filter(|p| p.painted).map(|p| p.rect).collect()
 }
 
 /// Takes the painted paths `which` (indexes into `paths`, the page's paths as it is now) off

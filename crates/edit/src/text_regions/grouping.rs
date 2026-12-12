@@ -462,6 +462,11 @@ pub(crate) fn over_marks(rows: &[Vec<usize>], lines: &[TextLine]) -> HashMap<usi
     out
 }
 
+/// Whether two runs are alike in what [`same_style`] leaves out: their lines and their outlines.
+fn same_marks(a: &TextLine, b: &TextLine) -> bool {
+    (a.underline, a.strikethrough, a.script, a.render_mode) == (b.underline, b.strikethrough, b.script, b.render_mode)
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     // For each row, its last line that is no mark over a letter: what comes next follows that.
@@ -509,10 +514,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // font objects of one face (two subsets, or a face added for letters a subset
                 // lacks), each in a text object of its own as a rewrite writes them.
                 // Nor is what follows a letter with a mark over it: the mark is of this row.
+                // Nor is the rest of a word that is partly underlined, struck through or outlined.
                 && (prev.origin.bt_op == line.origin.bt_op
                     || marked
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
+                    || !same_marks(prev, line)
                     || prev.font != line.font
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace)

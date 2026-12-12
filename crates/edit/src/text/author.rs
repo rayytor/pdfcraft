@@ -12,13 +12,14 @@ use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::{OutlineSegment, glyph_outline_by_char};
 
 use super::blocks::{BlockKey, BlockStyle, TextBlock, block_overlapping};
-use super::fallback::{source_encodes, source_family, source_show, source_space};
+use super::decor::{STRIKETHROUGH, UNDERLINE, mark_script};
+use super::fallback::{source_encodes, source_family, source_show, source_space, source_width};
 use super::lines::{
     content_streams, dropped_advances, dropped_side_effects, joined, page_dict, reopen_text_object, rewritten_contents, splice, text_lines,
 };
 use super::rewrite::{
     LineEdit, coincident_ops, emit_text_matrix, installed_fonts, preferred_fallback_font, refuse_clipping_text, rewrite_block, set_standard_font,
-    shows_before_paragraph,
+    shows_before_paragraph, underline_ops,
 };
 use super::{EditError, TextLine, page_blocks};
 
@@ -343,6 +344,7 @@ pub fn remove_kerning(doc: &mut Document, page: usize, block: usize) -> Result<L
     members.iter().try_for_each(|line| line.ensure_editable())?;
     let mut dropped = coincident_ops(&lines, &members);
     dropped.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
+    dropped.extend(super::decor::rules_with(&lines, &dropped));
     refuse_clipping_text(&lines, &dropped)?;
 
     let p = page_dict(doc, page)?;
@@ -392,8 +394,16 @@ pub fn remove_kerning(doc: &mut Document, page: usize, block: usize) -> Result<L
         block_ops.push(Op::new("BT", vec![]));
         block_ops.extend(l.origin.state.ops());
         block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
-        block_ops.extend(source_show(m, shown, tf_size, space, l.origin.state.char_spacing, l.origin.state.word_spacing)?);
+        let state = &l.origin.state;
+        let shows = block_ops.len();
+        block_ops.extend(source_show(m, shown, tf_size, space, state.char_spacing, state.word_spacing)?);
+        mark_script(&mut block_ops, shows, l.script);
         block_ops.push(Op::new("ET", vec![]));
+        // The text is as wide as its font makes it now, and its underline as long.
+        let width = source_width(m, shown, tf_size, space, state.char_spacing, state.word_spacing) * state.scale;
+        for up in [l.underline.then_some(UNDERLINE), l.strikethrough.then_some(STRIKETHROUGH)].into_iter().flatten() {
+            block_ops.extend(underline_ops(&state.fill, &tm, tf_size, &[(0.0, width, state.rise + up * tf_size)]));
+        }
         block_ops.push(Op::new("Q", vec![]));
     }
     block_ops.push(Op::new("EMC", vec![]));
@@ -486,6 +496,7 @@ pub fn convert_text_to_outlines(doc: &mut Document, page: usize, block: usize) -
     let mut dropped = coincident_ops(&lines, &members);
     dropped.extend(members.iter().flat_map(|l| l.ops.iter().copied()));
     refuse_clipping_text(&lines, &dropped)?;
+    // Its underlines stay where they are, as the outlines do: drawings like them from here on.
 
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();

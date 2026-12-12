@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::blocks::TextRenderMode;
 use super::fallback::{same_font, same_paint};
 use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
@@ -395,7 +396,7 @@ pub(crate) fn page_dict(doc: &Document, page: usize) -> Result<pdfcraft_model::P
     pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))
 }
 
-fn fill_color(fill: &[Op]) -> [f64; 3] {
+pub(super) fn fill_color(fill: &[Op]) -> [f64; 3] {
     let Some(op) = fill.iter().rev().find(|op| matches!(op.op.as_slice(), b"g" | b"rg" | b"k" | b"sc" | b"scn")) else {
         return [0.0, 0.0, 0.0];
     };
@@ -530,6 +531,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                             && s.bold == l.bold
                             && s.italic == l.italic
                             && fill_color(&s.state.fill) == l.color
+                            && (s.underline, s.strikethrough, s.script) == (l.underline, l.strikethrough, l.script)
                             && same_paint(l, &s.state)
                     }))
                 && near
@@ -555,6 +557,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             l.runs.push((s.text.clone(), l.ink.len(), spaced));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
+            l.rules.extend(s.rules.iter().copied());
             l.decodable &= s.decodable;
             l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
@@ -593,6 +596,11 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 soft_gap: s.soft_gap,
                 natural: s.natural,
                 mixed_fonts: false,
+                rules: s.rules.clone(),
+                underline: s.underline,
+                strikethrough: s.strikethrough,
+                script: s.script,
+                render_mode: TextRenderMode::of_pdf(s.state.render_mode),
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
                     tm: s.tm.0,
@@ -623,8 +631,24 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
         }
     }
     // Lines of only spaces aren't editable text.
-    lines.retain(|l| !l.text.trim().is_empty());
+    drop_blank_lines(&mut lines);
     Ok(lines)
+}
+
+/// Leaves out the lines of only spaces. An underline under such a line goes to the line before it
+/// (or after it), so that it goes wherever that one does.
+fn drop_blank_lines(lines: &mut Vec<TextLine>) {
+    let blank = |l: &TextLine| l.text.trim().is_empty();
+    for i in 0..lines.len() {
+        let Some(rules) = lines.get_mut(i).filter(|l| blank(l) && !l.rules.is_empty()).map(|l| std::mem::take(&mut l.rules)) else { continue };
+        let Some(baseline) = lines.get(i).map(|l| l.frame_origin().1) else { continue };
+        let beside = |l: &&mut TextLine| !blank(l) && (l.frame_origin().1 - baseline).abs() < l.size;
+        let (before, after) = lines.split_at_mut(i);
+        if let Some(l) = before.iter_mut().next_back().filter(beside).or_else(|| after.get_mut(1).filter(beside)) {
+            l.rules.extend(rules);
+        }
+    }
+    lines.retain(|l| !blank(l));
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
@@ -660,6 +684,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && s.bold == l.bold
                         && s.italic == l.italic
                         && fill_color(&s.state.fill) == l.color
+                        && (s.underline, s.strikethrough, s.script) == (l.underline, l.strikethrough, l.script)
                         && same_paint(l, &s.state)
                 }))
             && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
@@ -682,6 +707,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.runs.push((s.text.clone(), l.ink.len(), spaced));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
+        l.rules.extend(s.rules.iter().copied());
         l.decodable &= s.decodable;
         l.visual_order |= s.visual_order;
         l.actual_text |= s.actual_text;
@@ -719,6 +745,11 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             soft_gap: s.soft_gap,
             natural: s.natural,
             mixed_fonts: false,
+            rules: s.rules.clone(),
+            underline: s.underline,
+            strikethrough: s.strikethrough,
+            script: s.script,
+            render_mode: TextRenderMode::of_pdf(s.state.render_mode),
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {
                 tm: s.tm.0,
@@ -977,7 +1008,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             l.runs.clear();
         }
     }
-    lines.retain(|l| !l.text.trim().is_empty());
+    drop_blank_lines(&mut lines);
     Ok((lines, w.budget.truncated))
 }
 

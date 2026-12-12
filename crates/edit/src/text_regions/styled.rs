@@ -1,3 +1,5 @@
+use super::super::TextScript;
+use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops, rules_with};
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left};
@@ -2297,6 +2299,43 @@ fn raised_lines(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
     out
 }
 
+/// Of the main line of each line's row: its text rise without the script it is set in (what a line
+/// of the row is raised by without a script of its own; a superscript another program drew with a
+/// rise has more), and how far that script raises it. In user space.
+fn row_rises(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, (f64, f64)> {
+    let mut out = HashMap::new();
+    for row in &block.rows {
+        let Some(main) = main_line(row, lines) else { continue };
+        let up = main.script.rise_factor() / main.script.size_factor() * main.size;
+        out.extend(row.iter().map(|i| (*i, (main.origin.state.rise * main.origin.k - up, up))));
+    }
+    out
+}
+
+/// An underline drawn along a row that keeps its operators (`kept`) and a rewritten one in a single
+/// path (an earlier version drew a paragraph's so) can't stay for one of them: then no row is kept.
+fn keep_shared_rules(block: &TextBlock, lines: &[TextLine], kept: &mut [bool]) {
+    let of_row = |row: &[usize]| row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.rules.iter().copied()).collect::<Vec<_>>();
+    let (mut staying, mut going) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for (r, row) in block.rows.iter().enumerate() {
+        if kept.get(r).copied().unwrap_or(false) { staying.extend(of_row(row)) } else { going.extend(of_row(row)) }
+    }
+    if !staying.is_disjoint(&going) {
+        kept.iter_mut().for_each(|k| *k = false);
+    }
+}
+
+/// The edge a justified row's spaces are widened to. `kept` is the edge of a paragraph that is
+/// justified already; a row with something beside it (`beside`, or a picture that leaves room up
+/// to `room`) is stretched only so far. A row asked to be justified goes to its frame's edge.
+fn stretch_edge(kept: Option<f64>, asked: Option<crate::added::Align>, beside: Option<f64>, room: Option<f64>, frame: f64) -> Option<f64> {
+    match asked {
+        Some(crate::added::Align::Justify) => Some(frame),
+        Some(_) => None,
+        None => kept.map(|edge| room.or(beside).map_or(edge, |limit| edge.min(limit))),
+    }
+}
+
 /// Letters that start where the one before them does are one glyph (a ligature 'ti'): drawn
 /// apart they would sit on each other, so a row keeps its positions only where its font has a
 /// glyph for each such group of letters.
@@ -2604,6 +2643,7 @@ fn rewrite_anchor<'a>(
     let origin = &lead.origin;
     let mut drop = coincident_ops(lines, &members);
     drop.extend(members.iter().flat_map(|line| line.ops.iter().copied()));
+    drop.extend(rules_with(lines, &drop));
     let start = lead.ops.first().copied().unwrap_or(origin.bt_op);
     let split = ops
         .get(origin.bt_op..start)
@@ -2853,6 +2893,7 @@ fn apply_rotation_cm(
 }
 
 /// Apply per-run and block-level style overrides onto a copy of the source run's [`TextState`].
+/// `script`: the script the run changes to, and its rise without one.
 #[allow(clippy::too_many_arguments)]
 fn apply_run_style_overrides(
     state: &mut TextState,
@@ -2863,14 +2904,12 @@ fn apply_run_style_overrides(
     override_style: Option<&RangeStyle>,
     style: &BlockStyle,
     ctm: [f64; 6],
+    script: Option<(TextScript, f64)>,
 ) -> Option<crate::text::TextRenderMode> {
     let n = pdfcraft_content::num;
     state.font = Some((font_name.to_owned(), font_size));
-    if let Some(script) = override_style.and_then(|r| r.script).or(style.script) {
-        state.rise = match script {
-            crate::text::TextScript::Normal => 0.0,
-            crate::text::TextScript::Superscript | crate::text::TextScript::Subscript => state.rise + base_size * script.rise_factor(),
-        };
+    if let Some((script, plain_rise)) = script {
+        state.rise = plain_rise + base_size * script.rise_factor();
     }
     if let Some(c) = override_style.and_then(|r| r.char_spacing).or(style.char_spacing) {
         state.char_spacing = c / source.origin.k.max(1e-6);
@@ -2917,24 +2956,21 @@ fn emit_run_decorations(
     let n = pdfcraft_content::num;
     for (style_index, from, to) in runs {
         let source = lines.get(style_index).unwrap_or(first);
-        let do_underline = underlines.get(&style_index).copied().or(style.underline) == Some(true);
-        let do_strike = strikethroughs.get(&style_index).copied().or(style.strikethrough) == Some(true);
+        let do_underline = underlines.get(&style_index).copied().or(style.underline).unwrap_or(source.underline);
+        let do_strike = strikethroughs.get(&style_index).copied().or(style.strikethrough).unwrap_or(source.strikethrough);
         if (!do_underline && !do_strike) || to <= from {
             continue;
         }
         let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
         let line_size = size_of(source, style_index) * source.origin.k;
-        let rule_width = line_size * 0.06 / ctm[2].hypot(ctm[3]).max(1e-6);
+        let rule_width = line_size * WEIGHT / ctm[2].hypot(ctm[3]).max(1e-6);
         let base_y = run_baseline + run_rise_user - ctm[5];
         block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
         block_ops.push(Op::new("w", vec![n(rule_width)]));
-        for (enabled, offset) in [(do_underline, -0.12), (do_strike, 0.32)] {
+        for (enabled, offset) in [(do_underline, UNDERLINE), (do_strike, STRIKETHROUGH)] {
             if enabled {
-                let (x0, y0) = back.apply(from - ctm[4], base_y + line_size * offset);
-                let (x1, y1) = back.apply(to - ctm[4], base_y + line_size * offset);
-                block_ops.push(Op::new("m", vec![n(x0), n(y0)]));
-                block_ops.push(Op::new("l", vec![n(x1), n(y1)]));
-                block_ops.push(Op::new("S", vec![]));
+                let y = base_y + line_size * offset;
+                block_ops.extend(rule_ops(back.apply(from - ctm[4], y), back.apply(to - ctm[4], y)));
             }
         }
     }
@@ -3021,9 +3057,30 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let prepared_fonts = prepared.fonts;
     let phrase_size = block.phrase_size();
-    let script_of = |index: usize| overrides.get(&index).and_then(|r| r.script).or(style.script);
+    // Asked to be what it is, a superscript keeps its size and height as they are.
+    let script_of = |index: usize| {
+        let asked = overrides.get(&index).and_then(|r| r.script).or(style.script)?;
+        let sized = overrides.get(&index).and_then(|r| r.size).or(style.size).is_some();
+        (sized || asked == TextScript::Normal || lines.get(index).is_none_or(|l| l.script != asked)).then_some(asked)
+    };
+    // The size the run is set from: a superscript that stops being one gets that of its text back.
     let base_size_of = |source: &TextLine, index: usize| {
-        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
+        let own = script_of(index).map_or(1.0, |_| source.script.size_factor());
+        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size / own).max(0.1) / source.origin.k.max(1e-6)
+    };
+    // How far above the line its run is drawn without the script its source is set in: 0 where a
+    // text has no rise; a moved paragraph's text has one.
+    let row_rises = row_rises(block, lines);
+    let plain_rise_of = |source: &TextLine, index: usize| {
+        // A range's size is its clone's already; the source's is in its text state.
+        let drawn = source.origin.state.font.as_ref().map_or(source.size, |(_, size)| *size);
+        let size = drawn / source.script.size_factor();
+        match source.script {
+            TextScript::Normal => {
+                row_rises.get(parents.get(&index).unwrap_or(&index)).map_or(source.origin.state.rise, |(rise, _)| rise / source.origin.k.max(1e-6))
+            }
+            script => source.origin.state.rise - size * script.rise_factor(),
+        }
     };
     let size_of = |source: &TextLine, index: usize| {
         let base = base_size_of(source, index);
@@ -3200,6 +3257,7 @@ pub(crate) fn rewrite_styled_block(
     if let Some((first, last)) = rewritten {
         kept.iter_mut().take(last).skip(first).for_each(|k| *k = false);
     }
+    keep_shared_rules(block, lines, &mut kept);
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
@@ -3304,17 +3362,12 @@ pub(crate) fn rewrite_styled_block(
             };
         // A justified row that a wrap ends is stretched to the edge by widening its spaces, those
         // of runs drawn from their font's own codes (a shaped run keeps its positions).
-        // A row with something beside it is stretched only to the room it has there.
-        let edge = auto_justified.filter(|_| asked.is_none()).map(|edge| beside.get(row_index).copied().flatten().map_or(edge, |b| edge.min(b)));
-        let edge = match slot {
-            Some((s, _)) => auto_justified.filter(|_| asked.is_none()).map(|edge| edge.min(s.right)),
-            None => edge,
-        };
+        let edge = stretch_edge(auto_justified, asked, beside.get(row_index).copied().flatten(), slot.map(|(s, _)| s.right), left + available);
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
         let em = anchor.size.abs();
         let text: String = row.iter().map(|c| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0))).collect();
         // Beside a picture a row is stretched all the way: the text's edge there is straight.
-        let most = if slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
+        let most = if asked.is_some() || slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
         let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         let mut pos = 0;
@@ -3335,6 +3388,7 @@ pub(crate) fn rewrite_styled_block(
                 overrides.get(&item.1).copied(),
                 style,
                 o.ctm,
+                script_of(item.1).map(|script| (script, plain_rise_of(source, item.1))),
             );
             let positions = exact_row.and_then(|xs| xs.get(pos..end));
             // A run kept at its source positions starts where its first letter was, unscaled.
@@ -3345,10 +3399,18 @@ pub(crate) fn rewrite_styled_block(
             // On its own source line's baseline too: a bullet in a symbol font sits lower or
             // higher than the words beside it. Elsewhere as far above or below the row's as in the
             // source (a degree sign drawn raised).
-            // A mark over a letter in a style a range gave it is as far up as its source.
+            // A letter in a style a range gave it is as far up as its source, unless it is the
+            // range that says how far.
             let ride = rides(item.1);
-            let up = raised.get(&item.1).or_else(|| ride.and_then(|_| raised.get(parents.get(&item.1)?)));
-            let lifted = baseline + up.copied().unwrap_or(0.0);
+            let parent = parents.get(&item.1).unwrap_or(&item.1);
+            let up = match script_of(item.1) {
+                Some(_) => {
+                    let own = (source.origin.state.rise - plain_rise_of(source, item.1)) * source.origin.k;
+                    own - row_rises.get(parent).map_or(0.0, |(_, up)| *up)
+                }
+                None => raised.get(&item.1).or_else(|| raised.get(parent)).copied().unwrap_or(0.0),
+            };
+            let lifted = baseline + up;
             let run_baseline = positions.and_then(|xs| xs.first()).map_or(lifted, |p| p.1);
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
@@ -3366,6 +3428,7 @@ pub(crate) fn rewrite_styled_block(
             block_ops.push(Op::new("q", vec![]));
             block_ops.extend(state.paint_ops(&drawn_from_run, run_ctm));
             let reset_tr = run_render_mode.is_some() && state.render_mode != 0;
+            let shows = block_ops.len();
             if let Some(shaped) = shaped_runs.get(&(row_index, pos)) {
                 let resources = glyph_resources.get(&(row_index, pos)).ok_or_else(|| EditError::Invalid("shaped font is missing".into()))?;
                 let drawing = ShapedRunDrawing {
@@ -3400,6 +3463,7 @@ pub(crate) fn rewrite_styled_block(
                 block_ops.extend(run.show(&mut state, extra)?);
                 segment_width += stretch * string.matches(' ').count() as f64;
             }
+            mark_script(&mut block_ops, shows, script_of(item.1).unwrap_or(source.script));
             if reset_tr {
                 block_ops.push(Op::new("Tr", vec![Object::Int(0)]));
             }
@@ -3420,7 +3484,8 @@ pub(crate) fn rewrite_styled_block(
                 back,
                 o.ctm,
                 run_baseline,
-                state.rise * source.origin.k,
+                // `run_baseline` is where the run is drawn at the rise its source has.
+                (state.rise - source.origin.state.rise) * source.origin.k,
             );
             block_ops.push(Op::new("Q", vec![]));
             x += segment_width;

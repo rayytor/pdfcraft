@@ -163,7 +163,8 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     };
     let mut clips = Vec::new();
     for (i, p) in paths.iter().enumerate() {
-        if !p.ops.iter().all(own) || !own(&p.paint) {
+        // An underline goes with its text.
+        if p.rule || !p.ops.iter().all(own) || !own(&p.paint) {
             continue;
         }
         if !p.painted {
@@ -277,7 +278,12 @@ fn rows_to_split(doc: &Document, page: usize, body: &Body, band: &[usize]) -> Re
         for l in row.iter().filter_map(|i| lines.get(*i)) {
             out.top = out.top.max(l.rect[3]);
             out.bottom = out.bottom.min(l.rect[1]);
-            out.shows.extend(l.ops.iter().map(|op| (*op, l.rect)));
+            for op in l.ops.iter().chain(&l.rules) {
+                // One underline may run along several runs of the row.
+                if !out.shows.iter().any(|(o, _)| o == op) {
+                    out.shows.push((*op, l.rect));
+                }
+            }
         }
         if out.shows.is_empty() {
             return Ok(None);
