@@ -246,11 +246,13 @@ pub struct AddedImage {
     /// The fraction trimmed from each side of the image: left, bottom, right, top (see
     /// [`AddedImage::crop_valid`]).
     pub crop: [f64; 4],
+    /// Optional opacity in `0.0..=1.0` (`None` = opaque 1.0).
+    pub opacity: Option<f64>,
 }
 
 impl AddedImage {
     pub fn new(rect: [f64; 4], image: ObjRef) -> Self {
-        AddedImage { rect, image, rotation: 0, flip_h: false, flip_v: false, crop: [0.0; 4] }
+        AddedImage { rect, image, rotation: 0, flip_h: false, flip_v: false, crop: [0.0; 4], opacity: None }
     }
 
     /// The least of the image's width and of its height that a crop keeps.

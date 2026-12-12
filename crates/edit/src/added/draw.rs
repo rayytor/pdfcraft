@@ -107,7 +107,14 @@ pub(super) fn draw_laid_shaped(
 /// page's font names. `existing`: the item is being replaced, so a build without the Arabic or
 /// Hebrew face keeps drawing that text as `?`, as before it was supported, rather than refusing to
 /// move it.
-pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict, existing: bool) -> Result<(Vec<u8>, Dict), EditError> {
+pub(super) fn draw(
+    doc: &mut Document,
+    c: &Content,
+    view: [f64; 6],
+    taken: &Dict,
+    shadings: &Dict,
+    existing: bool,
+) -> Result<(Vec<u8>, Dict), EditError> {
     let mut res = Dict::new();
     let mut out = format!(
         "q {} {} {} {} {} {} cm\n",
@@ -171,6 +178,12 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             let mut xo = Dict::new();
             xo.set(name.clone().into_bytes(), Object::Ref(i.image));
             res.set(b"XObject".to_vec(), Object::Dict(xo));
+            if let Some(opacity) = i.opacity
+                && (opacity - 1.0).abs() > 1e-6
+            {
+                let gs_name = super::shapes::opacity_extgstate(opacity, &mut res);
+                out.extend(format!("/{gs_name} gs\n").bytes());
+            }
             let [a, b, c, d, e, f] = i.matrix().0;
             // Clip to the box: the cropped-away parts stay hidden.
             out.extend(
@@ -189,6 +202,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 )
                 .bytes(),
             );
+        }
+        Content::Shape(shape) => {
+            super::shapes::draw_shape(shape, shadings, &mut res, &mut out);
         }
     }
     out.extend_from_slice(b"Q\n");
@@ -238,6 +254,12 @@ pub(super) fn params(c: &Content) -> Dict {
             if i.crop != [0.0; 4] {
                 d.set(b"Crop".to_vec(), arr(&i.crop));
             }
+            if let Some(opacity) = i.opacity {
+                d.set(b"Opacity".to_vec(), Object::Real(opacity));
+            }
+        }
+        Content::Shape(shape) => {
+            return super::shapes::params_shape(shape);
         }
     }
     d

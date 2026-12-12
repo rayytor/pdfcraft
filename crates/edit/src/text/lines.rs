@@ -781,6 +781,15 @@ pub(crate) struct FormCall {
 }
 
 impl FormCall {
+    /// The box around its `/BBox` clip in page space; `None` when nothing bounds it.
+    pub(super) fn clip_box(&self) -> Option<[f64; 4]> {
+        let corners = || self.bbox.iter().flatten().flatten();
+        self.bbox.as_ref()?;
+        Some(corners().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+            [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+        }))
+    }
+
     /// The resources its content is read with: its own, or if it has none, `drawn_with`, the ones
     /// it was drawn with (PDF 1.1 files). Read in place, as a page can draw a form thousands of times:
     /// a copy for each took time in the square of them.

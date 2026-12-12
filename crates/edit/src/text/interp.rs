@@ -154,6 +154,11 @@ impl Default for Gs {
 }
 
 impl Gs {
+    /// The fill and the stroke opacity.
+    pub(super) fn alphas(&self) -> (f64, f64) {
+        (self.fill_alpha, self.stroke_alpha)
+    }
+
     /// Applies the parameters a graphics state parameter dictionary sets; the others stay.
     fn apply(&mut self, doc: &Document, params: &Dict) {
         let num = |key: &[u8]| params.get(key).and_then(|o| doc.resolve(o).as_f64()).filter(|v| v.is_finite());

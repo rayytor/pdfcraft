@@ -16,6 +16,7 @@ use crate::{EditError, MarkKind, contents, matrix_number, n, page_list, place_ta
 
 mod draw;
 mod layout;
+pub(crate) mod shapes;
 mod store;
 mod types;
 
@@ -31,13 +32,15 @@ pub(crate) use layout::shaped_width;
 pub use layout::{PASTE_STEP, first_undrawable, lines, paste_place, paste_rect, text_rect, text_width};
 #[cfg(test)]
 use pdfcraft_fonts::ShapedCluster;
-pub use store::{add_content, added_on, delete_content, isolate_content, list_added, scan_markers, update_content};
+pub use shapes::{GradientStop, PageShape, ShapeFill, ShapeKind};
+pub use store::{add_content, added_on, delete_content, isolate_content, list_added, refit_added, scan_markers, update_content};
 pub use types::{Added, AddedImage, AddedText, Align, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text(AddedText),
     Image(AddedImage),
+    Shape(PageShape),
 }
 
 impl Content {
@@ -45,6 +48,7 @@ impl Content {
         match self {
             Content::Text(t) => t.rect,
             Content::Image(i) => i.rect,
+            Content::Shape(s) => s.bounds(),
         }
     }
 
@@ -56,6 +60,7 @@ impl Content {
                 Content::Text(AddedText { rect: t.rect.map(|v| v * factor), size: t.size * factor, char_spacing: t.char_spacing * factor, ..t })
             }
             Content::Image(i) => Content::Image(AddedImage { rect: i.rect.map(|v| v * factor), ..i }),
+            Content::Shape(s) => Content::Shape(s.scaled(factor)),
         }
     }
 
@@ -64,6 +69,7 @@ impl Content {
         match self {
             Content::Text(t) => Content::Text(AddedText { rect, ..t.clone() }),
             Content::Image(i) => Content::Image(AddedImage { rect, ..i.clone() }),
+            Content::Shape(s) => Content::Shape(s.with_rect(rect)),
         }
     }
 }

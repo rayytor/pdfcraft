@@ -88,7 +88,15 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::ApplyScriptChanges { .. } => Scope::Form,
         // Page content, resources and added content/marks only: the page tree, annotations,
         // fields, links and document metadata are untouched (see `refresh_content`).
+        // A watermark for the screen or for print only adds a layer, and removing it takes that away.
+        Edit::AddWatermark { settings, .. } if settings.show_on_screen != settings.show_in_print => Scope::Full,
         Edit::MoveObjects { .. }
+        | Edit::ArrangeObject { .. }
+        | Edit::AddShape { .. }
+        | Edit::UpdateShape { .. }
+        | Edit::DeleteShape { .. }
+        | Edit::AddBates { .. }
+        | Edit::RemoveMarksOnPages { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteDrawing { .. }
         | Edit::PullFromNextPage { .. }

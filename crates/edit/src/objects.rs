@@ -9,9 +9,11 @@ use pdfcraft_cos::{DecodeBudget, Dict, Document, Object};
 use crate::text::ContentStream;
 use crate::{Content, EditError};
 
+mod arrange;
+pub use arrange::arrange_object;
 mod clip;
 pub(crate) use clip::copy_objects_with_paths;
-pub use clip::{CopiedObjects, copy_objects, paste_objects};
+pub use clip::{CopiedObjects, CopiedShape, copy_objects, paste_objects};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
 const MAX_PAGE_OBJECTS: usize = 10_000;
@@ -69,6 +71,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
         let (content_type, text) = match &a.content {
             Content::Text(t) => ("text", Some(t.text.clone())),
             Content::Image(_) => ("image", None),
+            Content::Shape(_) => ("shape", None),
         };
         objects.push(EditableObject {
             target: ObjectTarget { kind: ObjectKind::Added, index },

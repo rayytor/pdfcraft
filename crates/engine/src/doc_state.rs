@@ -24,6 +24,11 @@ pub enum ImageEdit {
     Transform([f64; 6]),
     /// Change the stacking order.
     Arrange(ArrangeOrder),
+    /// Show only what is inside this shape (user space), the pixels staying where they are. It
+    /// replaces a crop or an earlier shape; `RemoveCrop` takes it off.
+    ClipShape(pdfcraft_edit::ClipShape),
+    /// Draw it at this opacity: 0 (invisible) to 1.
+    SetOpacity(f64),
     /// Remove any private crop on the image.
     RemoveCrop,
     /// Grouped Form artwork: draw its content in place, so its text and pictures can be edited

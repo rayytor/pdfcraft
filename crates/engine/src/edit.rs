@@ -34,6 +34,38 @@ pub enum Edit {
     ReversePages {
         pages: Vec<usize>,
     },
+    /// Swap two pages.
+    SwapPages {
+        a: usize,
+        b: usize,
+    },
+    /// Put the pages of another PDF between this one's: its first, the other's first, its second…
+    /// The longer file's remaining pages come at the end. `reverse_second` takes the other file
+    /// from its last page to its first, as a scanner leaves the backs of a stack. Form fields whose
+    /// names are taken are renamed.
+    InterleavePages {
+        name: String,
+        bytes: Arc<Vec<u8>>,
+        reverse_second: bool,
+    },
+    /// Give `pages` the size `width` by `height` in points, as stored: a page turned by a quarter
+    /// shows them the other way round. With `scale_content` what the page shows is scaled evenly
+    /// to fit and centred, its comments, links and fields too; without it, everything keeps its
+    /// distance from the origin, the new bottom left corner.
+    ResizePages {
+        pages: Vec<usize>,
+        width: f64,
+        height: f64,
+        scale_content: bool,
+    },
+    /// Cut `page` into pages of its own, in reading order. The cuts are fractions of the page as
+    /// it is shown, between 0 and 1: `vertical_cuts` from its left edge, `horizontal_cuts` from
+    /// its top. What lies wholly on another part is taken out of each.
+    SplitPage {
+        page: usize,
+        vertical_cuts: Vec<f64>,
+        horizontal_cuts: Vec<f64>,
+    },
     InsertBlankPage {
         at: usize,
         width: f64,
@@ -502,6 +534,14 @@ pub enum Edit {
         objects: Vec<ObjectTarget>,
         offset: [f64; 2],
     },
+    /// Change where one object (from [`Document::editable_objects`](crate::Document::editable_objects)
+    /// of `page`) is in the stacking order. See [`pdfcraft_edit::arrange_object`] for what each
+    /// order does. The object's index may change.
+    ArrangeObject {
+        page: usize,
+        target: ObjectTarget,
+        order: pdfcraft_edit::ArrangeOrder,
+    },
     /// Delete mixed existing and added objects together (references from one inventory of
     /// `page`), as one step: what Delete and Cut do to objects selected together.
     DeleteObjects {
@@ -616,6 +656,18 @@ pub enum Edit {
         replace: bool,
         file: Option<MarkFile>,
     },
+    /// Number `pages`, in the order given, with Bates numbers (with `replace`, those already on
+    /// the pages go first). Headers and footers stay as they are.
+    AddBates {
+        pages: Vec<usize>,
+        settings: pdfcraft_edit::BatesSettings,
+        replace: bool,
+    },
+    /// Remove the marks of a kind from `pages` alone.
+    RemoveMarksOnPages {
+        pages: Vec<usize>,
+        kind: MarkKind,
+    },
     /// Remove every mark of a kind from every page.
     RemoveMarks {
         kind: MarkKind,
@@ -632,6 +684,24 @@ pub enum Edit {
         rect: Option<[f64; 4]>,
         name: String,
         bytes: Arc<Vec<u8>>,
+    },
+    /// Draw a shape as page content, in front of everything else. Its coordinates are in display
+    /// space, as [`Edit::AddText`]'s are. It is an added item: [`Edit::UpdateContent`],
+    /// [`Edit::DeleteContent`], [`Edit::MoveObjects`] and the others work on it too.
+    AddShape {
+        page: usize,
+        shape: pdfcraft_edit::PageShape,
+    },
+    /// Replace the shape at `index` among the page's added items.
+    UpdateShape {
+        page: usize,
+        index: usize,
+        shape: pdfcraft_edit::PageShape,
+    },
+    /// Delete the shape at `index` among the page's added items.
+    DeleteShape {
+        page: usize,
+        index: usize,
     },
     /// Move, resize, retype or reformat an added item (`index` among the page's added items).
     UpdateContent {

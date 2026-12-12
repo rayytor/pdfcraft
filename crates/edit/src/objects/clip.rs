@@ -41,6 +41,39 @@ pub struct CopiedObjects {
     pub rect: [f64; 4],
     /// The objects as [`editable_objects`] listed them, in inventory order.
     pub objects: Vec<EditableObject>,
+    /// The added shapes among them, which a paste adds as shapes again, so that they stay
+    /// editable. `content` doesn't draw them.
+    pub shapes: Vec<CopiedShape>,
+}
+
+/// An added shape copied with other objects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopiedShape {
+    /// In the display space of the page it came from.
+    pub shape: crate::PageShape,
+    /// That page's matrix from display space to user space.
+    pub view: [f64; 6],
+    /// Whether it lies behind the other copied objects rather than in front of them.
+    pub behind: bool,
+}
+
+impl CopiedShape {
+    /// The shape on a page with the matrix `view`, moved by `offset` in user space: upright there
+    /// as it was in user space, whatever the two pages' rotations.
+    fn on(&self, view: [f64; 6], offset: [f64; 2]) -> Result<crate::PageShape, EditError> {
+        let back = Matrix(view).invert().ok_or_else(|| EditError::Invalid("the page's view matrix is degenerate".into()))?;
+        let m = Matrix(self.view).then(&Matrix::translate(offset[0], offset[1])).then(&back);
+        let centre = |s: &crate::PageShape| {
+            let r = s.unrotated_bounds();
+            ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        };
+        let [a, b, ..] = m.0;
+        let scaled = self.shape.clone().scaled(a.hypot(b));
+        let (from, to) = (centre(&scaled), m.apply(centre(&self.shape).0, centre(&self.shape).1));
+        let moved = scaled.translated(to.0 - from.0, to.1 - from.1);
+        let turned = b.atan2(a).to_degrees();
+        Ok(crate::PageShape { rotation: if turned.abs() < 1e-6 { moved.rotation } else { (moved.rotation + turned).rem_euclid(360.0) }, ..moved })
+    }
 }
 
 impl CopiedObjects {
@@ -97,8 +130,11 @@ fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, 
     keep.extend(crate::images::image_ops(doc, page, &indexes(ObjectKind::Image))?);
     // Added content owns its stream: everything that stream paints is the item.
     let added = crate::added_on(doc, page);
+    let shape_of = |i: usize| added.get(i).and_then(|a| if let crate::Content::Shape(s) = &a.content { Some((a.obj, s.clone())) } else { None });
+    let shapes: Vec<_> = indexes(ObjectKind::Added).into_iter().filter_map(shape_of).collect();
     let owned = indexes(ObjectKind::Added)
         .into_iter()
+        .filter(|i| shape_of(*i).is_none())
         .map(|i| {
             added.get(i).map(|a| a.obj).ok_or_else(|| EditError::Invalid("a selected added item no longer exists; select the objects again".into()))
         })
@@ -115,14 +151,23 @@ fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, 
     let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
-    let drawn = replay(&ops, &keep, &shows, spans)?;
+    let drawn = if keep.is_empty() && !shapes.is_empty() { Vec::new() } else { replay(&ops, &keep, &shows, spans)? };
+    let view = p.view_matrix(doc);
+    let first = keep.first().and_then(|i| ops.get(*i)).map(|op| pieces.pieces_of(op).0);
+    let shapes = shapes
+        .into_iter()
+        .map(|(obj, shape)| {
+            let stream = streams.iter().position(|s| s.entry.as_ref() == Some(obj));
+            CopiedShape { shape, view, behind: stream < first }
+        })
+        .collect();
     let rect = objects
         .iter()
         .map(|o| o.rect)
         .chain(paths.iter().map(|(_, r)| *r))
         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
         .unwrap_or_default();
-    Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects })
+    Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects, shapes })
 }
 
 /// Whether `op` paints (rather than sets state or builds a path).
@@ -286,6 +331,28 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     {
         return Err(EditError::Invalid("the paste position is out of range".into()));
     }
+    if copied.shapes.is_empty() {
+        return paste_content(doc, page, copied, offset);
+    }
+    let view = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?.view_matrix(doc);
+    let mut work = doc.clone();
+    let add = |work: &mut Document, behind: bool| -> Result<(), EditError> {
+        for shape in copied.shapes.iter().filter(|s| s.behind == behind) {
+            crate::add_content(work, page, &crate::Content::Shape(shape.on(view, offset)?))?;
+        }
+        Ok(())
+    };
+    add(&mut work, true)?;
+    if !copied.content.is_empty() {
+        paste_content(&mut work, page, copied, offset)?;
+    }
+    add(&mut work, false)?;
+    *doc = work;
+    Ok(())
+}
+
+/// [`paste_objects`] without the shapes.
+fn paste_content(doc: &mut Document, page: usize, copied: &CopiedObjects, offset: [f64; 2]) -> Result<(), EditError> {
     let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     crate::check_on_top(doc, &p)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();

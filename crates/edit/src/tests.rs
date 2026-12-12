@@ -77,7 +77,7 @@ fn streams(doc: &Document, page: usize) -> Vec<String> {
 }
 
 fn cx() -> Context {
-    Context { date: (2026, 10, 1) }
+    Context { date: (2026, 10, 1), filename: None }
 }
 
 #[test]

@@ -460,6 +460,19 @@ pub enum ArrangeOrder {
     SendBackward,
 }
 
+/// Vector shape used to clip a page image ([`ImageChange::ClipShape`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipShape {
+    /// Axis-aligned rectangle `[x0, y0, x1, y1]` in user space.
+    Rect([f64; 4]),
+    /// Ellipse inscribed in `[x0, y0, x1, y1]` (4-segment cubic Bézier oval).
+    Ellipse([f64; 4]),
+    /// Rounded rectangle inscribed in `rect` with corner radius `radius`.
+    RoundedRect { rect: [f64; 4], radius: f64 },
+    /// Closed polygon defined by user-space vertices (at least 3 points).
+    Polygon(Vec<[f64; 2]>),
+}
+
 /// What to do with an image.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageChange {
@@ -469,6 +482,10 @@ pub enum ImageChange {
     /// inside its own scope so a later move or resize carries it along. The pixels stay where
     /// they are; nothing is scaled.
     Crop([f64; 4]),
+    /// Clip the image to a vector shape (`W n` inside `q ... Q`), removable by [`ImageChange::RemoveCrop`].
+    ClipShape(ClipShape),
+    /// Set the image's opacity (`0.0..=1.0`) via an `/ExtGState` `/ca` & `/CA` resource.
+    SetOpacity(f64),
     /// Draw this image XObject instead, in the same place.
     Replace(ObjRef),
     Delete,
@@ -1674,6 +1691,12 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
         ImageChange::Crop(keep) => {
             return crop_image_impl(doc, &p, &all, &img, *keep);
         }
+        ImageChange::ClipShape(shape) => {
+            return clip_shape_impl(doc, &p, &all, &img, shape);
+        }
+        ImageChange::SetOpacity(opacity) => {
+            return set_image_opacity_impl(doc, &p, &all, &img, *opacity);
+        }
         ImageChange::Ungroup => {
             if !img.is_form {
                 return Err(EditError::Invalid("only grouped Form artwork can be ungrouped".into()));
@@ -1883,6 +1906,257 @@ fn crop_image_impl(
             (out, false)
         } else if start != end && index == insert_at {
             // Inside the scope's `q`, before whatever it draws (in place of its old crop).
+            (clip.clone(), !old_crops.iter().any(|r| r.contains(&index)))
+        } else if old_crops.iter().any(|r| r.contains(&index)) {
+            (Vec::new(), false)
+        } else {
+            (Vec::new(), true)
+        }
+    });
+    let contents = crate::text::rewritten_contents(doc, streams, changed)?;
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
+/// Find or allocate an `/ExtGState` resource on `page` with `/CA` and `/ca` set to `opacity`.
+fn ensure_opacity_gstate(doc: &Document, page: &pdfcraft_model::Page, opacity: f64) -> Result<(String, Dict), EditError> {
+    let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut gs_table = res.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
+    // Reuse an existing simple opacity ExtGState when ca and CA match closely.
+    for (name, val) in gs_table.iter() {
+        if let Some(d) = doc.resolve(val).as_dict()
+            && d.len() <= 3
+            && d.get(b"SMask").is_none()
+            && d.get(b"BM").is_none()
+            && let (Some(ca), Some(ca_s)) = (d.get(b"ca").and_then(Object::as_f64), d.get(b"CA").and_then(Object::as_f64))
+            && (ca - opacity).abs() < 1e-4
+            && (ca_s - opacity).abs() < 1e-4
+        {
+            return Ok((String::from_utf8_lossy(name).into_owned(), res));
+        }
+    }
+    let millis = (opacity * 1000.0).round() as i64;
+    let base = if millis % 10 == 0 { format!("PCGS{}", millis / 10) } else { format!("PCGSm{millis}") };
+    let name = if !gs_table.contains(base.as_bytes()) {
+        base
+    } else {
+        (1..=gs_table.len().saturating_add(1))
+            .map(|k| format!("{base}_{k}"))
+            .find(|n| !gs_table.contains(n.as_bytes()))
+            .ok_or_else(|| EditError::Invalid("the page has too many graphics states".into()))?
+    };
+    let mut gs = Dict::new();
+    gs.set(b"Type".to_vec(), Object::name("ExtGState"));
+    gs.set(b"CA".to_vec(), Object::Real(opacity));
+    gs.set(b"ca".to_vec(), Object::Real(opacity));
+    gs_table.set(name.as_bytes().to_vec(), Object::Dict(gs));
+    res.set(b"ExtGState".to_vec(), Object::Dict(gs_table));
+    Ok((name, res))
+}
+
+fn opacity_marker() -> Op {
+    Op::new("MP", vec![Object::Name(b"PdfCraftImageOpacity".to_vec())])
+}
+
+fn app_opacity_ranges(ops: &[Op], start: usize, target: usize) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    for (index, op) in ops.iter().enumerate().take(target).skip(start) {
+        if op.is("MP") && op.name(0) == Some(b"PdfCraftImageOpacity") && ops.get(index.saturating_add(1)).is_some_and(|o| o.is("gs")) {
+            ranges.push(index..index.saturating_add(2));
+        }
+    }
+    ranges
+}
+
+/// Apply opacity `0.0..=1.0` to an image (or grouped Form) via `/ExtGState` `/ca` & `/CA` inside
+/// its private `q ... Q` scope.
+fn set_image_opacity_impl(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    streams: &[ContentStream],
+    image: &PageImage,
+    opacity: f64,
+) -> Result<(), EditError> {
+    if !(opacity.is_finite() && (0.0..=1.0).contains(&opacity)) {
+        return Err(EditError::Invalid("image opacity must be a finite number between 0 and 1".into()));
+    }
+    let pieces = joined(streams);
+    let ops = pieces.parse().ops;
+    let target = image.op;
+    if !ops.get(target).is_some_and(|op| op.is("Do")) {
+        return Err(EditError::Invalid("the image operation is missing".into()));
+    }
+    let hidden = crate::text::first_op_after_damage(streams, &pieces, &ops);
+    // Set right before the `Do`, so a graphics state the page sets earlier in the scope can't
+    // override it. A scope that paints nothing else restores the state after it.
+    let own_scope = image_scopes(&ops, target, "made transparent", hidden)?.outermost;
+    let (gs_name, res) = ensure_opacity_gstate(doc, page, opacity)?;
+    let old_opacity = own_scope.map(|(start, _, _)| app_opacity_ranges(&ops, start, target)).unwrap_or_default();
+    let changed = crate::text::splice(&pieces, &ops, |index| {
+        if index == target {
+            let mut out = vec![opacity_marker(), Op::new("gs", vec![Object::name(&gs_name)])];
+            out.extend(ops.get(index).cloned());
+            if own_scope.is_none() {
+                out.insert(0, Op::new("q", vec![]));
+                out.push(Op::new("Q", vec![]));
+            }
+            (out, false)
+        } else {
+            (Vec::new(), !old_opacity.iter().any(|r| r.contains(&index)))
+        }
+    });
+    let contents = crate::text::rewritten_contents(doc, streams, changed)?;
+    doc.update_dict(page.obj, |d| {
+        d.set(b"Contents".to_vec(), contents);
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+    })?;
+    Ok(())
+}
+
+/// Apply a vector clipping path (`ClipShape`) around an image inside its private `q ... Q` scope,
+/// marked with `/PdfCraftImageCrop MP` so [`ImageChange::RemoveCrop`] cleanly removes it.
+fn clip_shape_impl(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    streams: &[ContentStream],
+    image: &PageImage,
+    shape: &ClipShape,
+) -> Result<(), EditError> {
+    if let ClipShape::Rect(rect) = shape {
+        return crop_image_impl(doc, page, streams, image, *rect);
+    }
+    if image.is_form {
+        return Err(EditError::Invalid("clipping grouped Form artwork is not supported".into()));
+    }
+    let check_rect = |r: [f64; 4]| -> Result<[f64; 4], EditError> {
+        if !r.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+            return Err(EditError::Invalid("the clip shape box must be finite and no larger than 1e12".into()));
+        }
+        let n = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        if n[2] - n[0] < 1e-6 || n[3] - n[1] < 1e-6 {
+            return Err(EditError::Invalid("the clip shape has no area".into()));
+        }
+        if intersection(image.rect, n).is_none() {
+            return Err(EditError::Invalid("the clip shape does not intersect the image".into()));
+        }
+        Ok(n)
+    };
+
+    let pieces = joined(streams);
+    let ops = pieces.parse().ops;
+    let target = image.op;
+    if !ops.get(target).is_some_and(|op| op.is("Do")) {
+        return Err(EditError::Invalid("the image operation could not be located".into()));
+    }
+    let (start, end, placement) = image_scopes(&ops, target, "cropped", crate::text::first_op_after_damage(streams, &pieces, &ops))?
+        .transform_scope(target)
+        .unwrap_or((target, target, Matrix(image.draw_matrix)));
+    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("the image has no area".into()))?;
+    let map_pt = |x: f64, y: f64| -> Result<(f64, f64), EditError> {
+        let (lx, ly) = inverse.apply(x, y);
+        if lx.is_finite() && ly.is_finite() && lx.abs() <= 1e12 && ly.abs() <= 1e12 {
+            Ok((lx, ly))
+        } else {
+            Err(EditError::Invalid("the clip shape is too large for the image's placement".into()))
+        }
+    };
+    let move_to = |out: &mut Vec<Op>, x: f64, y: f64| -> Result<(), EditError> {
+        let (lx, ly) = map_pt(x, y)?;
+        out.push(Op::new("m", vec![Object::Real(lx), Object::Real(ly)]));
+        Ok(())
+    };
+    let line_to = |out: &mut Vec<Op>, x: f64, y: f64| -> Result<(), EditError> {
+        let (lx, ly) = map_pt(x, y)?;
+        out.push(Op::new("l", vec![Object::Real(lx), Object::Real(ly)]));
+        Ok(())
+    };
+    let curve_to = |out: &mut Vec<Op>, p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)| -> Result<(), EditError> {
+        let (x1, y1) = map_pt(p1.0, p1.1)?;
+        let (x2, y2) = map_pt(p2.0, p2.1)?;
+        let (x3, y3) = map_pt(p3.0, p3.1)?;
+        out.push(Op::new("c", vec![Object::Real(x1), Object::Real(y1), Object::Real(x2), Object::Real(y2), Object::Real(x3), Object::Real(y3)]));
+        Ok(())
+    };
+
+    let mut clip = vec![crop_marker()];
+    match shape {
+        ClipShape::Rect(_) => {}
+        ClipShape::Ellipse(rect) => {
+            let [x0, y0, x1, y1] = check_rect(*rect)?;
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (rx, ry) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+            let (kx, ky) = (rx * crate::added::shapes::KAPPA, ry * crate::added::shapes::KAPPA);
+            move_to(&mut clip, cx + rx, cy)?;
+            curve_to(&mut clip, (cx + rx, cy + ky), (cx + kx, cy + ry), (cx, cy + ry))?;
+            curve_to(&mut clip, (cx - kx, cy + ry), (cx - rx, cy + ky), (cx - rx, cy))?;
+            curve_to(&mut clip, (cx - rx, cy - ky), (cx - kx, cy - ry), (cx, cy - ry))?;
+            curve_to(&mut clip, (cx + kx, cy - ry), (cx + rx, cy - ky), (cx + rx, cy))?;
+            clip.push(Op::new("h", vec![]));
+        }
+        ClipShape::RoundedRect { rect, radius } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                return Err(EditError::Invalid("the rounded clip radius must be finite and non-negative".into()));
+            }
+            let [x0, y0, x1, y1] = check_rect(*rect)?;
+            let (w, h) = (x1 - x0, y1 - y0);
+            let rad = radius.clamp(0.0, (w / 2.0).min(h / 2.0));
+            if rad < 1e-4 {
+                move_to(&mut clip, x0, y0)?;
+                line_to(&mut clip, x1, y0)?;
+                line_to(&mut clip, x1, y1)?;
+                line_to(&mut clip, x0, y1)?;
+                clip.push(Op::new("h", vec![]));
+            } else {
+                let k = rad * crate::added::shapes::KAPPA;
+                move_to(&mut clip, x0 + rad, y0)?;
+                line_to(&mut clip, x1 - rad, y0)?;
+                curve_to(&mut clip, (x1 - rad + k, y0), (x1, y0 + rad - k), (x1, y0 + rad))?;
+                line_to(&mut clip, x1, y1 - rad)?;
+                curve_to(&mut clip, (x1, y1 - rad + k), (x1 - rad + k, y1), (x1 - rad, y1))?;
+                line_to(&mut clip, x0 + rad, y1)?;
+                curve_to(&mut clip, (x0 + rad - k, y1), (x0, y1 - rad + k), (x0, y1 - rad))?;
+                line_to(&mut clip, x0, y0 + rad)?;
+                curve_to(&mut clip, (x0, y0 + rad - k), (x0 + rad - k, y0), (x0 + rad, y0))?;
+                clip.push(Op::new("h", vec![]));
+            }
+        }
+        ClipShape::Polygon(points) => {
+            if points.len() < 3 || points.len() > 8192 || !points.iter().all(|p| p.iter().all(|v| v.is_finite() && v.abs() <= 1e12)) {
+                return Err(EditError::Invalid("polygon clip needs at least 3 finite vertices".into()));
+            }
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &[x, y] in points {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+            check_rect([min_x, min_y, max_x, max_y])?;
+            if let Some((first, rest)) = points.split_first() {
+                move_to(&mut clip, first[0], first[1])?;
+                for p in rest {
+                    line_to(&mut clip, p[0], p[1])?;
+                }
+                clip.push(Op::new("h", vec![]));
+            }
+        }
+    }
+    clip.push(Op::new("W", vec![]));
+    clip.push(Op::new("n", vec![]));
+
+    let old_crops = app_crop_ranges(&ops, start, target);
+    let insert_at = start.saturating_add(1);
+    let changed = crate::text::splice(&pieces, &ops, |index| {
+        if start == end && index == target {
+            let mut out = vec![Op::new("q", vec![])];
+            out.extend(clip.iter().cloned());
+            out.extend(ops.get(index).cloned());
+            out.push(Op::new("Q", vec![]));
+            (out, false)
+        } else if start != end && index == insert_at {
             (clip.clone(), !old_crops.iter().any(|r| r.contains(&index)))
         } else if old_crops.iter().any(|r| r.contains(&index)) {
             (Vec::new(), false)

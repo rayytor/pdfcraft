@@ -144,6 +144,8 @@ impl PdfCraftApp {
                     pdfcraft_engine::MarkKind::Watermark => tl!("watermark"),
                     pdfcraft_engine::MarkKind::Background => tl!("background"),
                     pdfcraft_engine::MarkKind::PrinterMarks => tl!("printer marks"),
+                    // No command of this window asks for them.
+                    pdfcraft_engine::MarkKind::Bates => "Bates",
                 };
                 crate::i18n::fmt(tl!("This document has no {kind} to change"), &[("kind", kind)])
             }

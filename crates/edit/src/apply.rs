@@ -1,14 +1,14 @@
 use pdfcraft_fonts::shaped_text::{is_thai, thai_refusal, thai_width};
 
 use super::marks::{
-    Background, Context, HeaderFooter, MarkKind, MarkText, Watermark, add_picture_resource, bates_start, expand, matrix_number, n, picture, rgb,
-    shrink_matrix,
+    Background, BatesSettings, Context, HeaderFooter, MarkKind, MarkText, Watermark, add_picture_resource, bates_start, expand, matrix_number, n,
+    picture, rgb, shrink_matrix,
 };
 use super::place::{
     END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, contents, free_font_name, isolation, page_fonts, page_list, place,
     place_inside_wrapper, stream_tag, undrawable, wrapper_role,
 };
-use super::{Document, EditError, Object, added, backdrop, helvetica_width};
+use super::{Dict, Document, EditError, Object, added, backdrop, helvetica_width};
 
 /// Commit one complete mark operation only after every selected page succeeds. The snapshot
 /// shares original bytes, cross-references, caches and unchanged objects; only the overlay table
@@ -46,6 +46,14 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     // Page numbers count up from start_number, so the last selected page needs the most room.
     // Refuse the whole run before drawing anything: headers applied to some pages and then a
     // failed page number would leave the document half changed.
+    // The settings' own file name goes before the context's.
+    let named = Context { filename: hf.filename.clone().or_else(|| cx.filename.clone()), ..cx.clone() };
+    let cx = &named;
+    if hf.text.iter().any(|t| t.contains("<<filename>>"))
+        && let Some(c) = cx.filename.as_deref().and_then(pdfcraft_fonts::shaped_text::first_undrawable_in_line)
+    {
+        return Err(undrawable(c));
+    }
     let last_number = u64::from(hf.start_number)
         .checked_add(pages.len().saturating_sub(1) as u64)
         .ok_or_else(|| EditError::Invalid("the header page numbers are too large".into()))?;
@@ -85,7 +93,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     let bates_of = |k: usize| bates0.checked_add(k as u64).ok_or_else(|| EditError::Invalid("the Bates numbers are too large".into()));
     // Every Thai line drawn on any page (a Bates prefix may join a template's Thai), for its fonts.
     let mut thai_lines = std::collections::BTreeSet::new();
-    if hf.text.iter().any(|t| t.chars().any(is_thai)) {
+    if hf.text.iter().chain(cx.filename.as_ref()).any(|t| t.chars().any(is_thai)) {
         for k in 0..pages.len() {
             let (number, bates) = (number_of(k)?, bates_of(k)?);
             thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
@@ -184,6 +192,12 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
     {
         return Err(EditError::Invalid("invalid watermark settings".into()));
     }
+    if !(wm.show_on_screen || wm.show_in_print) {
+        return Err(EditError::Invalid("show the watermark on screen, in print or both".into()));
+    }
+    if wm.tiled && !wm.tile_spacing.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err(EditError::Invalid("the gaps between the watermarks must be 0 or more".into()));
+    }
     if !wm.behind {
         for &i in pages {
             check_on_top(doc, &all[i])?;
@@ -193,6 +207,12 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         remove_marks(doc, pages, MarkKind::Watermark)?;
     }
     let opacity = wm.opacity.clamp(0.0, 1.0);
+    // Shown on screen only or in print only: an optional content group around the mark.
+    let layer = if wm.show_on_screen == wm.show_in_print { None } else { Some(watermark_layer(doc, wm.show_on_screen)?) };
+    let (layer_open, layer_close) = match layer {
+        Some(r) => (format!("/OC /{} BDC\n", layer_name(r)), "EMC\n"),
+        None => (String::new(), ""),
+    };
     let lines: Vec<&str> = text.lines().collect();
     let thai = if wm.source.is_none() { MarkText::new(doc, &page_list(doc), pages, lines.iter().copied())? } else { MarkText::default() };
     for &i in pages {
@@ -201,56 +221,326 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         if let Some(src) = &wm.source {
             let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc));
             content.push_str(&format!("/PCGS{} gs\n", (opacity * 100.0).round() as i64));
-            content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, wm.offset));
+            content.push_str(&layer_open);
+            if wm.tiled {
+                let scale = if wm.scale.is_finite() && wm.scale > 0.0 { wm.scale } else { 1.0 };
+                let k = (w / src.size.0.max(0.01)).min(h / src.size.1.max(0.01)) * scale;
+                for at in tiles((w, h), (src.size.0 * k, src.size.1 * k), wm)? {
+                    content.push_str("q\n");
+                    content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, at));
+                    content.push_str("Q\n");
+                }
+            } else {
+                content.push_str(&picture(src, (w, h), wm.scale, wm.rotation, wm.offset));
+            }
+            content.push_str(layer_close);
             content.push_str(END);
             add_resources(doc, &page, Some(opacity), None)?;
             add_picture_resource(doc, &page_list(doc)[i].clone(), src)?;
+            if let Some(r) = layer {
+                add_layer_resource(doc, &page_list(doc)[i].clone(), r)?;
+            }
             let page = &page_list(doc)[i];
             place(doc, page, MarkKind::Watermark, content.into_bytes(), wm.behind)?;
             continue;
         }
         let widest = lines.iter().map(|l| thai_width(l, 1.0, helvetica_width)).fold(0.0, f64::max).max(0.01);
-        let size = if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * 0.5 / widest).clamp(6.0, 300.0) };
+        let size =
+            if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * if wm.tiled { 0.1 } else { 0.5 } / widest).clamp(6.0, 300.0) };
         let (s, c) = wm.rotation.to_radians().sin_cos();
-        let (cx, cy) = (w / 2.0 + wm.offset[0], h / 2.0 + wm.offset[1]);
-        let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
-        content.extend(
-            format!(
-                "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n",
-                (opacity * 100.0).round() as i64,
-                n(c),
-                n(s),
-                n(-s),
-                n(c),
-                n(cx),
-                n(cy),
-                n(size),
-                rgb(wm.color)
-            )
-            .bytes(),
-        );
         let line_h = size * 1.15;
         let total = line_h * (lines.len() as f64 - 1.0);
-        let mut current = None;
-        for (li, line) in lines.iter().enumerate() {
-            let tw = thai_width(line, size, helvetica_width);
-            thai.show(
-                &mut content,
-                line,
-                -tw / 2.0,
-                total / 2.0 - li as f64 * line_h - size * 0.35,
-                size,
-                "PCHelv",
-                |s| helvetica_width(s, size),
-                &mut current,
+        let places = if wm.tiled { tiles((w, h), (widest * size, total + size), wm)? } else { vec![wm.offset] };
+        let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
+        content.extend(format!("/PCGS{} gs\n{layer_open}", (opacity * 100.0).round() as i64).bytes());
+        for at in &places {
+            let (cx, cy) = (w / 2.0 + at[0], h / 2.0 + at[1]);
+            if wm.tiled {
+                content.extend_from_slice(b"q\n");
+            }
+            content.extend(
+                format!("{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n", n(c), n(s), n(-s), n(c), n(cx), n(cy), n(size), rgb(wm.color)).bytes(),
             );
+            let mut current = None;
+            for (li, line) in lines.iter().enumerate() {
+                let tw = thai_width(line, size, helvetica_width);
+                thai.show(
+                    &mut content,
+                    line,
+                    -tw / 2.0,
+                    total / 2.0 - li as f64 * line_h - size * 0.35,
+                    size,
+                    "PCHelv",
+                    |s| helvetica_width(s, size),
+                    &mut current,
+                );
+            }
+            content.extend_from_slice(b"ET\n");
+            if wm.tiled {
+                content.extend_from_slice(b"Q\n");
+            }
         }
-        content.extend_from_slice(b"ET\n");
+        content.extend_from_slice(layer_close.as_bytes());
         content.extend_from_slice(END.as_bytes());
         add_resources(doc, &page, Some(opacity), None)?;
         thai.add_to(doc, &page_list(doc)[i])?;
+        if let Some(r) = layer {
+            add_layer_resource(doc, &page_list(doc)[i].clone(), r)?;
+        }
         let page = &page_list(doc)[i];
         place(doc, page, MarkKind::Watermark, content, wm.behind)?;
+    }
+    Ok(())
+}
+
+/// The most copies a tiled watermark draws on one page.
+const MAX_TILES: usize = 2_000;
+
+/// Where the copies of a tiled watermark go on a page of `size`: the offsets of their centres from
+/// the page's. `stamp` is one copy's width and height. The grid is turned with the watermark and
+/// covers the page to its corners; copies wholly off the page are left out.
+fn tiles(size: (f64, f64), stamp: (f64, f64), wm: &Watermark) -> Result<Vec<[f64; 2]>, EditError> {
+    let (w, h) = size;
+    let (dx, dy) = ((stamp.0 + wm.tile_spacing[0]).max(1.0), (stamp.1 + wm.tile_spacing[1]).max(1.0));
+    let (s, c) = wm.rotation.to_radians().sin_cos();
+    // Half of one copy's upright box, and how far from the page's centre a copy can still show.
+    let (hw, hh) = ((stamp.0 * c.abs() + stamp.1 * s.abs()) / 2.0, (stamp.0 * s.abs() + stamp.1 * c.abs()) / 2.0);
+    let reach = (w / 2.0 + hw).hypot(h / 2.0 + hh) + wm.offset[0].hypot(wm.offset[1]);
+    let (nx, ny) = ((reach / dx).ceil(), (reach / dy).ceil());
+    if !(nx.is_finite() && ny.is_finite()) || (2.0 * nx + 1.0) * (2.0 * ny + 1.0) > 1e6 {
+        return Err(EditError::Invalid("the watermarks are too small and too close together to repeat over the page".into()));
+    }
+    let (nx, ny) = (nx as i64, ny as i64);
+    let mut out = Vec::new();
+    for j in (-ny..=ny).rev() {
+        for i in -nx..=nx {
+            let (x, y) = (i as f64 * dx, j as f64 * dy);
+            let at = [x * c - y * s + wm.offset[0], x * s + y * c + wm.offset[1]];
+            if at[0].abs() < w / 2.0 + hw && at[1].abs() < h / 2.0 + hh {
+                out.push(at);
+            }
+        }
+    }
+    if out.len() > MAX_TILES {
+        return Err(EditError::Invalid("the watermarks are too small and too close together to repeat over the page".into()));
+    }
+    Ok(out)
+}
+
+/// The key that marks an optional content group as a watermark's.
+const LAYER_KEY: &[u8] = b"PCMark";
+
+fn layer_name(group: pdfcraft_cos::ObjRef) -> String {
+    format!("PCOC{}", group.num)
+}
+
+/// Whether `o` is a group [`watermark_layer`] made.
+fn is_watermark_layer(doc: &Document, o: &Object) -> bool {
+    doc.resolve(o).as_dict().is_some_and(|d| d.name(LAYER_KEY) == Some(MarkKind::Watermark.tag().as_bytes()))
+}
+
+/// The document's optional content properties, its catalog's copy.
+fn layer_properties(doc: &Document) -> Dict {
+    let catalog = doc.root().map(|r| doc.get(r));
+    catalog
+        .as_ref()
+        .and_then(|c| c.as_dict())
+        .and_then(|c| c.get(b"OCProperties"))
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict().cloned())
+        .unwrap_or_default()
+}
+
+fn list_of(doc: &Document, d: &Dict, key: &[u8]) -> Vec<Object> {
+    d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default()
+}
+
+/// The optional content group of a watermark shown on screen only (`screen`) or in print only:
+/// its `/Usage` says which, and the document's default configuration applies it when viewing and
+/// when printing (ISO 32000-2 § 8.11.4.4). One already there is used again.
+fn watermark_layer(doc: &mut Document, screen: bool) -> Result<pdfcraft_cos::ObjRef, EditError> {
+    let name = if screen { "Watermark (screen only)" } else { "Watermark (print only)" };
+    let mut properties = layer_properties(doc);
+    let mut groups = list_of(doc, &properties, b"OCGs");
+    let same = |o: &&Object| {
+        is_watermark_layer(doc, o)
+            && doc.resolve(o).as_dict().and_then(|d| d.get(b"Name").and_then(Object::as_string).map(|s| s.to_text())).as_deref() == Some(name)
+    };
+    if let Some(r) = groups.iter().find(same).and_then(Object::as_ref) {
+        return Ok(r);
+    }
+    let state = |on: bool| Object::name(if on { "ON" } else { "OFF" });
+    let one = |key: &[u8], value: Object| {
+        let mut d = Dict::new();
+        d.set(key.to_vec(), value);
+        Object::Dict(d)
+    };
+    let mut usage = Dict::new();
+    usage.set(b"View".to_vec(), one(b"ViewState", state(screen)));
+    usage.set(b"Print".to_vec(), one(b"PrintState", state(!screen)));
+    let mut group = Dict::new();
+    group.set(b"Type".to_vec(), Object::name("OCG"));
+    group.set(b"Name".to_vec(), pdfcraft_cos::PdfString::text(name));
+    group.set(b"Usage".to_vec(), Object::Dict(usage));
+    group.set(LAYER_KEY.to_vec(), Object::name(MarkKind::Watermark.tag()));
+    let group = doc.add(Object::Dict(group));
+    groups.push(Object::Ref(group));
+    properties.set(b"OCGs".to_vec(), Object::Array(groups));
+    let mut config = properties.get(b"D").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let mut automatic = list_of(doc, &config, b"AS");
+    for event in ["View", "Print"] {
+        let mut apply = Dict::new();
+        apply.set(b"Event".to_vec(), Object::name(event));
+        apply.set(b"Category".to_vec(), Object::Array(vec![Object::name(event)]));
+        apply.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group)]));
+        automatic.push(Object::Dict(apply));
+    }
+    config.set(b"AS".to_vec(), Object::Array(automatic));
+    if !screen {
+        // For viewers that don't follow /Usage.
+        let mut off = list_of(doc, &config, b"OFF");
+        off.push(Object::Ref(group));
+        config.set(b"OFF".to_vec(), Object::Array(off));
+    }
+    properties.set(b"D".to_vec(), Object::Dict(config));
+    set_layer_properties(doc, Some(properties))?;
+    Ok(group)
+}
+
+fn set_layer_properties(doc: &mut Document, properties: Option<Dict>) -> Result<(), EditError> {
+    let root = doc.root().ok_or_else(|| EditError::Invalid("the document has no catalog".into()))?;
+    doc.update_dict(root, |d| match properties {
+        Some(p) => d.set(b"OCProperties".to_vec(), Object::Dict(p)),
+        None => {
+            d.remove(b"OCProperties");
+        }
+    })?;
+    Ok(())
+}
+
+/// Take the watermarks' optional content groups out of the document once no page has a watermark.
+fn drop_watermark_layers(doc: &mut Document) -> Result<(), EditError> {
+    let mut properties = layer_properties(doc);
+    let groups = list_of(doc, &properties, b"OCGs");
+    if !groups.iter().any(|o| is_watermark_layer(doc, o)) || marks_present(doc).contains(&MarkKind::Watermark) {
+        return Ok(());
+    }
+    let kept: Vec<Object> = groups.into_iter().filter(|o| !is_watermark_layer(doc, o)).collect();
+    if kept.is_empty() {
+        return set_layer_properties(doc, None);
+    }
+    properties.set(b"OCGs".to_vec(), Object::Array(kept));
+    let mut config = properties.get(b"D").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let mut automatic = list_of(doc, &config, b"AS");
+    automatic.retain(|a| !doc.resolve(a).as_dict().is_some_and(|d| list_of(doc, d, b"OCGs").iter().any(|o| is_watermark_layer(doc, o))));
+    let mut off = list_of(doc, &config, b"OFF");
+    off.retain(|o| !is_watermark_layer(doc, o));
+    for (key, list) in [(&b"AS"[..], automatic), (b"OFF", off)] {
+        if list.is_empty() {
+            config.remove(key);
+        } else {
+            config.set(key.to_vec(), Object::Array(list));
+        }
+    }
+    properties.set(b"D".to_vec(), Object::Dict(config));
+    set_layer_properties(doc, Some(properties))
+}
+
+/// Name the optional content group `group` in `page`'s own `/Properties` resources.
+fn add_layer_resource(doc: &mut Document, page: &pdfcraft_model::Page, group: pdfcraft_cos::ObjRef) -> Result<(), EditError> {
+    let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut names = res.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    names.set(layer_name(group).into_bytes(), Object::Ref(group));
+    res.set(b"Properties".to_vec(), Object::Dict(names));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(())
+}
+
+/// Number `pages` (0-based, in the order given) with Bates numbers, a mark of their own beside any
+/// header and footer. With `replace`, Bates numbers already on those pages are removed first. The
+/// whole call is atomic: on error, the document is unchanged.
+pub fn add_bates(doc: &mut Document, pages: &[usize], settings: &BatesSettings, replace: bool) -> Result<(), EditError> {
+    apply_mark_transaction(doc, |staged| add_bates_in_place(staged, pages, settings, replace))
+}
+
+fn add_bates_in_place(doc: &mut Document, pages: &[usize], bates: &BatesSettings, replace: bool) -> Result<(), EditError> {
+    let all = page_list(doc);
+    check(pages, all.len())?;
+    if bates.slot > 5 {
+        return Err(EditError::Invalid("the Bates number's place must be one of the six places on the page".into()));
+    }
+    if !(3..=15).contains(&bates.digits) {
+        return Err(EditError::Invalid("a Bates number has 3 to 15 digits".into()));
+    }
+    if bates.start < 0 {
+        return Err(EditError::Invalid("the first Bates number must be 0 or more".into()));
+    }
+    let size = bates.font_size;
+    if !(size.is_finite() && size > 0.0 && size <= 200.0 && bates.angle.is_finite() && bates.margins.iter().all(|m| m.is_finite() && *m >= 0.0)) {
+        return Err(EditError::Invalid("invalid font size, margins or angle".into()));
+    }
+    for text in [&bates.prefix, &bates.suffix] {
+        if let Some(why) = thai_refusal(text) {
+            return Err(EditError::Invalid(why));
+        }
+        if let Some(c) = pdfcraft_fonts::shaped_text::first_undrawable_in_line(text) {
+            return Err(undrawable(c));
+        }
+    }
+    for &i in pages {
+        check_on_top(doc, &all[i])?;
+    }
+    if replace {
+        remove_marks(doc, pages, MarkKind::Bates)?;
+    }
+    let texts: Vec<String> = (0..pages.len()).map(|k| bates.text(k)).collect();
+    let thai = MarkText::new(doc, &page_list(doc), pages, texts.iter().map(String::as_str))?;
+    let face = |s: &str, size: f64| bates.font.width(s, size, false, false);
+    let preferred = match bates.font {
+        added::Family::Helvetica => "PCHelv",
+        added::Family::Times => "PCTimes",
+        added::Family::Courier => "PCCour",
+    };
+    let base = bates.font.base_font(false, false);
+    let (s, c) = bates.angle.to_radians().sin_cos();
+    for (&i, text) in pages.iter().zip(&texts) {
+        let page = page_list(doc)[i].clone();
+        let (w, h) = page.display_size(doc);
+        let resource = free_font_name(doc, &page_fonts(doc, &page), preferred, base);
+        let [top, bottom, left, right] = bates.margins;
+        // The number's box, from its baseline to its capitals' height, and that box turned.
+        let (tw, th) = (thai_width(text, size, face), size * 0.8);
+        let (bw, bh) = (tw * c.abs() + th * s.abs(), tw * s.abs() + th * c.abs());
+        let cx = match bates.slot % 3 {
+            0 => left + bw / 2.0,
+            1 => w / 2.0,
+            _ => w - right - bw / 2.0,
+        };
+        let cy = if bates.slot < 3 { h - top - bh / 2.0 } else { bottom + bh / 2.0 };
+        let mut content = begin(MarkKind::Bates, "Header", page.view_matrix(doc)).into_bytes();
+        content.extend(
+            format!(
+                "{} {} {} {} {} {} cm\nBT\n/{resource} {} Tf\n{}\n",
+                matrix_number(c),
+                matrix_number(s),
+                matrix_number(-s),
+                matrix_number(c),
+                n(cx),
+                n(cy),
+                n(size),
+                rgb(bates.color)
+            )
+            .bytes(),
+        );
+        thai.show(&mut content, text, -tw / 2.0, -th / 2.0, size, &resource, |s| face(s, size), &mut None);
+        content.extend_from_slice(b"ET\n");
+        content.extend_from_slice(END.as_bytes());
+        if !page_fonts(doc, &page).contains(resource.as_bytes()) {
+            add_page_resources(doc, &page, None, &[(resource.into_bytes(), base)])?;
+        }
+        thai.add_to(doc, &page_list(doc)[i])?;
+        let page = &page_list(doc)[i];
+        place(doc, page, MarkKind::Bates, content, false)?;
     }
     Ok(())
 }
@@ -352,6 +642,9 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
         if before != kept.len() {
             doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept)))?;
         }
+    }
+    if kind == MarkKind::Watermark && removed > 0 {
+        drop_watermark_layers(doc)?;
     }
     Ok(removed)
 }

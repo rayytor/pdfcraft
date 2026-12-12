@@ -365,6 +365,22 @@ impl Document {
         drawings.unwrap_or_default().into_iter().map(|d| d.rect).collect()
     }
 
+    /// The pages (from 0) that show nothing: no visible text, picture, drawn line or fill, and no
+    /// visible comment or form field. A background colour, paint in the background's own colour,
+    /// links and invisible (OCR) text don't count. A scanned page is a picture, so it never
+    /// counts as blank, and neither does a page whose content can't all be read.
+    pub fn detect_blank_pages(&self) -> Vec<usize> {
+        let Some(e) = &self.editor else { return Vec::new() };
+        (0..self.info.pages.len()).filter(|page| pdfcraft_edit::page_is_blank(&e.cos, *page).unwrap_or(false)).collect()
+    }
+
+    /// The box `[x0, y0, x1, y1]` (PDF user space) of everything visible `page` (from 0) draws:
+    /// its text, pictures, drawn shapes and added items, for cropping its white margins away.
+    /// Comments are not counted. `None` when it draws nothing or can't be read.
+    pub fn content_bounds(&self, page: usize) -> Option<[f64; 4]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::content_bounds(&e.cos, page).ok().flatten())
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {

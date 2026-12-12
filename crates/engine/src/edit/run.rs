@@ -14,6 +14,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MovePages { .. }
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
+        | Edit::SwapPages { .. }
+        | Edit::InterleavePages { .. }
         | Edit::DuplicatePages { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
@@ -106,7 +108,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("removing the encryption, which PDF/A forbids"))
             }
         }
-        Edit::PushToNextPageAuto { .. } => {
+        // Both change what the pages hold, and splitting adds pages.
+        Edit::PushToNextPageAuto { .. } | Edit::ResizePages { .. } | Edit::SplitPage { .. } => {
             if !p.modify() {
                 Err(EditError::NotPermitted("changes to the document"))
             } else if !p.assemble() {
@@ -126,6 +129,12 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
+        | Edit::AddBates { .. }
+        | Edit::RemoveMarksOnPages { .. }
+        | Edit::AddShape { .. }
+        | Edit::UpdateShape { .. }
+        | Edit::DeleteShape { .. }
+        | Edit::ArrangeObject { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteDrawing { .. }
@@ -286,6 +295,8 @@ pub(crate) struct EditCtx {
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
     /// The fonts the edit's paragraph rewrites used for letters a paragraph's font lacked.
     pub(crate) font_substitutes: Vec<crate::FontNotice>,
+    /// The document's file name, for a header's `<<filename>>`.
+    pub(crate) filename: Option<String>,
     /// Preferred installed fallback font family from the session.
     pub(crate) fallback_font: Option<String>,
 }
@@ -342,6 +353,7 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             font_substitutes: Vec::new(),
+            filename: None,
             fallback_font: None,
         }
     }
@@ -424,6 +436,8 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             pdfcraft_edit::ImageChange::Replace(embed_image(doc, name, bytes)?.0)
         }
         ImageEdit::Crop(keep) => pdfcraft_edit::ImageChange::Crop(*keep),
+        ImageEdit::ClipShape(shape) => pdfcraft_edit::ImageChange::ClipShape(shape.clone()),
+        ImageEdit::SetOpacity(opacity) => pdfcraft_edit::ImageChange::SetOpacity(*opacity),
         ImageEdit::Delete => pdfcraft_edit::ImageChange::Delete,
         ImageEdit::Arrange(order) => pdfcraft_edit::ImageChange::Arrange(*order),
         ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
@@ -458,7 +472,15 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             if !((b.abs() < 1e-5 && c.abs() < 1e-5) || (a.abs() < 1e-5 && d.abs() < 1e-5)));
         let should_promote = has_active_crop
             || non_axis_transform
-            || matches!(change, ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete);
+            || matches!(
+                change,
+                ImageEdit::Crop(_)
+                    | ImageEdit::ClipShape(_)
+                    | ImageEdit::RemoveCrop
+                    | ImageEdit::RotateBy(_)
+                    | ImageEdit::Arrange(_)
+                    | ImageEdit::Delete
+            );
 
         if should_promote {
             doc.update_dict(added_item.obj, |d| {
@@ -528,7 +550,17 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 ai.image = new_image;
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete | ImageEdit::Ungroup => {
+            ImageEdit::SetOpacity(opacity) => {
+                ai.opacity = Some(*opacity);
+                pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
+            }
+            ImageEdit::Crop(_)
+            | ImageEdit::ClipShape(_)
+            | ImageEdit::RemoveCrop
+            | ImageEdit::RotateBy(_)
+            | ImageEdit::Arrange(_)
+            | ImageEdit::Delete
+            | ImageEdit::Ungroup => {
                 pdfcraft_edit::change_image(doc, page, index, &c)?;
             }
         }
@@ -578,6 +610,62 @@ fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> 
     Ok(())
 }
 
+/// [`Edit::InterleavePages`].
+fn interleave_pages(
+    doc: &mut pdfcraft_cos::Document,
+    name: &str,
+    bytes: &Arc<Vec<u8>>,
+    reverse_second: bool,
+    cx: &mut EditCtx,
+) -> Result<(), EditError> {
+    let src = crate::sources::open_source_into(name, bytes, doc)?;
+    let outcome = pdfcraft_organize::interleave_pages(doc, &src, reverse_second, pdfcraft_organize::FieldConflicts::Rename)?;
+    cx.renamed_fields = outcome.renamed_fields;
+    invalidate_form_script_snapshot(cx);
+    Ok(())
+}
+
+/// [`Edit::ResizePages`]: the boxes, the content and the comments, then the added items.
+fn resize_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], width: f64, height: f64, scale_content: bool) -> Result<(), EditError> {
+    let before: Vec<_> = pdfcraft_model::pages(doc).iter().map(|p| p.view_matrix(doc)).collect();
+    for (page, map) in pdfcraft_organize::resize_pages(doc, pages, width, height, scale_content)? {
+        if let Some(view) = before.get(page) {
+            pdfcraft_edit::refit_added(doc, page, *view, map, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`Edit::SplitPage`]: the parts, then in each its added items and what lies on the others.
+fn split_page(doc: &mut pdfcraft_cos::Document, page: usize, vertical_cuts: &[f64], horizontal_cuts: &[f64], cx: &EditCtx) -> Result<(), EditError> {
+    // As for DuplicatePages: the parts could not be checked against the marks.
+    if !cx.redaction_marks.is_empty() {
+        return Err(EditError::Invalid(
+            "a batch that applies redactions can't also split pages: the parts can't be checked against the marks; the document was not changed"
+                .into(),
+        ));
+    }
+    let view = pdfcraft_model::page(doc, page).ok_or(pdfcraft_edit::EditError::NoSuchPage(page))?.view_matrix(doc);
+    for (i, map) in pdfcraft_organize::split_page(doc, page, vertical_cuts, horizontal_cuts)?.into_iter().enumerate() {
+        let part = page.saturating_add(i);
+        pdfcraft_edit::refit_added(doc, part, view, map, true)?;
+        if let Some(p) = pdfcraft_model::page(doc, part) {
+            let shown = p.crop(doc);
+            pdfcraft_edit::drop_outside(doc, part, shown)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`Edit::DeleteShape`].
+fn delete_shape(doc: &mut pdfcraft_cos::Document, page: usize, index: usize) -> Result<(), EditError> {
+    let item = pdfcraft_edit::added_on(doc, page).into_iter().nth(index);
+    if !matches!(item.map(|a| a.content), Some(AddedContent::Shape(_))) {
+        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("that item is not a shape".into())));
+    }
+    Ok(pdfcraft_edit::delete_content(doc, page, index)?)
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -588,6 +676,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::InsertBlankPage { at, width, height } => {
             pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
         }
+        Edit::SwapPages { a, b } => pdfcraft_organize::swap_pages(doc, *a, *b)?,
+        Edit::InterleavePages { name, bytes, reverse_second } => interleave_pages(doc, name, bytes, *reverse_second, cx)?,
+        Edit::ResizePages { pages, width, height, scale_content } => resize_pages(doc, pages, *width, *height, *scale_content)?,
+        Edit::SplitPage { page, vertical_cuts, horizontal_cuts } => split_page(doc, *page, vertical_cuts, horizontal_cuts, cx)?,
         Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
             // A copy of a page cannot be tied back to the marks an earlier redaction of this edit
@@ -957,6 +1049,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::ArrangeObject { page, target, order } => pdfcraft_edit::arrange_object(doc, *page, *target, *order)?,
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::DeleteDrawing { page, index } => pdfcraft_edit::text::delete_drawing(doc, *page, *index)?,
         Edit::PushToNextPage { page } => {
@@ -1029,7 +1122,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::AddHeaderFooter { pages, settings, replace } => {
             let date = cx.today;
-            pdfcraft_edit::add_header_footer(doc, pages, settings, *replace, &pdfcraft_edit::Context { date })?;
+            pdfcraft_edit::add_header_footer(doc, pages, settings, *replace, &pdfcraft_edit::Context { date, filename: cx.filename.clone() })?;
         }
         Edit::AddWatermark { pages, settings, replace, file } => {
             let mut s = settings.clone();
@@ -1044,6 +1137,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 s.source = Some(mark_source(doc, f)?);
             }
             pdfcraft_edit::add_background(doc, pages, &s, *replace)?
+        }
+        Edit::AddBates { pages, settings, replace } => pdfcraft_edit::add_bates(doc, pages, settings, *replace)?,
+        Edit::RemoveMarksOnPages { pages, kind } => {
+            if pdfcraft_edit::remove_marks(doc, pages, *kind)? == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there is nothing to remove".into())));
+            }
         }
         Edit::RemoveMarks { kind } => {
             let n = pdfcraft_model::pages(doc).len();
@@ -1068,6 +1167,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Image(pdfcraft_edit::AddedImage::new(rect, image)))?;
         }
+        Edit::AddShape { page, shape } => {
+            pdfcraft_edit::add_content(doc, *page, &AddedContent::Shape(shape.clone()))?;
+        }
+        Edit::UpdateShape { page, index, shape } => pdfcraft_edit::update_content(doc, *page, *index, &AddedContent::Shape(shape.clone()))?,
+        Edit::DeleteShape { page, index } => delete_shape(doc, *page, *index)?,
         Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
         Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,
         Edit::ReplaceImage { page, index, name, bytes } => {
@@ -1080,7 +1184,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::PasteContent { page, content, file } => {
             let content = match content {
-                AddedContent::Text(_) => content.clone(),
+                AddedContent::Text(_) | AddedContent::Shape(_) => content.clone(),
                 AddedContent::Image(img) => {
                     let Some((name, bytes)) = file else {
                         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("a pasted image needs its picture".into())));

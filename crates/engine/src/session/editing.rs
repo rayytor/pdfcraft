@@ -165,6 +165,7 @@ impl Session {
         cx.highlight = highlight;
         cx.today = today;
         cx.fallback_font = fallback_font;
+        cx.filename = Some(doc.name.clone());
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
@@ -641,6 +642,11 @@ impl Session {
                     | Edit::AddImage { .. }
                     | Edit::UpdateContent { .. }
                     | Edit::DeleteContent { .. }
+                    | Edit::AddShape { .. }
+                    | Edit::UpdateShape { .. }
+                    | Edit::DeleteShape { .. }
+                    | Edit::ArrangeObject { .. }
+                    | Edit::PasteObjects { .. }
                     | Edit::ReplaceImage { .. }
                     | Edit::PasteContent { .. }
                     | Edit::EditPageImage { .. }
@@ -653,7 +659,9 @@ impl Session {
                     | Edit::AddWatermark { .. }
                     | Edit::AddBackground { .. }
                     | Edit::AddPrinterMarks { .. }
+                    | Edit::AddBates { .. }
                     | Edit::RemoveMarks { .. }
+                    | Edit::RemoveMarksOnPages { .. }
             )
         });
         (touches_added, touches_marks)
@@ -957,7 +965,7 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
         Vec::new()
     };
     // Pages whose own white backdrop Remove background couldn't turn back on.
-    if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background }) {
+    if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background } | Edit::RemoveMarksOnPages { kind: MarkKind::Background, .. }) {
         let pages = guard(|| pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
         if !pages.is_empty() {
             notices.push(EditNotice::BackdropsLeftOff { pages });

@@ -70,6 +70,7 @@ fn parse(doc: &Document, d: &Dict) -> Option<Content> {
         }
         b"Image" => {
             let crop = nums(doc, d.get(b"Crop"));
+            let opacity = d.get(b"Opacity").and_then(Object::as_f64).filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
             Some(Content::Image(AddedImage {
                 rect,
                 image: d.get(b"Image")?.as_ref()?,
@@ -77,8 +78,10 @@ fn parse(doc: &Document, d: &Dict) -> Option<Content> {
                 flip_h: matches!(d.get(b"FlipH"), Some(Object::Bool(true))),
                 flip_v: matches!(d.get(b"FlipV"), Some(Object::Bool(true))),
                 crop: crop.try_into().unwrap_or([0.0; 4]),
+                opacity,
             }))
         }
+        b"Shape" => super::shapes::parse_shape(doc, d).map(Content::Shape),
         _ => None,
     }
 }
@@ -141,6 +144,8 @@ fn scan_page(doc: &Document, pi: usize, page: &pdfcraft_model::Page, scan: &mut 
                 Some(MarkKind::Background)
             } else if tag == Some(&b"PrinterMarks"[..]) {
                 Some(MarkKind::PrinterMarks)
+            } else if tag == Some(&b"Bates"[..]) {
+                Some(MarkKind::Bates)
             } else {
                 None
             };
@@ -215,10 +220,18 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 return Err(crate::undrawable(c));
             }
         }
-        Content::Image(_) => {
+        Content::Image(i) => {
             if (r[2] - r[0]).abs() < 1.0 || (r[3] - r[1]).abs() < 1.0 {
                 return Err(EditError::Invalid("the image is too small".into()));
             }
+            if let Some(o) = i.opacity
+                && !(o.is_finite() && (0.0..=1.0).contains(&o))
+            {
+                return Err(EditError::Invalid("image opacity must be between 0 and 1".into()));
+            }
+        }
+        Content::Shape(shape) => {
+            super::shapes::validate_shape(shape)?;
         }
     }
     Ok(())
@@ -234,10 +247,11 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     // without the Arabic fonts of the version it replaces.
     let mut pres = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     if let Some(r) = obj {
-        drop_fonts(doc, &mut pres, &own_fonts(doc, r));
+        drop_own(doc, &mut pres, &own_names(doc, r));
     }
+    let shadings = pres.get(b"Shading").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let (content, res) = draw(doc, c, view, &taken, obj.is_some())?;
+    let (content, res) = draw(doc, c, view, &taken, &shadings, obj.is_some())?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -298,7 +312,7 @@ fn find(doc: &Document, page: usize, index: usize) -> Result<Added, EditError> {
 pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content) -> Result<(), EditError> {
     let a = find(doc, page, index)?;
     if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
-        return Err(EditError::Invalid("an item can't change between text and image".into()));
+        return Err(EditError::Invalid("an item can't change between text, image and shape".into()));
     }
     write(doc, page, c, Some(a.obj))?;
     Ok(())
@@ -309,14 +323,14 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
     let a = find(doc, page, index)?;
     let p = one_page(doc, page)?;
     let list: Vec<Object> = contents(doc, &p)?.into_iter().filter(|o| o.as_ref() != Some(a.obj)).collect();
-    let fonts = own_fonts(doc, a.obj);
-    // Only the page's own resources carry an item's fonts (`write` gives the page a copy).
+    let own = own_names(doc, a.obj);
+    // Only the page's own resources carry an item's fonts and gradients (`write` gives the page a copy).
     let res = match p.dict.get(b"Resources") {
-        Some(Object::Dict(d)) if !fonts.is_empty() => Some(d.clone()),
+        Some(Object::Dict(d)) if !own.is_empty() => Some(d.clone()),
         _ => None,
     };
     let res = res.map(|mut r| {
-        drop_fonts(doc, &mut r, &fonts);
+        drop_own(doc, &mut r, &own);
         r
     });
     doc.update_dict(p.obj, |d| {
@@ -325,6 +339,45 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
             d.set(b"Resources".to_vec(), Object::Dict(r));
         }
     })?;
+    Ok(())
+}
+
+/// After a change of `page`'s boxes: put its added items back where they belong. Each was placed
+/// by the page's matrix from before, `old_view`, and the page's content went through `map` (user
+/// space); both scale evenly and don't turn. With `trim`, items now wholly off the page go.
+pub fn refit_added(doc: &mut Document, page: usize, old_view: [f64; 6], map: [f64; 6], trim: bool) -> Result<(), EditError> {
+    use pdfcraft_content::Matrix;
+    let items = added_on(doc, page);
+    if items.is_empty() {
+        return Ok(());
+    }
+    let p = one_page(doc, page)?;
+    let back = Matrix(p.view_matrix(doc)).invert().ok_or_else(|| EditError::Invalid("the page's view matrix is degenerate".into()))?;
+    let [a, b, _, _, e, f] = Matrix(old_view).then(&Matrix(map)).then(&back).0;
+    let (w, h) = p.display_size(doc);
+    // Copies of a page may share its streams: each page rewrites its own.
+    let mut list = contents(doc, &p)?;
+    for o in &mut list {
+        if o.as_ref().is_some_and(|r| items.iter().any(|i| i.obj == r)) {
+            let own = (*doc.resolve(o)).clone();
+            *o = Object::Ref(doc.add(own));
+        }
+    }
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    for (index, item) in items.into_iter().enumerate().rev() {
+        let scaled = item.content.scaled(a.hypot(b));
+        let r = scaled.rect();
+        let moved = scaled.with_rect([r[0] + e, r[1] + f, r[2] + e, r[3] + f]);
+        let reach = match &moved {
+            Content::Text(t) => super::text_rect(t),
+            other => other.rect(),
+        };
+        if trim && (reach[0] >= w || reach[2] <= 0.0 || reach[1] >= h || reach[3] <= 0.0) {
+            delete_content(doc, page, index)?;
+        } else {
+            update_content(doc, page, index, &moved)?;
+        }
+    }
     Ok(())
 }
 
@@ -343,9 +396,10 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
     Ok(())
 }
 
-/// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
-/// names them so), so they go when the item is replaced or deleted.
-fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
+/// The Type 3 fonts an Arabic item's stream shows text with, and the gradient a shape is filled
+/// with. Each item has its own (`draw_shaped` and `draw_gradient` name them so), so they go when
+/// the item is replaced or deleted.
+fn own_names(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
     // The stream is one this writer put there, so its decode is bounded by the stream itself: the
     // page limit alone would refuse an item larger than a page's content, and its fonts would stay
@@ -353,18 +407,23 @@ fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
     let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
     // Each name once: a stream that repeats a name is not copied out once per use.
-    let names: std::collections::BTreeSet<&[u8]> =
-        data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
+    let names: std::collections::BTreeSet<&[u8]> = data
+        .split(u8::is_ascii_whitespace)
+        .filter_map(|w| w.strip_prefix(b"/"))
+        .filter(|w| w.starts_with(b"PCAr") || w.starts_with(super::shapes::SHADING_PREFIX.as_bytes()))
+        .collect();
     names.into_iter().map(<[u8]>::to_vec).collect()
 }
 
-fn drop_fonts(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {
+fn drop_own(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {
     if names.is_empty() {
         return;
     }
-    let Some(mut fonts) = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()) else { return };
-    for name in names {
-        fonts.remove(name);
+    for kind in [&b"Font"[..], b"Shading"] {
+        let Some(mut table) = res.get(kind).map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()) else { continue };
+        for name in names {
+            table.remove(name);
+        }
+        res.set(kind.to_vec(), Object::Dict(table));
     }
-    res.set(b"Font".to_vec(), Object::Dict(fonts));
 }

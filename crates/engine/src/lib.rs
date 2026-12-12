@@ -102,8 +102,9 @@ pub use pdfcraft_edit::added::{
 pub use pdfcraft_edit::paragraph_align;
 pub use pdfcraft_edit::text::PageLayout;
 pub use pdfcraft_edit::{
-    Added, AddedImage, AddedText, Align as TextAlign, Background, ColourTarget, ColoursConverted, Content as AddedContent, ConvertColours,
-    Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, Ink as TextInk, MarkKind, PrinterMarks, Watermark,
+    Added, AddedImage, AddedText, Align as TextAlign, Background, BatesSettings, ClipShape, ColourTarget, ColoursConverted, Content as AddedContent,
+    ConvertColours, Family as FontFamily, GradientStop, Hairlines, HairlinesFixed, HeaderFooter, Ink as TextInk, MarkKind, PageShape, PrinterMarks,
+    ShapeFill, ShapeKind, Watermark, format_bates_number,
 };
 pub use pdfcraft_forms::{
     BorderStyle, CalculatedField, CalculationIssue, CalculationOrder, CheckStyle, Field as FormField, FieldAction, FieldChange, FieldFont,
@@ -212,3 +213,5 @@ mod flow_text_tests;
 mod tests;
 #[cfg(test)]
 mod wave1_tests;
+#[cfg(test)]
+mod wave2_tests;

@@ -335,6 +335,52 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
     })
 }
 
+/// How many behind-marks `list` starts with.
+fn marks_behind(doc: &Document, list: &[Object]) -> usize {
+    let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
+    list.iter().take_while(|o| stream_tag(doc, o).is_some_and(|t| behind_kinds.contains(&t.as_str()))).count()
+}
+
+/// The wrapper content `list` needs before anything is drawn on top of it: the stream it starts
+/// at, and how many `q` and marked-content sequences it closes.
+fn wrap_for_top(doc: &Document, list: &[Object]) -> Result<Option<(usize, usize, usize)>, EditError> {
+    Ok(match isolation(doc, list) {
+        Isolation::Clean { suffix, marked, .. } => suffix.map(|split| (split, 0, marked)),
+        // Content that can't be read precisely is wrapped whole, as before: after the
+        // behind-marks at the start. A `q` it leaves open is closed at its end, where
+        // closing it changes nothing already drawn.
+        Isolation::Unknown { unclosed, marked } => {
+            let behind_marks = marks_behind(doc, list);
+            (behind_marks < list.len()).then_some((behind_marks, unclosed, marked))
+        }
+        // Content left inside an optional-content sequence it cannot close could be hidden.
+        Isolation::TooDeep => return Err(too_deep_on_top()),
+    })
+}
+
+/// Put the wrapper [`wrap_for_top`] asks for into `list`.
+fn close_wrap(doc: &mut Document, list: &mut Vec<Object>, wrap: Option<(usize, usize, usize)>) {
+    if let Some((split, unclosed, marked)) = wrap {
+        let mut close_bytes = b"\nEMC".repeat(marked);
+        close_bytes.extend_from_slice(&b"\nQ".repeat(unclosed));
+        close_bytes.extend_from_slice(WRAP_CLOSE);
+        let open = Object::Ref(doc.add(Object::Stream(Stream::from_raw(tagged("Wrap"), WRAP_OPEN.to_vec()))));
+        let close = Object::Ref(doc.add(Object::Stream(Stream::from_raw(tagged("Wrap"), close_bytes))));
+        list.insert(split.min(list.len()), open);
+        list.push(close);
+    }
+}
+
+/// Make `list` the contents of the page object `page`, with the existing stream `top` drawn last,
+/// in the page's initial graphics state.
+pub(crate) fn place_on_top(doc: &mut Document, page: ObjRef, mut list: Vec<Object>, top: Object) -> Result<(), EditError> {
+    let wrap = wrap_for_top(doc, &list)?;
+    close_wrap(doc, &mut list, wrap);
+    list.push(top);
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    Ok(())
+}
+
 /// Put content on a page, tagged `tag` (see [`place`]). On top, whatever graphics state the
 /// content before leaves set (a `cm`, a clip, text state…) must not reach the mark, including
 /// content appended after an earlier PdfCraft wrapper by another tool (#3084): the stretch of
@@ -344,21 +390,8 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
 pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
     let mut list = contents(doc, page)?;
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
-    let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
-    let behind_marks = list.iter().take_while(|o| stream_tag(doc, o).is_some_and(|t| behind_kinds.contains(&t.as_str()))).count();
-    let wrap = if behind {
-        None
-    } else {
-        match isolation(doc, &list) {
-            Isolation::Clean { suffix, marked, .. } => suffix.map(|split| (split, 0, marked)),
-            // Content that can't be read precisely is wrapped whole, as before: after the
-            // behind-marks at the start. A `q` it leaves open is closed at its end, where
-            // closing it changes nothing already drawn.
-            Isolation::Unknown { unclosed, marked } => (behind_marks < list.len()).then_some((behind_marks, unclosed, marked)),
-            // Content left inside an optional-content sequence it cannot close could be hidden.
-            Isolation::TooDeep => return Err(too_deep_on_top()),
-        }
-    };
+    let behind_marks = marks_behind(doc, &list);
+    let wrap = if behind { None } else { wrap_for_top(doc, &list)? };
     let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
     let mark = Object::Ref(mark_ref);
     if behind {
@@ -369,15 +402,7 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
         let at = list.iter().take(behind_marks).rposition(|o| stream_tag(doc, o).as_deref() == Some(MarkKind::Background.tag())).map_or(0, |i| i + 1);
         list.insert(at, mark);
     } else {
-        if let Some((split, unclosed, marked)) = wrap {
-            let mut close_bytes = b"\nEMC".repeat(marked);
-            close_bytes.extend_from_slice(&b"\nQ".repeat(unclosed));
-            close_bytes.extend_from_slice(WRAP_CLOSE);
-            let open = Object::Ref(doc.add(Object::Stream(Stream::from_raw(tagged("Wrap"), WRAP_OPEN.to_vec()))));
-            let close = Object::Ref(doc.add(Object::Stream(Stream::from_raw(tagged("Wrap"), close_bytes))));
-            list.insert(split.min(list.len()), open);
-            list.push(close);
-        }
+        close_wrap(doc, &mut list, wrap);
         list.push(mark);
     }
     doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;

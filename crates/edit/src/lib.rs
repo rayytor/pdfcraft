@@ -47,14 +47,17 @@ mod rules;
 pub use rules::page_rules;
 pub mod objects;
 pub use objects::{
-    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
+    CopiedObjects, CopiedShape, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, arrange_object, copy_objects, editable_objects,
+    move_objects, paste_objects,
 };
 
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod images;
 mod ungroup;
-pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub use images::{
+    ArrangeOrder, ClipShape, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees,
+};
 pub mod bidi;
 pub mod indic;
 mod linebreak;
@@ -62,9 +65,9 @@ pub mod paragraph_align;
 pub mod text;
 pub use text::{
     BlockKey, BlockStyle, FontSubstitute, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, RangeStyle, ReadingBlocks, RunSources, SubstituteKind,
-    TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_overlapping, clear_block, convert_text_to_outlines, create_text_block,
-    glyph_text_lines, join_text_blocks, reading_blocks, reading_blocks_checked, remove_kerning, replace_block, replace_line, rewrite_block,
-    split_text_block, text_blocks, text_lines, with_fallback_font,
+    TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_overlapping, clear_block, content_bounds, convert_text_to_outlines,
+    create_text_block, drop_outside, glyph_text_lines, join_text_blocks, page_is_blank, reading_blocks, reading_blocks_checked, remove_kerning,
+    replace_block, replace_line, rewrite_block, split_text_block, text_blocks, text_lines, with_fallback_font,
 };
 pub mod printer_marks;
 pub use printer_marks::{PrinterMarks, add_printer_marks};
@@ -76,18 +79,18 @@ pub use convert_colours::{ColourTarget, ConvertColours, Converted as ColoursConv
 pub use hairlines::{Fixed as HairlinesFixed, Hairlines, fix_hairlines};
 pub mod added;
 pub use added::{
-    Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, added_on, delete_content, first_undrawable, isolate_content,
-    list_added, scan_markers, update_content,
+    Added, AddedImage, AddedText, Align, Content, Family, GradientStop, Ink, MarkerScan, PageShape, ShapeFill, ShapeKind, add_content, added_on,
+    delete_content, first_undrawable, isolate_content, list_added, refit_added, scan_markers, update_content,
 };
 
 mod apply;
 mod marks;
 mod place;
 
-pub use apply::{add_background, add_header_footer, add_watermark, marks_present, remove_marks};
+pub use apply::{add_background, add_bates, add_header_footer, add_watermark, marks_present, remove_marks};
 #[cfg(test)]
 use marks::bates_start;
-pub use marks::{Background, Context, HeaderFooter, MarkKind, MarkSource, Watermark, expand};
+pub use marks::{Background, BatesSettings, Context, HeaderFooter, MarkKind, MarkSource, Watermark, expand, format_bates_number};
 use marks::{matrix_number, n};
 pub(crate) use place::undrawable;
 #[cfg(test)]
@@ -103,3 +106,5 @@ mod marked_isolation_tests;
 mod tests;
 #[cfg(test)]
 mod wave1_tests;
+#[cfg(test)]
+mod wave2_tests;

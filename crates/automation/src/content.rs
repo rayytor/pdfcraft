@@ -157,6 +157,7 @@ impl Automation {
                         }
                     }
                     AddedContent::Image(_) => v["type"] = json!("image"),
+                    AddedContent::Shape(_) => v["type"] = json!("shape"),
                 }
                 v
             })
@@ -269,6 +270,29 @@ impl Automation {
                     return self.apply(a, Edit::ReplaceImage { page, index, name, bytes: std::sync::Arc::new(bytes) });
                 }
             }
+            AddedContent::Shape(_) => {
+                const OTHERS: &[&str] = &[
+                    "text",
+                    "font",
+                    "size",
+                    "bold",
+                    "italic",
+                    "color",
+                    "gray",
+                    "cmyk",
+                    "align",
+                    "aligns",
+                    "char_spacing",
+                    "rotate",
+                    "flip_h",
+                    "flip_v",
+                    "crop",
+                    "image",
+                ];
+                if OTHERS.iter().any(|k| a.get(k).is_some()) {
+                    return Err(bad("only rect applies to shapes"));
+                }
+            }
         }
         self.apply(a, Edit::UpdateContent { page, index, content })
     }
@@ -287,7 +311,7 @@ impl Automation {
         source.check_copying()?;
         let from = source.id;
         let file = match &content {
-            AddedContent::Text(_) => None,
+            AddedContent::Text(_) | AddedContent::Shape(_) => None,
             AddedContent::Image(_) => {
                 let (ext, bytes) = source.added_image_file(page, index).map_err(failed)?;
                 Some((format!("Pasted image.{ext}"), std::sync::Arc::new(bytes)))

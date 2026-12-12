@@ -79,6 +79,8 @@ pub enum MarkKind {
     Background,
     /// Printer marks: trim, bleed, registration, colour bars, page information.
     PrinterMarks,
+    /// Bates numbers, kept apart from headers and footers ([`BatesSettings`]).
+    Bates,
 }
 
 impl MarkKind {
@@ -88,6 +90,7 @@ impl MarkKind {
             MarkKind::Watermark => "Watermark",
             MarkKind::Background => "Background",
             MarkKind::PrinterMarks => "PrinterMarks",
+            MarkKind::Bates => "Bates",
         }
     }
 }
@@ -100,7 +103,7 @@ pub struct HeaderFooter {
     /// `<<Page 1 of n>>`, dates `<<m/d/yyyy>>`, `<<mm/dd/yyyy>>`, `<<d/m/yyyy>>`, `<<yyyy-mm-dd>>`,
     /// `<<yyyy/mm/dd>>`, `<<yyyy/m/d>>`, `<<m/d/yy>>`, `<<mmmm d, yyyy>>`, the dotted day-first
     /// dates of German-speaking and much of Central and Eastern Europe `<<dd.mm.yyyy>>`,
-    /// `<<d.m.yyyy>>`, `<<dd.mm.yy>>`, `<<d.m.yy>>`, and Bates numbers `<<Bates Number#6#1#PRE#SUF>>`
+    /// `<<d.m.yyyy>>`, `<<dd.mm.yy>>`, `<<d.m.yy>>`, the file's name `<<filename>>`, and Bates numbers `<<Bates Number#6#1#PRE#SUF>>`
     /// (digits, start, prefix, suffix).
     pub text: [String; 6],
     /// The standard face the text is drawn in (#3754): Helvetica (the default), Times or Courier.
@@ -116,6 +119,8 @@ pub struct HeaderFooter {
     /// Options): the original content is scaled down evenly into the band the header and footer
     /// leave free, centred across the page. Remove and Update take the scaling away again.
     pub shrink: bool,
+    /// What `<<filename>>` shows. `None`: the name the context gives ([`Context::filename`]).
+    pub filename: Option<String>,
 }
 
 impl Default for HeaderFooter {
@@ -130,6 +135,7 @@ impl Default for HeaderFooter {
             margins: [36.0, 36.0, 72.0, 72.0],
             start_number: 1,
             shrink: false,
+            filename: None,
         }
     }
 }
@@ -181,6 +187,68 @@ pub(crate) fn shrink_matrix(hf: &HeaderFooter, size: (f64, f64), view: [f64; 6])
     Ok((v * shrink * v.inverse()).as_coeffs())
 }
 
+/// Bates numbers: one number per page, counting on from page to page, drawn as a mark of its own
+/// ([`MarkKind::Bates`]) beside any header and footer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatesSettings {
+    /// Where: 0 top left, 1 top centre, 2 top right, 3 bottom left, 4 bottom centre, 5 bottom right.
+    pub slot: usize,
+    /// The least number of digits, filled up with zeros: 3 to 15.
+    pub digits: u8,
+    /// The number on the first of the pages.
+    pub start: i64,
+    /// What each page adds to the number before it. A negative one counts down, and stops at 0.
+    pub step: i64,
+    pub prefix: String,
+    pub suffix: String,
+    pub font: added::Family,
+    pub font_size: f64,
+    pub color: Rgb,
+    /// Margins in points: top, bottom, left, right (the number's distance from the page edges).
+    pub margins: [f64; 4],
+    /// Degrees counter-clockwise. The turned number keeps the margins.
+    pub angle: f64,
+}
+
+impl Default for BatesSettings {
+    /// Six digits from 1 at the bottom right, 8 pt black Helvetica, half an inch from the edges.
+    fn default() -> Self {
+        Self {
+            slot: 5,
+            digits: 6,
+            start: 1,
+            step: 1,
+            prefix: String::new(),
+            suffix: String::new(),
+            font: added::Family::Helvetica,
+            font_size: 8.0,
+            color: [0.0; 3],
+            margins: [36.0; 4],
+            angle: 0.0,
+        }
+    }
+}
+
+impl BatesSettings {
+    /// The number on page `index` (from 0) of the numbered pages: never below 0.
+    pub fn value(&self, index: usize) -> i64 {
+        let steps = i64::try_from(index).unwrap_or(i64::MAX);
+        self.start.saturating_add(self.step.saturating_mul(steps)).max(0)
+    }
+
+    /// The text on page `index` (from 0) of the numbered pages.
+    pub fn text(&self, index: usize) -> String {
+        format_bates_number(self.value(index), self.digits, &self.prefix, &self.suffix)
+    }
+}
+
+/// `value` as a Bates number: `prefix`, at least `digits` digits (3 to 15; others are brought into
+/// that range), `suffix`. A negative value is 0.
+pub fn format_bates_number(value: i64, digits: u8, prefix: &str, suffix: &str) -> String {
+    let digits = usize::from(digits.clamp(3, 15));
+    format!("{prefix}{:0digits$}{suffix}", value.max(0))
+}
+
 /// A picture for a background or watermark (Acrobat: Source ▸ File): an XObject already in
 /// the document, an image (drawn into a unit square) or a form (a page of a PDF).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +278,16 @@ pub struct Watermark {
     pub behind: bool,
     /// Offset of the centre from the page centre, in points (right, up).
     pub offset: [f64; 2],
+    /// Repeat the text or picture in a grid over the whole page, turned as `rotation` says. A
+    /// `font_size` of 0 (fit) is then a tenth of the page's diagonal, and a picture's `scale` of
+    /// 1 still fits the page. `offset` moves the whole grid.
+    pub tiled: bool,
+    /// The gaps between the copies of a tiled watermark, along and across its text, in points.
+    pub tile_spacing: [f64; 2],
+    /// Whether it shows on screen and on paper. One without the other makes it an optional
+    /// content group with that usage, which viewers and printers follow; neither is refused.
+    pub show_on_screen: bool,
+    pub show_in_print: bool,
 }
 
 impl Watermark {
@@ -236,6 +314,10 @@ impl Default for Watermark {
             rotation: 45.0,
             behind: false,
             offset: [0.0; 2],
+            tiled: false,
+            tile_spacing: [120.0, 120.0],
+            show_on_screen: true,
+            show_in_print: true,
         }
     }
 }
@@ -296,6 +378,8 @@ pub(crate) fn add_picture_resource(doc: &mut Document, page: &pdfcraft_model::Pa
 pub struct Context {
     /// Today's date: (year, month 1–12, day 1–31).
     pub date: (i64, u32, u32),
+    /// The document's file name, for `<<filename>>`.
+    pub filename: Option<String>,
 }
 
 // Model-derived transforms can contain tiny scale factors; retain their PDF decimal precision.
@@ -354,6 +438,7 @@ pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &C
             "yyyy-mm-dd" => format!("{y}-{m:02}-{d:02}"),
             "yyyy/mm/dd" => format!("{y}/{m:02}/{d:02}"),
             "yyyy/m/d" => format!("{y}/{m}/{d}"),
+            "filename" => cx.filename.clone().unwrap_or_default(),
             "mmmm d, yyyy" => format!("{} {d}, {y}", MONTHS[(m.clamp(1, 12) - 1) as usize]),
             t if t.starts_with("Bates Number") => {
                 // Bates Number#digits#start#prefix#suffix (start is applied by the caller).

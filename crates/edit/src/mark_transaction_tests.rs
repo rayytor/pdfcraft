@@ -122,6 +122,7 @@ fn apply_replacement(doc: &mut Document, kind: MarkKind, source: MarkSource, rep
             add_background(doc, SELECTED, &Background { color: [0.1, 0.3, 0.7], replace_backdrop: true, ..Default::default() }, replace)
         }
         MarkKind::PrinterMarks => Ok(()),
+        MarkKind::Bates => add_bates(doc, SELECTED, &BatesSettings::default(), replace),
     }
 }
 
@@ -165,6 +166,11 @@ fn background_changes_are_atomic_after_a_later_page_failure() {
 }
 
 #[test]
+fn bates_changes_are_atomic_after_a_later_page_failure() {
+    unchanged_after_later_page_failure(MarkKind::Bates);
+}
+
+#[test]
 fn replacements_commit_all_selected_pages_and_preserve_other_marks_and_shared_resources() {
     for kind in [MarkKind::HeaderFooter, MarkKind::Watermark, MarkKind::Background] {
         let (mut doc, source) = marked_document();
@@ -174,6 +180,7 @@ fn replacements_commit_all_selected_pages_and_preserve_other_marks_and_shared_re
             MarkKind::Watermark => format!("/PCPic{} Do", source.xobject.num),
             MarkKind::Background => "0.1 0.3 0.7 rg".to_string(),
             MarkKind::PrinterMarks => String::new(),
+            MarkKind::Bates => "(000001)".to_string(),
         };
         apply_replacement(&mut doc, kind, source, true).unwrap();
         let doc = reopen(&doc);
