@@ -1,7 +1,7 @@
 //! Margins kept with a page ([`Edit::SetPageMargins`]), and where a document that is being
 //! written overflows from page to page.
 
-use crate::{BlockStyle, DocId, Edit, Session};
+use crate::{BlockStyle, DocId, Edit, RangeStyle, Session};
 
 const A4: [f64; 2] = [595.0, 842.0];
 
@@ -129,4 +129,27 @@ fn margins_survive_saving_and_go_to_blank_pages_of_the_same_size() {
     // Margins that leave no room are refused, and nothing changes.
     assert!(s.apply(id, Edit::SetPageMargins { pages: vec![0, 1], margins: [0.0, 300.0, 0.0, 300.0] }).is_err());
     assert_eq!(s.get(id).unwrap().page_margins(0), Some(margins));
+}
+
+/// What is typed on into a line that stands alone: it keeps to the margin, its rows as far apart
+/// as a new text's, in both ways the paragraph may be written (with and without a style of its own
+/// for some of the words).
+#[test]
+fn a_line_typed_on_into_a_paragraph_keeps_the_margin_and_the_line_spacing() {
+    let long = typed(1);
+    let word = RangeStyle { range: 0..9, bold: Some(true), ..Default::default() };
+    for ranges in [vec![], vec![word]] {
+        let (mut s, id) = new_document(Some([72.0; 4]), "Paragraph 1");
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: long.clone(), style: BlockStyle { ranges, ..Default::default() } }).unwrap();
+        let doc = s.get(id).unwrap();
+        let blocks = doc.text_blocks(0);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].rect[2] <= A4[0] - 72.0 + 0.5, "right edge {}", blocks[0].rect[2]);
+        let mut rows: Vec<f64> = doc.text_lines(0).iter().map(|l| l.baseline()[1]).collect();
+        rows.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+        assert!(rows.len() > 1);
+        for pair in rows.windows(2) {
+            assert!((pair[0] - pair[1] - 14.4).abs() < 0.1, "rows {} apart", pair[0] - pair[1]);
+        }
+    }
 }

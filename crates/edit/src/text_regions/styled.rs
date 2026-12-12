@@ -1151,7 +1151,7 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        (page.crop(doc)[2] - crate::text::side_margins(doc, page)[1] - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -2738,7 +2738,7 @@ fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f6
             Some((a.origin.baseline - b.origin.baseline).abs())
         })
         .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5)
+        .unwrap_or(first.size * 1.2)
 }
 
 /// The edges `beside` that still hold: none for a paragraph without indents, or one that flows

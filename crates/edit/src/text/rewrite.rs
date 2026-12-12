@@ -602,6 +602,8 @@ struct ParaGeometry {
     rect: [f64; 4],
     frame: [f64; 4],
     crop: [f64; 4],
+    /// The page's left and right margins.
+    sides: [f64; 2],
     upright: bool,
     /// The text-to-user scale.
     k: f64,
@@ -627,9 +629,9 @@ impl ParaGeometry {
             Some(_) => return Err(EditError::Invalid("the paragraph's width must be a number".into())),
             // Turned text: the page's margins are along another axis. A single line grows (below).
             None if !self.upright => (self.frame[2] - self.frame[0]).max(self.size * self.k),
-            None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + 36.0)),
+            None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + self.sides[0])),
             // A centred line is not stretched to the margin: its own box is the frame it is centred in.
-            None if self.single_line && !self.centred => own.max(self.crop[2] - 36.0 - (left + self.dx)),
+            None if self.single_line && !self.centred => own.max(self.crop[2] - self.sides[1] - (left + self.dx)),
             None => own,
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
@@ -1384,8 +1386,19 @@ pub(crate) fn rewrite_block_from(
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (b.rect[0] + dx)));
     let move_dx = dx + effective_indent;
-    let geometry =
-        ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx: move_dx, single_line: members.len() == 1, anchored_right, centred };
+    let geometry = ParaGeometry {
+        rect: b.rect,
+        frame,
+        crop,
+        sides: super::side_margins(doc, &p),
+        upright,
+        k,
+        size,
+        dx: move_dx,
+        single_line: members.len() == 1,
+        anchored_right,
+        centred,
+    };
     let width = geometry.width(style.width)?;
     let width = if style.indent.is_some() { (width - effective_indent).clamp((size * k).min(14_400.0), 14_400.0) } else { width };
     // A justified paragraph keeps its justification and wraps to the edge its rows were stretched

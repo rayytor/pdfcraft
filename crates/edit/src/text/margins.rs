@@ -15,14 +15,23 @@ const KEY: &[u8] = b"Margins";
 /// The margins of `page` in points, from its own edges: top, right, bottom, left. `None` when the
 /// page says none, or what it says is no margin of a page of its size.
 pub fn page_margins(doc: &Document, page: usize) -> Option<[f64; 4]> {
-    let dict = page_dict(doc, page).ok()?.dict;
+    margins_of(doc, &pdfcraft_model::page(doc, page)?)
+}
+
+fn margins_of(doc: &Document, page: &pdfcraft_model::Page) -> Option<[f64; 4]> {
     let inner = |d: &Dict, key: &[u8]| d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned());
-    let private = inner(&inner(&inner(&dict, b"PieceInfo")?, OWNER)?, b"Private")?;
+    let private = inner(&inner(&inner(&page.dict, b"PieceInfo")?, OWNER)?, b"Private")?;
     let list = private.get(KEY).map(|o| doc.resolve(o))?;
     let numbers: Vec<f64> = list.as_array()?.iter().filter_map(|v| doc.resolve(v).as_f64()).collect();
     let margins: [f64; 4] = numbers.try_into().ok()?;
-    let [x0, y0, x1, y1] = pdfcraft_model::page(doc, page)?.crop(doc);
+    let [x0, y0, x1, y1] = page.crop(doc);
     fits(margins, (x1 - x0).abs(), (y1 - y0).abs()).then_some(margins)
+}
+
+/// How far from the page's left and right edges a line that grows stops: its margins, or 36 pt
+/// (half an inch) where it says none.
+pub(crate) fn side_margins(doc: &Document, page: &pdfcraft_model::Page) -> [f64; 2] {
+    margins_of(doc, page).map_or([36.0, 36.0], |[_, right, _, left]| [left, right])
 }
 
 /// Whether `margins` leave room for text on a page `width` by `height` points.
