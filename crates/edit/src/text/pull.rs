@@ -546,7 +546,15 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     let [least, most] = gap_range(doc, page);
     let gap = match fixed {
         Some((_, gap)) => gap,
-        None => rows.get(1).map_or(DEFAULT_GAP, |(_, top, _)| first_bottom - top).clamp(least, most),
+        None => match rows.get(1) {
+            Some((_, top, _)) => first_bottom - top,
+            // One band alone there: as far apart as the last two here, on a page with margins.
+            None => match bands(&here.things).as_slice() {
+                [.., (_, _, bottom), (_, top, _)] if super::page_margins(doc, page).is_some() => bottom - top,
+                _ => DEFAULT_GAP,
+            },
+        }
+        .clamp(least, most),
     };
     // With nothing left on the page, the first band lands as high as it was on its own.
     let end = here.lowest().unwrap_or(first_top - next_media[1] + media[1] + gap);

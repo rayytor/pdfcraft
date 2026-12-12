@@ -210,7 +210,14 @@ fn lines_typed_as_paragraphs_are_paragraphs_of_their_own() {
 #[test]
 fn text_carried_between_pages_keeps_the_distance_between_its_paragraphs() {
     let body = "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the distant hills, and everybody goes home.";
-    let text: Vec<String> = (1..=30).map(|i| format!("{i} {body}")).collect();
+    for count in [30, 25] {
+        // With 25, one paragraph alone is on page 2.
+        carries_evenly(body, count);
+    }
+}
+
+fn carries_evenly(body: &str, count: usize) {
+    let text: Vec<String> = (1..=count).map(|i| format!("{i} {body}")).collect();
     let style = || BlockStyle { paragraphs: true, push_below: true, ..Default::default() };
     let (mut s, id) = new_document(Some([72.0; 4]), "A");
     s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: text.join("\n"), style: style() }).unwrap();
@@ -234,10 +241,19 @@ fn text_carried_between_pages_keeps_the_distance_between_its_paragraphs() {
     };
     even(&s, "typed at once");
     // Grown on page 1, some goes on to page 2, above what is there.
-    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: format!("{0} {body} {body} {body}", text[0]), style: style() }).unwrap();
-    settle(&mut s, id);
-    even(&s, "pushed on");
-    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: text[0].clone(), style: style() }).unwrap();
+    if count > 25 {
+        let grown = format!("{0} {body} {body} {body}", text[0]);
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: grown, style: style() }).unwrap();
+        settle(&mut s, id);
+        even(&s, "pushed on");
+    } else {
+        assert_eq!(s.get(id).unwrap().text_blocks(1).len(), 1);
+    }
+    for block in 0..3 {
+        s.apply(id, Edit::EditTextBlock { page: 0, block, text: "Short".into(), style: style() }).unwrap();
+    }
+    let there = s.get(id).unwrap().text_blocks(1).len();
     s.apply(id, Edit::PullFromNextPage { page: 0 }).unwrap();
+    assert!(s.get(id).unwrap().text_blocks(1).len() < there, "something came back");
     even(&s, "pulled back");
 }
