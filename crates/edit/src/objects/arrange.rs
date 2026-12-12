@@ -28,7 +28,8 @@ fn refused(why: &str) -> EditError {
 /// Change where object `target` (from [`editable_objects`] of `page`) is in the stacking order.
 ///
 /// `BringToFront` draws it after everything else; `SendToBack` before everything else, but in
-/// front of the page's background (a fill that covers the page, which would hide it).
+/// front of the page's background under it, which would hide it (a fill that covers the page, or
+/// one in the background's own colour, as the white panels browsers print text on).
 /// `BringForward` and `SendBackward` move it just past the nearest thing in that direction that it
 /// overlaps (a paragraph, a picture, an added item or a drawn shape): things it does not touch
 /// make no visible difference and are passed too. An order the object already has is refused.
@@ -58,6 +59,10 @@ pub fn arrange_object(doc: &mut Document, page: usize, target: ObjectTarget, ord
     let meets = |r: &[f64; 4]| boxes.iter().any(|b| pdfcraft_content::overlaps(*b, *r, 0.0));
     let cuts = cut_points(doc, &paint, &pieces)?;
 
+    // The object stays in front of the background under it, which would hide it: the operators
+    // before this one.
+    let floor = others().filter(|e| e.ground && e.op < first && meets(&e.rect)).map(|e| e.op.saturating_add(1)).max().unwrap_or(0);
+
     // Where it goes: before this operator, or on top of everything.
     let at = match order {
         ArrangeOrder::BringToFront => {
@@ -67,29 +72,22 @@ pub fn arrange_object(doc: &mut Document, page: usize, target: ObjectTarget, ord
             None
         }
         ArrangeOrder::SendToBack => {
-            if !others().any(|e| !e.ground && e.op < last) {
+            if !others().any(|e| !e.ground && (floor..last).contains(&e.op)) {
                 return Err(refused("the object is already at the back"));
             }
-            // After the page's background: its fills that come before anything else, and the
-            // backgrounds Edit a PDF added.
-            let ground = paint.painted.iter().take_while(|e| e.ground).map(|e| e.op.saturating_add(1)).max().unwrap_or(0);
-            let background = |i: &usize| {
-                stream_of(*i).and_then(|s| paint.streams.get(s)).is_some_and(|s| stream_tag(doc, &s.entry).as_deref() == Some("Background"))
-            };
-            let added_ground = (0..paint.ops.len()).take_while(background).count();
-            Some(cuts.iter().copied().find(|c| *c >= ground.max(added_ground)).unwrap_or(paint.ops.len()))
+            Some(cuts.iter().copied().find(|c| *c >= floor).unwrap_or(paint.ops.len()))
         }
         ArrangeOrder::BringForward => {
-            let next = others().filter(|e| e.op > last || (e.op > first && own.len() > 1)).find(|e| meets(&e.rect));
+            let next = others().filter(|e| (e.shows || e.ground) && (e.op > last || (e.op > first && own.len() > 1))).find(|e| meets(&e.rect));
             let next = next.ok_or_else(|| refused("nothing the object overlaps is in front of it"))?;
             let end = whole_object(doc, page, next.op)?.1;
             Some(cuts.iter().copied().find(|c| *c > end).unwrap_or(paint.ops.len()))
         }
         ArrangeOrder::SendBackward => {
-            let next = others().filter(|e| !e.ground && (e.op < first || (e.op < last && own.len() > 1))).rfind(|e| meets(&e.rect));
+            let next = others().filter(|e| e.shows && e.op >= floor && (e.op < first || (e.op < last && own.len() > 1))).rfind(|e| meets(&e.rect));
             let next = next.ok_or_else(|| refused("nothing the object overlaps is behind it"))?;
             let start = whole_object(doc, page, next.op)?.0;
-            Some(cuts.iter().copied().rev().find(|c| *c <= start).unwrap_or(0))
+            Some(cuts.iter().copied().rev().find(|c| *c <= start.max(floor)).unwrap_or(0))
         }
     };
 
@@ -103,7 +101,10 @@ pub fn arrange_object(doc: &mut Document, page: usize, target: ObjectTarget, ord
             if let Some((open, _)) = tag {
                 data.extend(serialize_ops(paint.ops.get(open..=open).unwrap_or_default()));
             }
+            // The copy sets the state it needs; what follows it must not see that.
+            data.extend_from_slice(b"q\n");
             data.extend(copy_objects(doc, page, &[target])?.content);
+            data.extend_from_slice(b"\nQ\n");
             if tag.is_some() {
                 data.extend_from_slice(b"EMC\n");
             }

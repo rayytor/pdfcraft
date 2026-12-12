@@ -191,8 +191,37 @@ fn a_moved_paragraph_and_picture_keep_their_look_and_their_tags() {
 }
 
 #[test]
+fn an_object_keeps_its_state_from_what_follows_it() {
+    // The page is turned upside down at its own level, as browsers write theirs.
+    let mut doc = pdf("1 0 0 -1 0 300 cm 1 0 0 rg 10 10 50 50 re f BT 1 0 0 -1 20 40 Tm /F1 20 Tf 0 0 1 rg (Words) Tj ET 0 g 100 10 30 30 re f");
+    let before = boxes(&doc);
+    let painted = order(&doc);
+    for order_ in [ArrangeOrder::SendToBack, ArrangeOrder::BringForward, ArrangeOrder::BringToFront, ArrangeOrder::SendBackward] {
+        arrange_object(&mut doc, 0, target(ObjectKind::Text, 0), order_).unwrap();
+        assert_eq!(boxes(&doc), before, "{order_:?}");
+        let (mut a, mut b) = (order(&doc), painted.clone());
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{order_:?}: everything where it was");
+    }
+}
+
+#[test]
+fn nothing_is_sent_behind_the_white_panel_it_stands_on() {
+    let mut doc = pdf("0 0 1 rg 10 10 100 100 re f 1 g 5 5 250 250 re f 1 0 0 rg 20 20 50 50 re f 0 g BT /F1 20 Tf 20 40 Td (Words) Tj ET");
+    let words = target(ObjectKind::Text, 0);
+    arrange_object(&mut doc, 0, words, ArrangeOrder::SendToBack).unwrap();
+    let drawn = content(&doc);
+    assert!(drawn.find("5 5 250 250 re").unwrap() < drawn.find("(Words)").unwrap(), "{drawn}");
+    assert!(drawn.find("(Words)").unwrap() < drawn.find("20 20 50 50 re").unwrap(), "{drawn}");
+    for order_ in [ArrangeOrder::SendToBack, ArrangeOrder::SendBackward] {
+        assert!(arrange_object(&mut doc, 0, words, order_).is_err());
+    }
+}
+
+#[test]
 fn the_stacking_order_leaves_marks_whole() {
-    let mut doc = pdf("0.8 g 0 0 300 300 re f 10 10 100 100 re f");
+    let mut doc = pdf("0.8 g 0 0 300 300 re f 0.5 g 10 10 100 100 re f");
     add_background(&mut doc, &[0], &Background { color: [1.0, 1.0, 0.0], ..Default::default() }, false).unwrap();
     add_content(&mut doc, 0, &Content::Shape(shape(ShapeKind::Ellipse { rect: [20.0, 20.0, 60.0, 60.0] }))).unwrap();
     arrange_object(&mut doc, 0, target(ObjectKind::Added, 0), ArrangeOrder::SendToBack).unwrap();

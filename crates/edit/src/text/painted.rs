@@ -28,7 +28,8 @@ pub(crate) struct Painted {
     /// Whether it leaves ink: not invisible text, not fully transparent, and not in the colour of
     /// the page behind it.
     pub shows: bool,
-    /// A fill that covers the whole page: its background, not part of its content.
+    /// The page's background, not part of its content: a fill that covers the whole page, or one
+    /// in the background's own colour, which shows only where it hides something.
     pub ground: bool,
 }
 
@@ -122,10 +123,10 @@ impl Walk<'_> {
         r[0] <= p[0] + tx && r[1] <= p[1] + ty && r[2] >= p[2] - tx && r[3] >= p[3] - ty
     }
 
-    fn push(&mut self, op: usize, rect: [f64; 4], clip: [f64; 4], shows: bool) {
+    fn push(&mut self, op: usize, rect: [f64; 4], clip: [f64; 4], shows: bool, ground: bool) {
         // A clip without area lets nothing through, however thin what is drawn may be.
         match within(rect, clip).filter(|_| clip[2] > clip[0] && clip[3] > clip[1]) {
-            Some(rect) => self.out.push(Painted { op, rect, shows, ground: false }),
+            Some(rect) => self.out.push(Painted { op, rect, shows, ground }),
             None => self.unseen.push((op, rect)),
         }
     }
@@ -229,7 +230,8 @@ impl Walk<'_> {
                             let [a, b, c, d, _, _] = st.ctm.0;
                             let pad = if strokes { st.line_width.abs() * (a * d - b * c).abs().sqrt() / 2.0 } else { 0.0 };
                             let shows = (fills && self.seen(st.fill, st.fill_alpha)) || (strokes && self.seen(st.stroke, st.stroke_alpha));
-                            self.push(index, [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad], st.clip, shows);
+                            let ground = fills && !shows && st.fill_alpha >= 1.0;
+                            self.push(index, [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad], st.clip, shows, ground);
                         }
                         if was_clip {
                             // A clip that leaves nothing hides what follows it.
@@ -253,7 +255,7 @@ impl Walk<'_> {
                         let ink = s.ink.iter().copied().reduce(super::interp::union);
                         // Letters without a Unicode value still draw.
                         let blank = ink.is_none() && s.decodable;
-                        self.push(index, ink.unwrap_or(s.rect), st.clip, seen && !blank);
+                        self.push(index, ink.unwrap_or(s.rect), st.clip, seen && !blank, false);
                     }
                 }
                 b"sh" => {
@@ -261,10 +263,10 @@ impl Walk<'_> {
                         self.out.push(Painted { op: index, rect: self.page, shows: false, ground: true });
                         self.ground = None;
                     } else {
-                        self.push(index, st.clip, st.clip, st.fill_alpha > 0.0);
+                        self.push(index, st.clip, st.clip, st.fill_alpha > 0.0, false);
                     }
                 }
-                b"BI" => self.push(index, st.ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.clip, st.fill_alpha > 0.0),
+                b"BI" => self.push(index, st.ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.clip, st.fill_alpha > 0.0, false),
                 b"Do" => {
                     let Some(name) = op.name(0) else { continue };
                     if let Some(form) = form_call(self.doc, resources, name, st.ctm, &self.path, &mut self.budget) {
@@ -285,7 +287,7 @@ impl Walk<'_> {
                     let drawn = resource_dict(self.doc, resources, b"XObject", &mut held).and_then(|x| x.get(name)).map(|o| self.doc.resolve(o));
                     let image = matches!(drawn.as_deref(), Some(Object::Stream(s)) if s.dict.name(b"Subtype") == Some(b"Image"));
                     self.whole &= image;
-                    self.push(index, st.ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.clip, st.fill_alpha > 0.0 && image);
+                    self.push(index, st.ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.clip, st.fill_alpha > 0.0 && image, false);
                 }
                 _ => {}
             }
