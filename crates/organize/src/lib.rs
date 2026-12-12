@@ -28,13 +28,13 @@ pub mod view;
 mod xmp;
 
 pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
-pub use boxes::{BoxSpec, PageBox, page_boxes, set_page_box};
+pub use boxes::{BoxSpec, PageBox, page_boxes, resize_pages, set_page_box, split_page};
 pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
     CombineOutcome, Combiner, FieldConflicts, ImportOutcome, Run, SplitBy, combine, combine_field_conflicts, combine_grouped, combine_grouped_with,
     combine_selected, combine_selected_with, combine_with, extract_pages, field_name_conflicts, import_pages, import_pages_with, import_value,
-    insert_file_pages, page_as_form, reachable, split, split_ranges,
+    insert_file_pages, interleave_pages, page_as_form, reachable, split, split_ranges,
 };
 pub use labels::{LabelRange, LabelStyle, PageLabels, number_pages, page_label_ranges, page_labels, set_page_label_ranges};
 pub use outline::{
@@ -551,6 +551,17 @@ pub fn reverse_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organi
     rebuild(doc, &all)
 }
 
+/// Atomically swap two pages at 0-based indices `a` and `b` in the page tree.
+pub fn swap_pages(doc: &mut Document, a: usize, b: usize) -> Result<(), OrganizeError> {
+    let mut all = walk(doc)?;
+    check(&[a, b], all.len())?;
+    if a == b {
+        return Err(OrganizeError::Invalid("choose two different pages to swap".into()));
+    }
+    all.swap(a, b);
+    rebuild(doc, &all)
+}
+
 /// Duplicate pages: copies of `indices` (in order) are inserted at `at` in the page order
 /// (clamped to the document's end), or after the last of them when `at` is `None`, sharing
 /// fonts and images with the originals.
@@ -792,3 +803,5 @@ fn take_work() -> usize {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave2_tests;

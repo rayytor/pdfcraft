@@ -91,7 +91,7 @@ fn rotate_handles_large_quarter_turns() {
 
 /// A 3-page document with a nested page tree. MediaBox and Rotate are inherited from the root,
 /// Resources from an intermediate node; each page's content says which page it is.
-fn fixture() -> Vec<u8> {
+pub(crate) fn fixture() -> Vec<u8> {
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),                                                  // 1
         b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 3 /MediaBox [0 0 300 400] /Rotate 90 >>".to_vec(), // 2
@@ -129,12 +129,12 @@ fn stream(body: &[u8]) -> Vec<u8> {
     v
 }
 
-fn open(bytes: Vec<u8>) -> Document {
+pub(crate) fn open(bytes: Vec<u8>) -> Document {
     Document::open(Arc::new(bytes)).expect("opens")
 }
 
 /// The text label of each page, via its content stream, in order.
-fn labels(doc: &Document) -> Vec<String> {
+pub(crate) fn labels(doc: &Document) -> Vec<String> {
     pages(doc)
         .unwrap()
         .iter()
@@ -953,7 +953,7 @@ fn doc_b() -> Document {
 }
 
 /// Write in full, reopen with our reader, and require hayro to agree on the page count.
-fn full_roundtrip(doc: &Document) -> Document {
+pub(crate) fn full_roundtrip(doc: &Document) -> Document {
     let bytes = write_full(doc, &SaveOptions::default()).expect("writes");
     let reopened = open(bytes.clone());
     let hay = hayro_syntax::Pdf::new(bytes).expect("hayro opens");
@@ -961,11 +961,11 @@ fn full_roundtrip(doc: &Document) -> Document {
     reopened
 }
 
-fn page_dict(doc: &Document, i: usize) -> Dict {
+pub(crate) fn page_dict(doc: &Document, i: usize) -> Dict {
     doc.get(pages(doc).unwrap()[i].obj).as_dict().cloned().unwrap()
 }
 
-fn annots(doc: &Document, i: usize) -> Vec<Dict> {
+pub(crate) fn annots(doc: &Document, i: usize) -> Vec<Dict> {
     let p = page_dict(doc, i);
     let list = p.get(b"Annots").map(|a| doc.resolve(a).as_array().cloned().unwrap_or_default()).unwrap_or_default();
     list.iter().map(|a| doc.resolve(a).as_dict().cloned().unwrap()).collect()

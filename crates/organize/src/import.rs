@@ -162,6 +162,34 @@ pub fn import_pages(dst: &mut Document, src: &Document, src_pages: &[usize], at:
     import_pages_with(dst, src, src_pages, at, FieldConflicts::Merge).map(|o| o.pages)
 }
 
+/// Interleave pages from `src` into `dst` (p0_dst, p0_src, p1_dst, p1_src, ...). When
+/// `reverse_second` is true, pages from `src` are taken in reverse order (for duplex scanner
+/// stacks). Trailing pages from whichever document is longer remain at the end in order.
+pub fn interleave_pages(dst: &mut Document, src: &Document, reverse_second: bool, conflicts: FieldConflicts) -> Result<ImportOutcome, OrganizeError> {
+    let n_dst = crate::page_count(dst)?;
+    let n_src = crate::page_count(src)?;
+    if n_src == 0 {
+        return Err(OrganizeError::Invalid("the second document has no pages".into()));
+    }
+    let src_order: Vec<usize> = if reverse_second { (0..n_src).rev().collect() } else { (0..n_src).collect() };
+    let outcome = import_pages_with(dst, src, &src_order, n_dst, conflicts)?;
+    let all = walk(dst)?;
+    let orig = all.get(..n_dst).unwrap_or_default();
+    let added = all.get(n_dst..).unwrap_or_default();
+    let mut order = Vec::with_capacity(all.len());
+    let max_len = orig.len().max(added.len());
+    for i in 0..max_len {
+        if let Some(p) = orig.get(i) {
+            order.push(p.clone());
+        }
+        if let Some(p) = added.get(i) {
+            order.push(p.clone());
+        }
+    }
+    rebuild(dst, &order)?;
+    Ok(outcome)
+}
+
 /// What `import_pages_mapped` copied.
 struct Imported {
     /// The new pages, in order.
