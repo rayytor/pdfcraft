@@ -137,7 +137,7 @@ pub(crate) fn layout_draft_kept(
     text: &str,
     style: &BlockStyle,
 ) -> Result<(TextEditLayout, Option<(Document, LineEdit)>), EditError> {
-    if text == source.editor_text && (BlockStyle { push_below: false, ..style.clone() }) == BlockStyle::default() {
+    if text == source.editor_text && (BlockStyle { push_below: false, paragraphs: false, ..style.clone() }) == BlockStyle::default() {
         return Ok((TextEditLayout { source_rect: source.rect, draft_rect: Some(source.rect), overflow: false, baselines: None }, None));
     }
     // Subtract the untouched runs by value, rather than by operator offsets: a rewrite may

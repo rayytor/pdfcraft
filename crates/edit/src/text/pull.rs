@@ -298,16 +298,21 @@ fn same_size(a: [f64; 4], b: [f64; 4]) -> bool {
 /// How low the pages around `page` go (`AROUND` each way, of its size, without `skip`), from
 /// each page's own lower edge.
 fn lowest_around(doc: &Document, page: usize, media: [f64; 4], skip: &[usize]) -> Result<Option<f64>, EditError> {
-    let mut lowest = None::<f64>;
+    Ok(ends_around(doc, page, media, skip)?.into_iter().map(|(_, low)| low).reduce(f64::min))
+}
+
+/// The pages [`lowest_around`] looks at, each with how low it goes.
+fn ends_around(doc: &Document, page: usize, media: [f64; 4], skip: &[usize]) -> Result<Vec<(usize, f64)>, EditError> {
+    let mut ends = Vec::new();
     for p in (page.saturating_sub(AROUND)..=page + AROUND).filter(|p| !skip.contains(p)) {
         let Ok(Some(m)) = upright_box(doc, p) else { continue };
         if same_size(media, m)
             && let Some(y) = body(doc, p, m)?.lowest()
         {
-            lowest = Some(lowest.map_or(y - m[1], |l| l.min(y - m[1])));
+            ends.push((p, y - m[1]));
         }
     }
-    Ok(lowest)
+    Ok(ends)
 }
 
 /// Whether `page` ends well above the pages around it, as the last page of a chapter does (or
@@ -335,11 +340,30 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
 /// (for instance, a single-page document created from scratch).
 const DEFAULT_BOTTOM_MARGIN: f64 = 36.0;
 
-/// How low the content of `page` may go: as low as the pages around it go (or the default bottom
-/// margin when no neighbouring page has content), and never onto its footer.
+/// How low the content of `page` may go: to the page's own bottom margin when it says one
+/// ([`super::page_margins`]), else as low as the pages around it go, and never onto its footer.
+///
+/// A page around tells only when it is full: the document's last page ends where the text does,
+/// and so does one that ends far up. Taken for full, a last page with three lines on it made
+/// everything under the third line of the page before overflow. Without a page that tells, the
+/// content may go down to the default bottom margin, or as low as a page around goes.
 fn floor(doc: &Document, page: usize, here: &Body) -> Result<Option<f64>, EditError> {
-    let around = lowest_around(doc, page, here.media, &[page])?;
-    let low = around.unwrap_or_else(|| DEFAULT_BOTTOM_MARGIN.min((here.media[3] - here.media[1]).max(0.0) * 0.1));
+    let height = (here.media[3] - here.media[1]).max(0.0);
+    let low = match super::page_margins(doc, page) {
+        Some([_, _, bottom, _]) => bottom,
+        None => {
+            let last = pdfcraft_model::pages(doc).len().saturating_sub(1);
+            let ends = ends_around(doc, page, here.media, &[page])?;
+            let lowest = ends.iter().map(|(_, low)| *low).reduce(f64::min);
+            let told = ends.iter().any(|(p, low)| *p != last && *low <= height * SHORT);
+            let default = DEFAULT_BOTTOM_MARGIN.min(height * 0.1);
+            match lowest {
+                Some(low) if told => low,
+                Some(low) => low.min(default),
+                None => default,
+            }
+        }
+    };
     Ok(Some((here.media[1] + low).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP))))
 }
 
@@ -508,9 +532,10 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     }
     // Heights are compared from each page's own lower edge.
     let from_foot = |b: &Body| b.lowest().map(|y| y - b.media[1]);
-    let lowest = match fixed {
-        Some((limit, _)) => Some(limit),
-        None => {
+    let lowest = match (fixed, super::page_margins(doc, page)) {
+        (Some((limit, _)), _) => Some(limit),
+        (None, Some([_, _, bottom, _])) => Some(bottom),
+        (None, None) => {
             let around = lowest_around(doc, page, media, &[page, next])?;
             [from_foot(&here), from_foot(&there), around].into_iter().flatten().reduce(f64::min)
         }

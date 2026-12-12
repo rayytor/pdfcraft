@@ -400,6 +400,12 @@ impl Document {
         self.editor.as_ref().is_none_or(|e| pdfcraft_edit::text::page_ends_short(&e.cos, page).unwrap_or(true))
     }
 
+    /// The margins the page says its text keeps to (top, right, bottom, left, in points): see
+    /// [`Edit::SetPageMargins`](crate::Edit::SetPageMargins). `None` when it says none.
+    pub fn page_margins(&self, page: usize) -> Option<[f64; 4]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::page_margins(&e.cos, page))
+    }
+
     /// Whether the page's content goes lower than the pages around it do: see
     /// [`pdfcraft_edit::text::page_overflows`].
     pub fn page_overflows(&self, page: usize) -> bool {

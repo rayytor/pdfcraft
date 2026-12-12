@@ -295,7 +295,8 @@ impl ContentJob {
     fn prepare_ocr(&mut self, edit: Edit) -> Option<Edit> {
         Some(match edit {
             Edit::EditTextBlock { page, block, text, mut style } => {
-                let plain = pdfcraft_edit::BlockStyle { push_below: false, ..style.clone() } == pdfcraft_edit::BlockStyle::default();
+                let plain =
+                    pdfcraft_edit::BlockStyle { push_below: false, paragraphs: false, ..style.clone() } == pdfcraft_edit::BlockStyle::default();
                 if style.cover.is_none()
                     && page < self.pages.len()
                     && let Some(b) = self.base_blocks(page).and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
@@ -331,10 +332,10 @@ impl ContentJob {
     }
 }
 
-/// Edits a job can carry: paragraph rewrites and text wrapping, alone or batched.
+/// Edits a job can carry: paragraphs made or rewritten and text wrapping, alone or batched.
 fn packable(edit: &Edit) -> bool {
     match edit {
-        Edit::EditTextBlock { .. } | Edit::WrapText { .. } => scope_of(edit) == Scope::Content,
+        Edit::EditTextBlock { .. } | Edit::CreateTextBlock { .. } | Edit::WrapText { .. } => scope_of(edit) == Scope::Content,
         Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(packable),
         _ => false,
     }

@@ -140,6 +140,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::DeleteDrawing { .. }
         | Edit::PullFromNextPage { .. }
         | Edit::PushToNextPage { .. }
+        | Edit::SetPageMargins { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
         | Edit::PasteContent { .. }
@@ -580,6 +581,22 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 
 /// Push overflowed text to `page + 1`, automatically appending a blank page with the same
 /// MediaBox dimensions when `page` is the last page in the document.
+/// Inserts a blank page, with the margins of the page before it (or after it, for a new first
+/// page) when that page says what they are and is of the same size.
+fn insert_blank_page(doc: &mut pdfcraft_cos::Document, at: usize, width: f64, height: f64) -> Result<(), EditError> {
+    pdfcraft_organize::insert_blank_page(doc, at, width, height)?;
+    let at = at.min(pdfcraft_model::pages(doc).len().saturating_sub(1));
+    let beside = at.checked_sub(1).unwrap_or(at + 1);
+    let same_size = pdfcraft_model::page(doc, beside).is_some_and(|p| {
+        let [x0, y0, x1, y1] = p.crop(doc);
+        ((x1 - x0).abs() - width).abs() <= 1.0 && ((y1 - y0).abs() - height).abs() <= 1.0
+    });
+    if same_size && let Some(margins) = pdfcraft_edit::text::page_margins(doc, beside) {
+        pdfcraft_edit::text::set_page_margins(doc, &[at], margins)?;
+    }
+    Ok(())
+}
+
 fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> Result<(), EditError> {
     let count = pdfcraft_model::pages(doc).len();
     if page >= count {
@@ -602,7 +619,7 @@ fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> 
             .unwrap_or_else(|| p.crop(doc));
         let width = (media[2] - media[0]).abs();
         let height = (media[3] - media[1]).abs();
-        pdfcraft_organize::insert_blank_page(doc, page + 1, width, height)?;
+        insert_blank_page(doc, page + 1, width, height)?;
     }
     if !pdfcraft_edit::text::push_to_next_page(doc, page)? {
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
@@ -674,7 +691,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::MovePages { pages, to } => pdfcraft_organize::move_pages(doc, pages, *to)?,
         Edit::ReversePages { pages } => pdfcraft_organize::reverse_pages(doc, pages)?,
         Edit::InsertBlankPage { at, width, height } => {
-            pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
+            insert_blank_page(doc, *at, *width, *height)?;
         }
         Edit::SwapPages { a, b } => pdfcraft_organize::swap_pages(doc, *a, *b)?,
         Edit::InterleavePages { name, bytes, reverse_second } => interleave_pages(doc, name, bytes, *reverse_second, cx)?,
@@ -1057,6 +1074,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
             }
         }
+        Edit::SetPageMargins { pages, margins } => pdfcraft_edit::text::set_page_margins(doc, pages, *margins)?,
         Edit::PushToNextPageAuto { page } => run_push_to_next_page_auto(doc, *page)?,
         Edit::PullFromNextPage { page } => {
             // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.

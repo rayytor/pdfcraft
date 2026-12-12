@@ -663,6 +663,10 @@ pub struct BlockStyle {
     /// When the rewritten paragraph needs more height than it had, move what lies under it in
     /// its column down to make room (Dokuman; see `text/push.rs`). Not a change of formatting.
     pub push_below: bool,
+    /// Each line of the text (up to a `\n`) is a paragraph of its own, as it was typed (Dokuman):
+    /// it is written as one, and read back as one, so that it can be aligned or moved by itself
+    /// from then on. Not a change of formatting. Without it the lines stay one paragraph.
+    pub paragraphs: bool,
     /// Added pictures (indexes among the page's added items) the paragraph's rows flow around
     /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
     /// a margin away, and the text goes on below it. Not a change of formatting.

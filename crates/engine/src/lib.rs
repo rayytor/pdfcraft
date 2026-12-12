@@ -210,6 +210,8 @@ mod document_actions_tests;
 #[cfg(test)]
 mod flow_text_tests;
 #[cfg(test)]
+mod margins_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wave1_tests;
