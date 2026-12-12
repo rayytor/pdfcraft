@@ -406,6 +406,21 @@ pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
     }
 }
 
+/// Where what overflows onto page `next` (its content is `there`) lands: where that page's content
+/// begins; on a page with nothing on it as high as the page before begins, `from` above its lower
+/// edge. A page before that begins lower than its top margin, under a picture for instance, says
+/// nothing about the next one: that begins at the margin, when the page says one.
+fn landing(doc: &Document, next: usize, there: &Body, from: f64) -> f64 {
+    if let Some(top) = there.things.iter().map(|(_, r)| r[3]).reduce(f64::max) {
+        return top;
+    }
+    let from = there.media[1] + from;
+    match super::page_margins(doc, next) {
+        Some([top, ..]) if (there.media[3] - top - from).abs() > DEFAULT_GAP => there.media[3] - top,
+        _ => from,
+    }
+}
+
 /// Moves what overflows `page` (the bands that end lower than the pages around it go) to the top
 /// of the page after it, whose content moves down by as much; then the rows of it that still
 /// fit come back, so a paragraph is split where the page ends. Gives whether anything moved;
@@ -434,7 +449,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
         let there = body(doc, next, next_media)?;
         let tail_top = para[fit].top;
         let tail_bottom = rows.get(1..).and_then(|rest| rest.last()).map_or(para[para.len() - 1].bottom, |r| r.2);
-        let land = there.things.iter().map(|(_, r)| r[3]).reduce(f64::max).unwrap_or(rows[0].1 - media[1] + next_media[1]);
+        let land = landing(doc, next, &there, rows[0].1 - media[1]);
         let dx = match (here.left, there.left) {
             (Some(a), Some(b)) if (a - b).abs() <= MAX_MIRROR => b - a,
             _ => 0.0,
@@ -472,8 +487,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
     let there = body(doc, next, next_media)?;
     let (top, bottom) = (rows[first].1, rows[rows.len() - 1].2);
     let gap = (rows[first - 1].2 - top).max(0.0);
-    // They land where the next page's content begins, or as high as this page's does.
-    let land = there.things.iter().map(|(_, r)| r[3]).reduce(f64::max).unwrap_or(rows[0].1 - media[1] + next_media[1]);
+    let land = landing(doc, next, &there, rows[0].1 - media[1]);
     let moved: Vec<Thing> = rows[first..].iter().flat_map(|(members, ..)| members.iter().map(|i| here.things[*i].0)).collect();
     let targets: Vec<ObjectTarget> = moved
         .iter()

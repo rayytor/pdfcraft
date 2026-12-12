@@ -114,6 +114,32 @@ fn text_comes_back_down_to_the_margin_after_a_deletion() {
     assert!(lowest(&s, id, 0) >= 71.5 && lowest(&s, id, 0) < 72.0 + 60.0, "{}", lowest(&s, id, 0));
 }
 
+/// Text that starts far down its page, under a picture for instance, goes on at the top margin of
+/// the next page, not as far down as it started. Both when the first paragraph is split and when
+/// a later one moves.
+#[test]
+fn text_that_starts_low_goes_on_at_the_top_margin() {
+    let top_of = |text: &str, rect: [f64; 4]| {
+        let mut s = Session::default();
+        let blank = s.create_blank(A4[0], A4[1], 1).unwrap();
+        let id = s.open("new.pdf", None, blank, None).unwrap();
+        s.apply(id, Edit::SetPageMargins { pages: vec![0], margins: [72.0; 4] }).unwrap();
+        let style = BlockStyle { size: Some(12.0), width: Some(A4[0] - 144.0), ..Default::default() };
+        s.apply(id, Edit::CreateTextBlock { page: 0, rect, text: text.into(), style }).unwrap();
+        settle(&mut s, id);
+        assert!(s.get(id).unwrap().info.pages.len() > 1);
+        s.get(id).unwrap().text_blocks(1).iter().map(|b| b.rect[3]).fold(0.0, f64::max)
+    };
+    let high = [72.0, 72.0, A4[0] - 72.0, A4[1] - 72.0];
+    let low = [72.0, 72.0, A4[0] - 72.0, 300.0];
+    let one = "The quick brown fox jumps over the lazy dog while the sun sets slowly. ".repeat(90);
+    for text in [typed(30), one] {
+        let (usual, under) = (top_of(&text, high), top_of(&text, low));
+        assert!(usual <= A4[1] - 70.0 && usual > A4[1] - 90.0, "the second page starts at {usual}");
+        assert!((usual - under).abs() < 3.0, "the second page starts at {under}, not at {usual}");
+    }
+}
+
 #[test]
 fn margins_survive_saving_and_go_to_blank_pages_of_the_same_size() {
     let margins = [50.0, 60.0, 70.0, 80.0];
