@@ -2470,6 +2470,13 @@ fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>
         .collect()
 }
 
+/// How wide the letters of a run kept at its source's places (each starting at `xs`, the run ending
+/// at `end`) are: each reaches to where the next one starts.
+fn kept_letter_widths(xs: &[f64], end: f64) -> Vec<f64> {
+    let ends = xs.iter().skip(1).copied().chain(std::iter::once(end));
+    xs.iter().zip(ends).map(|(from, to)| (to - from).max(0.0)).collect()
+}
+
 fn segment_underline_runs(
     widths: &[f64],
     segment_width: f64,
@@ -2477,14 +2484,17 @@ fn segment_underline_runs(
     default_style: usize,
     row_styles: Option<&[Option<usize>]>,
     pos: usize,
+    stretched: &[f64],
 ) -> Vec<(usize, f64, f64)> {
     let width_sum = widths.iter().copied().sum::<f64>();
-    let width_scale = if width_sum > 1e-6 { segment_width / width_sum } else { 0.0 };
+    // What justification added to the spaces is theirs, not the letters' beside them.
+    let drawn = segment_width - stretched.iter().sum::<f64>();
+    let width_scale = if width_sum > 1e-6 { drawn / width_sum } else { 0.0 };
     let mut cursor = x;
     let mut runs: Vec<(usize, f64, f64)> = Vec::new();
     for (offset, width) in widths.iter().enumerate() {
         let style_index = row_styles.and_then(|styles| styles.get(pos.saturating_add(offset))).and_then(|style| *style).unwrap_or(default_style);
-        let next = cursor + *width * width_scale;
+        let next = cursor + *width * width_scale + stretched.get(offset).copied().unwrap_or(0.0);
         match runs.last_mut() {
             Some((prev, _, to)) if *prev == style_index => *to = next,
             _ => runs.push((style_index, cursor, next)),
@@ -2808,6 +2818,46 @@ fn marks_style_themselves(
     out
 }
 
+/// `sources` with the gap beside an underlined or struck word in the style of the words on its
+/// other side: a gap between two runs is of neither, so the line must not run on under it. A space
+/// that is part of the run itself keeps its line.
+fn rules_end_at_words(
+    draft: &str,
+    mut sources: Vec<(std::ops::Range<usize>, usize)>,
+    lines: &[TextLine],
+    style: &BlockStyle,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    // The styles the edit itself gave stand as given.
+    if !style.sources.is_empty() {
+        return sources;
+    }
+    let more_ruled = |a: usize, b: usize| {
+        lines.get(a).zip(lines.get(b)).is_some_and(|(a, b)| (a.underline && !b.underline) || (a.strikethrough && !b.strikethrough))
+    };
+    for i in 1..sources.len() {
+        let Some([before, after]) = sources.get_mut(i - 1..=i) else { break };
+        if before.0.end != after.0.start {
+            continue;
+        }
+        let own = |source: usize, end: bool| {
+            lines.get(source).is_some_and(|l| if end { l.text.ends_with(char::is_whitespace) } else { l.text.starts_with(char::is_whitespace) })
+        };
+        if more_ruled(after.1, before.1) && !own(after.1, false) {
+            let text = draft.get(after.0.clone()).unwrap_or_default();
+            let gap = text.len() - text.trim_start().len();
+            before.0.end += gap;
+            after.0.start += gap;
+        } else if more_ruled(before.1, after.1) && !own(before.1, true) {
+            let text = draft.get(before.0.clone()).unwrap_or_default();
+            let gap = text.len() - text.trim_end().len();
+            before.0.end -= gap;
+            after.0.start -= gap;
+        }
+    }
+    sources.retain(|(range, _)| !range.is_empty());
+    sources
+}
+
 /// How far apart the paragraph's rows are: the last step between two of them.
 fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
     block
@@ -3023,6 +3073,7 @@ pub(crate) fn rewrite_styled_block(
     let over = super::grouping::over_marks(&block.rows, lines);
     let sources = draft_sources(block, draft, style)?;
     let sources = marks_style_themselves(draft, sources, &over, lines, style);
+    let sources = rules_end_at_words(draft, sources, lines, style);
     let mut styled = apply_range_styles(first, lines, sources, &ranges, style);
     let p = page_dict(doc, page)?;
     let crop = p.crop(doc);
@@ -3442,6 +3493,8 @@ pub(crate) fn rewrite_styled_block(
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
+            let mut stretched = Vec::new();
+            let mut kept_widths = None;
             // Each run in its own graphics state, restating what its source set inside its text
             // object (`gs`, stroke, line width, `Tr`; #3508/#3509) from the state the rewrite is
             // drawn in: a `gs` has no inverse, so one run's ExtGState would stay for the next.
@@ -3470,6 +3523,7 @@ pub(crate) fn rewrite_styled_block(
                 let (ops, width) = exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &state, tm, size_of(source, item.1), along)?;
                 block_ops.extend(ops);
                 segment_width = width;
+                kept_widths = Some(kept_letter_widths(&xs, x + width));
             } else {
                 let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| match drawn_gap {
                     Some(gap) if m.encode(" ").is_none() => gap,
@@ -3481,7 +3535,8 @@ pub(crate) fn rewrite_styled_block(
                 let tab = if per_unit.abs() > 1e-9 { tab_advance(item, space) / per_unit } else { 0.0 };
                 let run = SourceRun { metrics: m, text: &string, size: size_of(source, item.1), space, matrix: tm, tab };
                 block_ops.extend(run.show(&mut state, extra)?);
-                segment_width += stretch * string.matches(' ').count() as f64;
+                stretched = string.chars().map(|c| if c == ' ' { stretch } else { 0.0 }).collect();
+                segment_width += stretched.iter().sum::<f64>();
             }
             mark_script(&mut block_ops, shows, script_of(item.1).unwrap_or(source.script));
             if reset_tr {
@@ -3490,7 +3545,8 @@ pub(crate) fn rewrite_styled_block(
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
             // own style for the underline and strikethrough. Stroke each run separately.
             let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or(&[]);
-            let deco_runs = segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos);
+            let widths = kept_widths.as_deref().unwrap_or(widths);
+            let deco_runs = segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos, &stretched);
             emit_run_decorations(
                 &mut block_ops,
                 deco_runs,

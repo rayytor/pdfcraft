@@ -254,3 +254,42 @@ fn a_row_left_a_little_short_of_a_justified_edge_is_stretched_to_it() {
     let end = rows[0].last().unwrap()[1];
     assert!((end - EDGE).abs() < 0.3, "the first row ends at {end}: {rows:?}");
 }
+
+/// The underlined words of a justified paragraph in a font without a space: wherever typing in
+/// front moves them, the line starts and ends with the word. It ran on under part of the gap on
+/// either side (the gap before the word took the word's style, and what justification added to
+/// the gap after it was counted as the word's).
+#[test]
+fn an_underline_in_a_justified_paragraph_ends_at_its_words() {
+    let rows: [(&[&str], i32); 4] = [
+        (&["aaaa", "bbbbb", "ccccc", "ddddd", "eeeee"], 300),
+        (&["fffff", "ggggg", "hhhhh", "iiiii", "jjjjj"], 175),
+        (&["kkkkk", "llll", "mmmmm", "nnnnn", "oooo"], 425),
+        (&["pppp", "rrrr", "ssss"], 250),
+    ];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, (words, gap)) in rows.iter().enumerate() {
+        let shown: Vec<String> = words.iter().map(|w| format!("({w})")).collect();
+        content.push_str(&format!(" 1 0 0 1 {LEFT} {} Tm [{}] TJ", 700 - 12 * i, shown.join(&format!(" -{gap} "))));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "<< /BaseEncoding /WinAnsiEncoding /Differences [32 /bullet] >>", 500);
+    for step in 0..6 {
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        let (draft, ranges) = if step == 0 {
+            let at = block.reflow_text.find("hhhhh").unwrap();
+            (block.reflow_text.clone(), vec![text::RangeStyle { range: at..at + 5, underline: Some(true), ..Default::default() }])
+        } else {
+            (format!("qqq {}", block.reflow_text), Vec::new())
+        };
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { ranges, ..Default::default() }).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let word: Vec<_> = lines.iter().filter(|l| l.underline).collect();
+        assert_eq!(word.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["hhhhh"], "step {step}");
+        let left = word[0].ink[0][0];
+        let right = left + 5.0 * GLYPH;
+        let drawn = text::painted_paths(&doc, 0);
+        assert_eq!(drawn.len(), 1, "step {step}: {drawn:?}");
+        assert!((drawn[0][0] - left).abs() < 0.1 && (drawn[0][2] - right).abs() < 0.1, "step {step}: the word is at {left} to {right}: {drawn:?}");
+    }
+}
