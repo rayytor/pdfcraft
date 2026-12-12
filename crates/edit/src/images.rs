@@ -43,6 +43,9 @@ pub struct PageImage {
     pub object: Option<ObjRef>,
     /// Whether this is grouped Form artwork, edited as a whole (including its nested content).
     pub is_form: bool,
+    /// How opaque it is painted (`0.0..=1.0`): the fill alpha (`/ca`) in force at its `Do`, which
+    /// is what [`ImageChange::SetOpacity`] sets.
+    pub opacity: f64,
     /// Pixel size; zero for vector/grouped Form artwork.
     pub width: u32,
     pub height: u32,
@@ -133,6 +136,8 @@ struct Placement {
     matrix: Matrix,
     clip: [f64; 4],
     clips: Vec<ClipPath>,
+    /// The fill alpha, which images are painted with.
+    opacity: f64,
 }
 
 /// Path coordinates are transformed when constructed; q/Q save clips, not the current path.
@@ -148,12 +153,26 @@ struct ImageState {
 impl ImageState {
     fn new(matrix: Matrix, clip: [f64; 4], clips: Vec<ClipPath>) -> Self {
         Self {
-            placement: Placement { matrix, clip, clips },
+            placement: Placement { matrix, clip, clips, opacity: 1.0 },
             stack: Vec::new(),
             path: BezPath::new(),
             subpath_start: None,
             pending_clip: None,
             app_crop: false,
+        }
+    }
+
+    /// Reads the fill alpha a `gs` sets, from the resources the stream is drawn with.
+    fn set_opacity(&mut self, doc: &Document, resources: &Dict, op: &Op) {
+        if !op.is("gs") {
+            return;
+        }
+        let Some(name) = op.name(0) else { return };
+        let mut held = None;
+        let state = crate::text::resource_dict(doc, resources, b"ExtGState", &mut held).and_then(|all| all.get(name)).map(|s| doc.resolve(s));
+        let alpha = state.as_ref().and_then(|s| s.as_dict()).and_then(|s| s.get(b"ca")).and_then(|a| doc.resolve(a).as_f64());
+        if let Some(alpha) = alpha.filter(|a| a.is_finite()) {
+            self.placement.opacity = alpha.clamp(0.0, 1.0);
         }
     }
 
@@ -292,8 +311,10 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
     // The streams are one stream in pieces, so the graphics state and operators carry over.
     let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let pieces = joined(&content_streams(doc, &p.dict)?);
+    let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     for (i, op) in pieces.parse().ops.iter().enumerate() {
         state.apply(op)?;
+        state.set_opacity(doc, &resources, op);
         let ctm = state.placement.matrix;
         if op.is("Do") {
             let Some(name) = op.name(0) else { continue };
@@ -353,6 +374,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                 name: String::from_utf8_lossy(name).into_owned(),
                 object: resource.as_ref(),
                 is_form,
+                opacity: state.placement.opacity,
                 width: if is_form { 0 } else { s.dict.int(b"Width").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
                 height: if is_form { 0 } else { s.dict.int(b"Height").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
                 stream: pieces.piece_of(op.span.start),
@@ -389,6 +411,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
         for (i, op) in ops.iter().enumerate() {
             st.apply(op)?;
+            st.set_opacity(doc, resources, op);
             let ctm = st.placement.matrix;
             if op.is("Do") {
                 let Some(name) = op.name(0) else { continue };
@@ -405,6 +428,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         });
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
+                    inner.placement.opacity = st.placement.opacity;
                     let piece = stream(op);
                     walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
                     if form.obj.is_some() {
@@ -429,6 +453,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     name: String::from_utf8_lossy(name).into_owned(),
                     object: Some(r),
                     is_form: false,
+                    opacity: st.placement.opacity,
                     width: s.dict.int(b"Width").unwrap_or(0).max(0) as u32,
                     height: s.dict.int(b"Height").unwrap_or(0).max(0) as u32,
                     stream: stream(op),

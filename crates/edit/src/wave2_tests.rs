@@ -122,6 +122,8 @@ fn an_opacity_is_set_for_the_picture_alone_and_replaced_by_the_next() {
     let mut doc = pdf("q 100 0 0 100 10 10 cm /GS0 gs /Im0 Do Q /Im0 Do");
     for opacity in [0.3, 0.7] {
         change_image(&mut doc, 0, 0, &ImageChange::SetOpacity(opacity)).unwrap();
+        let read: Vec<f64> = crate::page_images(&reopen(&doc), 0).unwrap().iter().map(|i| i.opacity).collect();
+        assert_eq!(read, [opacity, 1.0], "read back, and the other picture stays opaque");
     }
     let drawn = content(&doc);
     assert_eq!(drawn.matches("/PdfCraftImageOpacity MP").count(), 1, "{drawn}");
