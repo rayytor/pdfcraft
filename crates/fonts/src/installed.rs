@@ -195,6 +195,41 @@ impl InstalledFonts {
         other.sort_by_key(|(rank, _)| *rank);
         same.into_iter().map(|(_, f)| (f, Match::Same)).chain(other.into_iter().map(|(_, f)| (f, Match::Other))).collect()
     }
+
+    /// Like [`Self::candidates`], but when `preferred_family` is set, installed faces matching
+    /// that family or PostScript name (closest weight/slant first) are tried first before the
+    /// automatic matches.
+    pub fn candidates_with_fallback(
+        &self,
+        base_font: &str,
+        bold: bool,
+        italic: bool,
+        class: FontClass,
+        preferred_family: Option<&str>,
+    ) -> Vec<(&InstalledFace, Match)> {
+        let Some(preferred_name) = preferred_family.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.candidates(base_font, bold, italic, class);
+        };
+        let wanted_pref = key(preferred_name);
+        let wanted_base = family_key(base_font);
+        let mut preferred: Vec<(u32, &InstalledFace, Match)> = Vec::new();
+        for face in &self.faces {
+            if key(&face.family) == wanted_pref || key(&face.postscript) == wanted_pref {
+                let style = style_distance(face, bold, italic);
+                let rank = style * 20 + weight_distance(face, bold);
+                let kind = if !wanted_base.is_empty() && key(&face.family) == wanted_base && style == 0 { Match::Same } else { Match::Other };
+                preferred.push((rank, face, kind));
+            }
+        }
+        preferred.sort_by_key(|(rank, _, _)| *rank);
+        let mut out: Vec<(&InstalledFace, Match)> = preferred.into_iter().map(|(_, f, m)| (f, m)).collect();
+        for (face, matched) in self.candidates(base_font, bold, italic, class) {
+            if !out.iter().any(|(existing, _)| existing.path == face.path) {
+                out.push((face, matched));
+            }
+        }
+        out
+    }
 }
 
 /// Well-known faces, best first within their kind, for a stand-in when no face is made to the

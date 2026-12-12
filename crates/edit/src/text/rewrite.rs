@@ -92,6 +92,34 @@ thread_local! {
     pub(crate) static TEST_INSTALLED_FONTS: std::cell::RefCell<std::sync::Arc<pdfcraft_fonts::installed::InstalledFonts>> = Default::default();
 }
 
+thread_local! {
+    /// Scoped preferred fallback font family for text editing on this thread.
+    static PREFERRED_FALLBACK_FONT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `family` set as the preferred installed fallback font family to try first
+/// when a document's embedded font subset lacks glyphs during text editing.
+pub fn with_fallback_font<R>(family: Option<&str>, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<String>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PREFERRED_FALLBACK_FONT.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let next = family.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let prev = PREFERRED_FALLBACK_FONT.with(|slot| slot.borrow_mut().replace(next.unwrap_or_default()).filter(|s| !s.is_empty()));
+    if family.map(str::trim).is_none_or(str::is_empty) {
+        PREFERRED_FALLBACK_FONT.with(|slot| *slot.borrow_mut() = None);
+    }
+    let _guard = Guard(prev);
+    f()
+}
+
+/// The preferred installed fallback font family active on this thread, if any.
+pub(crate) fn preferred_fallback_font() -> Option<String> {
+    PREFERRED_FALLBACK_FONT.with(|slot| slot.borrow().clone().filter(|s| !s.is_empty()))
+}
+
 /// Replace the text of line `line` (an index into [`text_lines`]) on `page` with `text`.
 pub fn replace_line(doc: &mut Document, page: usize, line: usize, text: &str) -> Result<LineEdit, EditError> {
     let edit = replace_line_with_limit(doc, page, line, text, MAX_TYPE3_GLYPHS)?;
@@ -108,7 +136,7 @@ pub fn replace_line(doc: &mut Document, page: usize, line: usize, text: &str) ->
 /// Every line the rewrite drops is checked, not only the one being replaced: a line's runs need
 /// not share a rendering mode (see [`TextLine::clips`]), and [`coincident_ops`] drops a whole
 /// overlapping line without regard to its mode -- so a mask could go with text that is ink.
-fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<usize>) -> Result<(), EditError> {
+pub(super) fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<usize>) -> Result<(), EditError> {
     if lines.iter().any(|l| l.clips && l.ops.iter().any(|op| dropped.contains(op))) {
         return Err(EditError::Invalid("text used as a clipping path cannot be edited: its glyphs mask the artwork behind them".into()));
     }
@@ -342,7 +370,12 @@ impl KeptText {
         if source.invisible {
             return Ok(None);
         }
-        let within = style.size.is_none() && style.width.is_none() && style.offset.is_none() && style.ranges.iter().all(|r| r.size.is_none());
+        let within = style.size.is_none()
+            && style.width.is_none()
+            && style.offset.is_none()
+            && style.indent.is_none()
+            && style.rotation.is_none()
+            && style.ranges.iter().all(|r| r.size.is_none());
         let mut expected = shown_letters(doc, page, within)?;
         for c in source.editor_text.chars().filter(|c| counted_letter(*c)) {
             *expected.entry(c).or_default() -= 1;
@@ -487,7 +520,7 @@ fn choose_rewrite_path(
         use_styled_path: upright
             && !hebrew
             && !visual_indic
-            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
+            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
     })
 }
 
@@ -672,8 +705,11 @@ impl Advance<'_> {
                 source_advance
                     + fallback.widths.iter().map(|(ch, width)| counts.get(ch).copied().unwrap_or(0) as f64 * width * self.size).sum::<f64>()
                     + fallback_count as f64 * self.char_spacing
+                    + s.matches(' ').count() as f64 * self.word_spacing
             }
-            (None, None) => self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra,
+            (None, None) => {
+                self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra + s.matches(' ').count() as f64 * self.word_spacing
+            }
         };
         t * self.scale * self.k
     }
@@ -754,7 +790,7 @@ fn drawn_movement(ctm: [f64; 6], dx: f64, dy: f64) -> Result<Option<(f64, f64)>,
 }
 
 /// The paragraph's first text matrix, taken from where its text starts to where it is written.
-fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError> {
+pub(super) fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError> {
     if first.ctm == emit.ctm {
         return Ok(first.tm);
     }
@@ -858,12 +894,15 @@ struct LineWriter<'a> {
     size: f64,
     space: f64,
     char_spacing: f64,
+    base_word_spacing: f64,
     lead: f64,
+    space_after: f64,
 }
 
 /// What carries over from one line to the next.
 struct LineCursor {
     x: f64,
+    y: f64,
     tw_set: f64,
     shown_font: String,
 }
@@ -904,7 +943,7 @@ impl LineWriter<'_> {
         }
     }
 
-    /// Writes one wrapped line of its logical draft row, returning its underline (x0, x1, y) in text space. `wrap`: whether
+    /// Writes one wrapped line of its logical draft row, returning its baseline span (x0, x1, y) in text space. `wrap`: whether
     /// this line continues the previous one because a word did not fit, and, when it does, how
     /// many separator characters the wrap consumed (0 for a Chinese/Japanese word split).
     fn write_line(
@@ -921,9 +960,10 @@ impl LineWriter<'_> {
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
         let interior = body.matches(' ').count();
-        let tw = self.stretch(index, body, last, line_align == Some(crate::added::Align::Justify));
-        let (shown, visible) = self.shown(line, body, tw);
-        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        let justify_tw = self.stretch(index, body, last, line_align == Some(crate::added::Align::Justify));
+        let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
+        let (shown, visible) = self.shown(line, body, justify_tw);
+        let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
         if index > 0 {
             // Inside this text object, so the marker starts and ends here. `/PCHard` is a newline
             // that was already in the text. `/PCSoft` rejoins when the box widens, with `/N` the
@@ -939,10 +979,12 @@ impl LineWriter<'_> {
             }
             ops.push(Op::new("EMC", vec![]));
         }
+        let step_y = if index > 0 { self.lead + if !soft { self.space_after } else { 0.0 } } else { 0.0 };
         if index > 0 || dx != 0.0 {
-            ops.push(Op::new("Td", vec![n(dx - cursor.x), n(if index > 0 { -self.lead } else { 0.0 })]));
+            ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step_y)]));
         }
         cursor.x = dx;
+        cursor.y -= step_y;
         // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3), so where a space is
         // shown with another code (a composite font, a generated Type 3 font, a subset without a
         // space) the extra space follows each space as a TJ adjustment instead.
@@ -960,18 +1002,17 @@ impl LineWriter<'_> {
             ops.extend(source_show(metrics, &indic_line, self.size, self.space, self.char_spacing, tw + stretch)?);
         } else {
             // Stretched without word spacing: shown up to and including each space, then moved on.
-            let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
+            let pieces: Vec<&str> = if stretch != 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
             for piece in pieces {
                 self.show_piece(piece, line, tw, cursor, ops)?;
-                if stretch > 0.0 && piece.ends_with(' ') {
+                if stretch != 0.0 && piece.ends_with(' ') {
                     ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * stretch / self.size)])]));
                 }
             }
         }
-        let tw = tw + stretch;
-        // Underlined to the line's last word, over its stretched gaps.
-        let w = (visible + tw * interior as f64 * self.scale * self.k) / self.k;
-        Ok((dx, dx + w, -(index as f64) * self.lead - self.size * 0.12))
+        // Underlined/struck to the line's last word, over its stretched gaps.
+        let w = (visible + justify_tw * interior as f64 * self.scale * self.k) / self.k;
+        Ok((dx, dx + w, cursor.y))
     }
 
     fn show_piece(&self, piece: &str, line: &str, tw: f64, cursor: &mut LineCursor, ops: &mut Vec<Op>) -> Result<(), EditError> {
@@ -1030,10 +1071,13 @@ struct BlockPlan<'a> {
     emit: &'a Origin,
     after: &'a TextState,
     movement: Option<(f64, f64)>,
+    rotation: Option<(f64, [f64; 2])>,
     state: TextState,
     tm: [f64; 6],
     size: f64,
     underline: bool,
+    strikethrough: bool,
+    reset_tr: bool,
 }
 
 fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, bool, usize)], show_font: String) -> Result<Vec<Op>, EditError> {
@@ -1046,23 +1090,43 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
         ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(ax), n(ay)]));
         ctm = Matrix([1.0, 0.0, 0.0, 1.0, ax, ay]).then(&ctm);
     }
+    if let Some((delta_deg, [cx, cy])) = plan.rotation {
+        let (s, c) = delta_deg.to_radians().sin_cos();
+        let u = Matrix([1.0, 0.0, 0.0, 1.0, -cx, -cy]).then(&Matrix([c, s, -s, c, 0.0, 0.0])).then(&Matrix([1.0, 0.0, 0.0, 1.0, cx, cy]));
+        let inv = ctm.invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
+        let rot_cm = ctm.then(&u).then(&inv);
+        ops.push(Op::new("cm", rot_cm.0.iter().map(|v| n(*v)).collect()));
+        ctm = rot_cm.then(&ctm);
+    }
     // Painted as the paragraph was, including what its text object set before the first show.
-    ops.extend(plan.state.paint_ops(plan.after, ctm.0));
+    let mut drawn_from = plan.after.clone();
+    if plan.block.invisible {
+        drawn_from.render_mode = 0;
+    }
+    ops.extend(plan.state.paint_ops(&drawn_from, ctm.0));
     ops.push(Op::new("BT", vec![]));
     let mut state = plan.state.clone();
     state.word_spacing = 0.0;
     // The font the next run is shown in: the one the BT sets, until a run of another fallback subset.
-    let mut cursor = LineCursor { x: 0.0, tw_set: 0.0, shown_font: show_font.clone() };
+    let mut cursor = LineCursor { x: 0.0, y: 0.0, tw_set: 0.0, shown_font: show_font.clone() };
     state.font = Some((show_font, plan.size));
     if let Some([r, g, bl]) = plan.style.color {
         state.fill = vec![Op::new("rg", vec![n(r), n(g), n(bl)])];
     }
     ops.extend(state.ops());
     ops.push(Op::new("Tm", plan.tm.iter().map(|v| n(*v)).collect()));
-    let underlines = writer.write_all(wrapped, &mut cursor, &mut ops)?;
+    let spans = writer.write_all(wrapped, &mut cursor, &mut ops)?;
     ops.push(Op::new("ET", vec![]));
+    if plan.reset_tr {
+        ops.push(Op::new("Tr", vec![Object::Int(0)]));
+    }
     if plan.underline {
+        let underlines: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise - plan.size * 0.12)).collect();
         ops.extend(underline_ops(&state.fill, &plan.tm, plan.size, &underlines));
+    }
+    if plan.strikethrough {
+        let strikes: Vec<(f64, f64, f64)> = spans.iter().map(|&(x0, x1, y)| (x0, x1, y + state.rise + plan.size * 0.32)).collect();
+        ops.extend(underline_ops(&state.fill, &plan.tm, plan.size, &strikes));
     }
     ops.push(Op::new("Q", vec![]));
     Ok(ops)
@@ -1072,7 +1136,7 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
 /// its last row was, after any backgrounds between the rows, or between two halves of the text
 /// object. The paragraph's own operators (and another drawing on the same baseline: a fake-bold
 /// second copy, an invisible text layer) go, so the new text is all that may show.
-fn shows_before_paragraph(ops: &[Op], from: usize, to: usize, dropped: &std::collections::HashSet<usize>) -> bool {
+pub(super) fn shows_before_paragraph(ops: &[Op], from: usize, to: usize, dropped: &std::collections::HashSet<usize>) -> bool {
     ops.get(from..to)
         .unwrap_or_default()
         .iter()
@@ -1091,16 +1155,58 @@ struct ParaStyle {
 /// Spacing and scaling (text state), with the chosen values. `phrase` is the size an OCR phrase
 /// is drawn at when none is chosen, in place of its first word's own (#3313).
 fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
+    if [
+        style.size,
+        style.line_spacing,
+        style.char_spacing,
+        style.word_spacing,
+        style.scale,
+        style.space_after,
+        style.indent,
+        style.rotation,
+        style.stroke_width,
+    ]
+    .iter()
+    .flatten()
+    .any(|v| !v.is_finite())
+        || style.color.is_some_and(|c| c.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)))
+        || style.stroke_color.is_some_and(|c| c.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)))
+        || style.space_after.is_some_and(|v| !(0.0..=14_400.0).contains(&v))
+        || style.stroke_width.is_some_and(|v| !(0.0..=14_400.0).contains(&v))
+    {
+        return Err(EditError::Invalid("the paragraph's formatting must use finite numbers".into()));
+    }
+    let n = pdfcraft_content::num;
     let (font_name, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
     let k = o.k.max(1e-6);
     // The size in text space: points ÷ the text-to-user scale.
-    let size = style.size.or(phrase).map_or(old_size, |pt| (pt / k).max(0.1));
+    let base_size = style.size.or(phrase).map_or(old_size, |pt| (pt / k).max(0.1));
+    let mut size = base_size;
     let mut state = o.state.clone();
+    if let Some(script) = style.script {
+        size = (base_size * script.size_factor()).max(0.1);
+        state.rise = match script {
+            super::blocks::TextScript::Normal => 0.0,
+            super::blocks::TextScript::Superscript | super::blocks::TextScript::Subscript => state.rise + base_size * script.rise_factor(),
+        };
+    }
     if let Some(c) = style.char_spacing {
         state.char_spacing = c / k;
     }
+    if let Some(w) = style.word_spacing {
+        state.word_spacing = w / k;
+    }
     if let Some(sc) = style.scale {
         state.scale = (sc / 100.0).clamp(0.1, 10.0);
+    }
+    if let Some(mode) = style.render_mode {
+        state.render_mode = mode.pdf_mode();
+    }
+    if let Some([r, g, b]) = style.stroke_color {
+        state.stroke = vec![Op::new("RG", vec![n(r), n(g), n(b)])];
+    }
+    if let Some(sw) = style.stroke_width {
+        state.line_width = Some(sw / o.ctm[2].hypot(o.ctm[3]).max(1e-6));
     }
     // At the phrase's size, the first word's text matrix still carries its own width: scale it
     // back, so the line is as wide as the scan whatever size OCR guessed for that word.
@@ -1130,7 +1236,8 @@ fn source_font(
     let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
     let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
-    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
+    let reuse =
+        style.family.is_none() && style.bold.is_none() && style.italic.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
     let space = metrics.as_ref().map_or(0.33, |m| match drawn_gap {
         Some(gap) if m.encode(" ").is_none() => gap,
         _ => source_space(doc, fonts_res, m),
@@ -1232,7 +1339,16 @@ pub(crate) fn rewrite_block_from(
     let source_advances: HashMap<char, Option<f64>> = source
         .metrics
         .as_ref()
-        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
+        .filter(|_| {
+            !reuse
+                && upright
+                && !hebrew
+                && !visual_indic
+                && style.family.is_none()
+                && style.bold.is_none()
+                && style.italic.is_none()
+                && needs_type3(&flat)
+        })
         .map(|m| {
             let mut advances = HashMap::new();
             for ch in flat.chars() {
@@ -1246,6 +1362,7 @@ pub(crate) fn rewrite_block_from(
     // The chosen style also determines the real Japanese fallback outlines and advances.
     let (family, bold, italic) = style.family.unwrap_or((source_family(&b.base_font), b.bold, b.italic));
     let bold = style.bold.unwrap_or(bold);
+    let italic = style.italic.unwrap_or(italic);
     let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
     if !(dx.is_finite() && dy.is_finite()) {
         return Err(EditError::Invalid("the paragraph can't be moved that far".into()));
@@ -1265,13 +1382,25 @@ pub(crate) fn rewrite_block_from(
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
+    let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (b.rect[0] + dx)));
+    let move_dx = dx + effective_indent;
+    let geometry =
+        ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx: move_dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
+    let width = if style.indent.is_some() { (width - effective_indent).clamp((size * k).min(14_400.0), 14_400.0) } else { width };
     // A justified paragraph keeps its justification and wraps to the edge its rows were stretched
     // to (Dokuman), not to its box, which reaches past it by the space each row ends in.
-    let auto_justified = (upright && !rtl && !centred && style.width.is_none() && style.align.is_none() && style.aligns.is_empty())
-        .then(|| justified_edge(&b, &lines))
-        .flatten();
+    let auto_justified = (upright
+        && !rtl
+        && !centred
+        && style.width.is_none()
+        && style.align.is_none()
+        && style.aligns.is_empty()
+        && style.word_spacing.is_none()
+        && style.indent.is_none()
+        && style.rotation.is_none())
+    .then(|| justified_edge(&b, &lines))
+    .flatten();
     let width = auto_justified.map_or(width, |edge| (edge - b.rect[0]).max(1.0));
     let align = if centred {
         Some(crate::added::Align::Center)
@@ -1280,7 +1409,11 @@ pub(crate) fn rewrite_block_from(
     };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
-    let movement = drawn_movement(emit.ctm, dx, dy)?;
+    let movement = drawn_movement(emit.ctm, move_dx, dy)?;
+    let rotation = style.rotation.and_then(|deg| {
+        let delta = deg - b.rotation;
+        (delta.abs() > 1e-6).then_some((delta, [(b.rect[0] + b.rect[2]) / 2.0 + dx, (b.rect[1] + b.rect[3]) / 2.0 + dy]))
+    });
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
@@ -1289,6 +1422,7 @@ pub(crate) fn rewrite_block_from(
         None
     };
     let source_metrics = source.metrics.as_ref().filter(|_| reuse);
+    let base_word_spacing = if align == Some(crate::added::Align::Justify) { 0.0 } else { style.word_spacing.map_or(0.0, |w| w / k) };
     let advance = Advance {
         partial_advances: &source_advances,
         source: source_metrics,
@@ -1299,14 +1433,14 @@ pub(crate) fn rewrite_block_from(
         size,
         space: source.space,
         char_spacing: o_state.char_spacing,
-        // Rows are drawn without word spacing but a justified row's stretch (`block_ops`), so a
-        // justified paragraph is measured without its first row's old stretch too.
+        // Rows are drawn without word spacing unless `style.word_spacing` is set or a justified
+        // row stretches it (`block_ops`).
         word_spacing: if align == Some(crate::added::Align::Justify) { 0.0 } else { o_state.word_spacing },
         scale: o_state.scale,
         k,
     };
     let width = if !upright && style.width.is_none() && members.len() == 1 {
-        turned_line_width(first, crop, [dx, dy], width, &text, &advance)
+        turned_line_width(first, crop, [move_dx, dy], width, &text, &advance)
     } else {
         width
     };
@@ -1328,6 +1462,7 @@ pub(crate) fn rewrite_block_from(
         &mut fonts_res,
     )?;
     let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
+    let space_after = style.space_after.unwrap_or(0.0) / k;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is
@@ -1356,16 +1491,19 @@ pub(crate) fn rewrite_block_from(
         size,
         space: source.space,
         char_spacing: o_state.char_spacing,
+        base_word_spacing,
         lead,
+        space_after,
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let widest = wrapped.iter().map(|(l, _, _)| advance.of(l)).fold(width, f64::max);
-    let reach = crate::Reach { rect: b.rect, offset: [dx, dy], width: widest, rows: wrapped.len(), pitch: lead * k, upright };
+    let reach = crate::Reach { rect: b.rect, offset: [move_dx, dy], width: widest, rows: wrapped.len(), pitch: (lead + space_after) * k, upright };
     let over = crate::revealed_under_paint(doc, page, b.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
+    let reset_tr = style.render_mode.is_some() && o_state.render_mode != 0;
     let plan = BlockPlan {
         block: &b,
         lines: &lines,
@@ -1373,10 +1511,13 @@ pub(crate) fn rewrite_block_from(
         emit,
         after: drawn_from,
         movement,
+        rotation,
         state: o_state,
         tm,
         size,
         underline: style.underline == Some(true),
+        strikethrough: style.strikethrough == Some(true),
+        reset_tr,
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, font.show_font.clone())?;
     let on_top = crate::lift_on_top(over, &mut block_ops);

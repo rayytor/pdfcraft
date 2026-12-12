@@ -220,18 +220,7 @@ fn serif_page(base_font: &str) -> Document {
 fn bold_world(doc: &mut Document) -> LineEdit {
     let block = text_blocks(doc, 0).unwrap().remove(0);
     let at = block.editor_text.find("world").unwrap();
-    let range = RangeStyle {
-        range: at..at + 5,
-        family: None,
-        resource: None,
-        size: None,
-        color: None,
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: Some(true),
-        italic: None,
-    };
+    let range = RangeStyle { range: at..at + 5, bold: Some(true), ..Default::default() };
     let style = BlockStyle { ranges: vec![range], push_below: true, ..Default::default() };
     rewrite_block(doc, 0, 0, Some(&block.editor_text), &style).unwrap()
 }

@@ -95,6 +95,11 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::PushToNextPage { .. }
         | Edit::EditTextLine { .. }
         | Edit::EditTextBlock { .. }
+        | Edit::CreateTextBlock { .. }
+        | Edit::JoinTextBlocks { .. }
+        | Edit::SplitTextBlock { .. }
+        | Edit::RemoveKerning { .. }
+        | Edit::ConvertTextToOutlines { .. }
         | Edit::WrapText { .. }
         | Edit::PrepareText { .. }
         | Edit::EditPageImage { .. }

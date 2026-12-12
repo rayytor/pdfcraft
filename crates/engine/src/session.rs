@@ -54,4 +54,23 @@ pub struct Session {
     /// What the XFA scripts' time limits are multiplied by (`None`: 1); see
     /// [`Session::with_xfa_time_scale`].
     pub(crate) xfa_time_scale: Option<u32>,
+    /// Preferred installed font family tried first when an embedded font subset lacks glyphs
+    /// during text editing (`None` restores automatic family/class matching).
+    pub(crate) fallback_font: Option<String>,
+}
+
+impl Session {
+    /// Sets the preferred installed font family to try first when a document's embedded font
+    /// subset lacks glyphs during text editing (`None` or blank restores automatic matching).
+    pub fn set_fallback_font(&mut self, family: Option<String>) {
+        self.fallback_font = family.and_then(|f| {
+            let trimmed = f.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+    }
+
+    /// The preferred fallback font family configured via [`Self::set_fallback_font`].
+    pub fn fallback_font(&self) -> Option<&str> {
+        self.fallback_font.as_deref()
+    }
 }

@@ -41,6 +41,8 @@ use regions::{
 };
 pub use session::TextSession;
 
+mod author;
+pub use author::{convert_text_to_outlines, create_text_block, join_text_blocks, remove_kerning, split_text_block};
 mod blocks;
 mod editor;
 mod fallback;
@@ -96,8 +98,8 @@ mod structure;
 #[cfg(test)]
 use blocks::wrap;
 pub use blocks::{
-    BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, block_overlapping, clear_block, reading_blocks, reading_blocks_checked,
-    replace_block, text_blocks,
+    BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, block_overlapping, clear_block,
+    reading_blocks, reading_blocks_checked, replace_block, text_blocks,
 };
 use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
@@ -125,11 +127,11 @@ pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, text_lines};
 use lines::{page_dict, word_lines};
 #[cfg(test)]
 pub(crate) use rewrite::TEST_INSTALLED_FONTS;
-pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, replace_line, rewrite_block};
+pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, replace_line, rewrite_block, with_fallback_font};
 #[cfg(test)]
 pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
 use rewrite::{coincident_ops, rewrite_block_from, rewrite_block_unchecked};
-pub(crate) use rewrite::{installed_fonts, note_substitute, set_standard_font};
+pub(crate) use rewrite::{installed_fonts, note_substitute, preferred_fallback_font, set_standard_font};
 pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks, translate_shows};
 
 /// One line of existing text.

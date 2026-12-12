@@ -331,11 +331,16 @@ pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, Edit
     pull(doc, page, None)
 }
 
-/// How low the content of `page` may go: as low as the pages around it go, but not onto its
-/// footer. `None` when no page around tells.
+/// Default bottom margin (points) when no neighbouring page with content establishes a floor
+/// (for instance, a single-page document created from scratch).
+const DEFAULT_BOTTOM_MARGIN: f64 = 36.0;
+
+/// How low the content of `page` may go: as low as the pages around it go (or the default bottom
+/// margin when no neighbouring page has content), and never onto its footer.
 fn floor(doc: &Document, page: usize, here: &Body) -> Result<Option<f64>, EditError> {
     let around = lowest_around(doc, page, here.media, &[page])?;
-    Ok(around.map(|low| (here.media[1] + low).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP))))
+    let low = around.unwrap_or_else(|| DEFAULT_BOTTOM_MARGIN.min((here.media[3] - here.media[1]).max(0.0) * 0.1));
+    Ok(Some((here.media[1] + low).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP))))
 }
 
 /// The first band of `rows` that ends under `limit`: it and those after it overflow.
@@ -343,21 +348,39 @@ fn overflow(rows: &[(Vec<usize>, f64, f64)], limit: f64) -> Option<usize> {
     rows.iter().position(|(_, _, bottom)| *bottom < limit - 0.5)
 }
 
-/// Whether the content of `page` goes lower than the pages around it do (text was typed and what
-/// lay under it moved down).
+/// How many leading rows of band 0 stay above `limit` when band 0 itself overflows and is a single
+/// splittable paragraph (leaving at least [`MIN_ROWS`] rows on each side).
+fn split_first_band(doc: &Document, page: usize, here: &Body, band: &[usize], limit: f64) -> Result<Option<(Vec<Row>, usize)>, EditError> {
+    let Some(para) = rows_to_split(doc, page, here, band)? else {
+        return Ok(None);
+    };
+    let fit = para.iter().take_while(|r| r.bottom >= limit - 0.5).count().min(para.len().saturating_sub(MIN_ROWS));
+    Ok((fit >= MIN_ROWS).then_some((para, fit)))
+}
+
+/// Whether the content of `page` goes lower than the pages around it do (or below the default
+/// bottom margin on a standalone page).
 pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
     let Some(media) = upright_box(doc, page)? else {
         return Ok(false);
     };
     let here = body(doc, page, media)?;
-    Ok(floor(doc, page, &here)?.is_some_and(|limit| overflow(&bands(&here.things), limit).is_some()))
+    let Some(limit) = floor(doc, page, &here)? else {
+        return Ok(false);
+    };
+    let rows = bands(&here.things);
+    match overflow(&rows, limit) {
+        Some(first) if first > 0 => Ok(true),
+        Some(0) => Ok(split_first_band(doc, page, &here, &rows[0].0, limit)?.is_some()),
+        _ => Ok(false),
+    }
 }
 
 /// Moves what overflows `page` (the bands that end lower than the pages around it go) to the top
 /// of the page after it, whose content moves down by as much; then the rows of it that still
 /// fit come back, so a paragraph is split where the page ends. Gives whether anything moved;
-/// `false` changes nothing: nothing overflows, the whole page is one band, no next page, or
-/// pages of another size or turned. The next page may overflow in turn afterwards.
+/// `false` changes nothing: nothing overflows, the whole page is one unsplittable band, no next
+/// page, or pages of another size or turned. The next page may overflow in turn afterwards.
 pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditError> {
     let next = page + 1;
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
@@ -371,9 +394,51 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
         return Ok(false);
     };
     let rows = bands(&here.things);
-    let Some(first) = overflow(&rows, limit).filter(|first| *first > 0) else {
+    let Some(first) = overflow(&rows, limit) else {
         return Ok(false);
     };
+    if first == 0 {
+        let Some((para, fit)) = split_first_band(doc, page, &here, &rows[0].0, limit)? else {
+            return Ok(false);
+        };
+        let there = body(doc, next, next_media)?;
+        let tail_top = para[fit].top;
+        let tail_bottom = rows.get(1..).and_then(|rest| rest.last()).map_or(para[para.len() - 1].bottom, |r| r.2);
+        let land = there.things.iter().map(|(_, r)| r[3]).reduce(f64::max).unwrap_or(rows[0].1 - media[1] + next_media[1]);
+        let dx = match (here.left, there.left) {
+            (Some(a), Some(b)) if (a - b).abs() <= MAX_MIRROR => b - a,
+            _ => 0.0,
+        };
+        let rest_moved: Vec<Thing> = rows[1..].iter().flat_map(|(members, ..)| members.iter().map(|i| here.things[*i].0)).collect();
+        let targets: Vec<ObjectTarget> = rest_moved
+            .iter()
+            .filter_map(|t| match t {
+                Thing::Paragraph(i) => Some(ObjectTarget { kind: ObjectKind::Text, index: *i }),
+                Thing::Picture(i) => Some(ObjectTarget { kind: ObjectKind::Image, index: *i }),
+                Thing::Path(_) => None,
+            })
+            .collect();
+        let mut tail_shapes: Vec<(usize, [f64; 4])> = para[fit..].iter().flat_map(|r| r.shows.iter().copied()).collect();
+        tail_shapes
+            .extend(rest_moved.iter().filter_map(|t| if let Thing::Path(i) = t { Some((here.paths[*i].paint, here.paths[*i].rect)) } else { None }));
+        let head_shapes: Vec<(usize, [f64; 4])> = para[..fit].iter().flat_map(|r| r.shows.iter().copied()).collect();
+        let mut removed = vec![here.things[rows[0].0[0]].0];
+        removed.extend(rest_moved);
+        let mut work = doc.clone();
+        let head_copied = copy_objects_with_paths(&work, page, &[], &head_shapes)?;
+        let tail_copied = copy_objects_with_paths(&work, page, &targets, &tail_shapes)?;
+        if let Some(lowest) = there.lowest() {
+            let things: Vec<Thing> = there.things.iter().map(|(t, _)| *t).collect();
+            let clips: Vec<usize> =
+                there.clips.iter().copied().filter(|i| there.paths[*i].rect[3] <= land + 0.5 && there.paths[*i].rect[1] >= lowest - 0.5).collect();
+            translate(&mut work, next, &there, &things, &clips, [0.0, -(tail_top - tail_bottom + DEFAULT_GAP)])?;
+        }
+        paste_objects(&mut work, next, &tail_copied, [dx, land - tail_top])?;
+        remove(&mut work, page, &here, &removed)?;
+        paste_objects(&mut work, page, &head_copied, [0.0, 0.0])?;
+        *doc = work;
+        return Ok(true);
+    }
     let there = body(doc, next, next_media)?;
     let (top, bottom) = (rows[first].1, rows[rows.len() - 1].2);
     let gap = (rows[first - 1].2 - top).max(0.0);

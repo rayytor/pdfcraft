@@ -39,18 +39,7 @@ const ITEM: &str = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (2. aaaaaaa bbbbbbb ccccccc d
                     1 0 0 1 72 676 Tm (    ..............................) Tj ET";
 
 fn colour(range: std::ops::Range<usize>) -> text::BlockStyle {
-    let range = text::RangeStyle {
-        range,
-        family: None,
-        resource: None,
-        size: None,
-        color: Some([1.0, 0.0, 0.0]),
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = text::RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     text::BlockStyle { ranges: vec![range], push_below: true, ..Default::default() }
 }
 

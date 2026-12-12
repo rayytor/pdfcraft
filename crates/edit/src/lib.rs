@@ -62,8 +62,9 @@ pub mod paragraph_align;
 pub mod text;
 pub use text::{
     BlockKey, BlockStyle, FontSubstitute, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, RangeStyle, ReadingBlocks, RunSources, SubstituteKind,
-    TextBlock, TextLine, TextSession, block_overlapping, clear_block, glyph_text_lines, reading_blocks, reading_blocks_checked, replace_block,
-    replace_line, rewrite_block, text_blocks, text_lines,
+    TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_overlapping, clear_block, convert_text_to_outlines, create_text_block,
+    glyph_text_lines, join_text_blocks, reading_blocks, reading_blocks_checked, remove_kerning, replace_block, replace_line, rewrite_block,
+    split_text_block, text_blocks, text_lines, with_fallback_font,
 };
 pub mod printer_marks;
 pub use printer_marks::{PrinterMarks, add_printer_marks};
@@ -100,3 +101,5 @@ mod find_replace_rows_tests;
 mod marked_isolation_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave1_tests;

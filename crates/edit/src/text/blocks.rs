@@ -539,6 +539,60 @@ pub fn replace_block(doc: &mut Document, page: usize, block: usize, text: &str) 
     rewrite_block(doc, page, block, Some(text), &BlockStyle::default())
 }
 
+/// Baseline script position for a paragraph or styled range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextScript {
+    /// Normal baseline position (`Ts = 0`, full size).
+    #[default]
+    Normal,
+    /// Superscript (~0.62× size, raised by ~+0.35 × base size).
+    Superscript,
+    /// Subscript (~0.62× size, lowered by ~−0.18 × base size).
+    Subscript,
+}
+
+impl TextScript {
+    /// Size scale multiplier applied to the base font size.
+    pub fn size_factor(self) -> f64 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Superscript | Self::Subscript => 0.62,
+        }
+    }
+
+    /// Text rise (`Ts`) as a fraction of the base font size.
+    pub fn rise_factor(self) -> f64 {
+        match self {
+            Self::Normal => 0.0,
+            Self::Superscript => 0.35,
+            Self::Subscript => -0.18,
+        }
+    }
+}
+
+/// How glyphs are painted (PDF `Tr` operator, ISO 32000-2 §9.3.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextRenderMode {
+    /// Fill text (`0 Tr`).
+    #[default]
+    Fill,
+    /// Stroke text outline (`1 Tr`).
+    Stroke,
+    /// Fill, then stroke text outline (`2 Tr`).
+    FillStroke,
+}
+
+impl TextRenderMode {
+    /// PDF `Tr` operand value (0, 1, or 2).
+    pub fn pdf_mode(self) -> i64 {
+        match self {
+            Self::Fill => 0,
+            Self::Stroke => 1,
+            Self::FillStroke => 2,
+        }
+    }
+}
+
 /// Formatting for a rewritten paragraph (`None` keeps the paragraph's own).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
@@ -550,6 +604,8 @@ pub struct BlockStyle {
     pub family: Option<(crate::added::Family, bool, bool)>,
     /// Override weight without choosing a different family (`None` keeps the source weight).
     pub bold: Option<bool>,
+    /// Override slant/italic without choosing a different family (`None` keeps the source slant).
+    pub italic: Option<bool>,
     /// Font size in points (user space).
     pub size: Option<f64>,
     /// Fill colour (RGB 0–1).
@@ -560,11 +616,30 @@ pub struct BlockStyle {
     pub aligns: Vec<Option<crate::added::Align>>,
     /// Draw a line under each line of text.
     pub underline: Option<bool>,
+    /// Draw a strikethrough line across each line of text.
+    pub strikethrough: Option<bool>,
+    /// Baseline script position (normal, superscript, subscript).
+    pub script: Option<TextScript>,
+    /// Glyph rendering mode (fill, stroke, fill+stroke; PDF `Tr`).
+    pub render_mode: Option<TextRenderMode>,
+    /// Stroke colour (RGB 0–1; PDF `RG`) for stroked/outlined text.
+    pub stroke_color: Option<[f64; 3]>,
+    /// Stroke line width in points (PDF `w`) for stroked/outlined text.
+    pub stroke_width: Option<f64>,
     /// Line spacing as a multiple of the font size (1.2 is ordinary).
     pub line_spacing: Option<f64>,
-    /// Character spacing (points) and horizontal scaling (percent).
+    /// Character spacing (points), word spacing (points, PDF `Tw`), and horizontal scaling (percent).
     pub char_spacing: Option<f64>,
+    pub word_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// Extra vertical gap in points inserted after explicit `\n` paragraph breaks inside the block,
+    /// and added to pushed-below spacing when `push_below` is set.
+    pub space_after: Option<f64>,
+    /// Horizontal left-indent offset in points applied to lines of the block (negative values
+    /// outdent, clamped so lines stay at or right of the page's left edge >= 0).
+    pub indent: Option<f64>,
+    /// Counterclockwise rotation angle in degrees around the block's center/anchor.
+    pub rotation: Option<f64>,
     /// Move the paragraph by `[dx, dy]` in user space (dragging its box).
     pub offset: Option<[f64; 2]>,
     /// Rewrap to this width in user space (dragging the box's edge).
@@ -594,7 +669,7 @@ pub struct BlockStyle {
     pub flow_around: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RangeStyle {
     pub range: std::ops::Range<usize>,
     pub family: Option<(crate::added::Family, bool, bool)>,
@@ -602,6 +677,11 @@ pub struct RangeStyle {
     pub size: Option<f64>,
     pub color: Option<[f64; 3]>,
     pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    pub script: Option<TextScript>,
+    pub render_mode: Option<TextRenderMode>,
+    pub stroke_color: Option<[f64; 3]>,
+    pub stroke_width: Option<f64>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
     /// Bold or not, italic or not, in the text's own typeface (Dokuman): the face of that family

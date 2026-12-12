@@ -529,6 +529,12 @@ pub enum Edit {
     PushToNextPage {
         page: usize,
     },
+    /// Like [`Edit::PushToNextPage`], and when `page` is the last page of the document and
+    /// overflows, atomically appends a blank page of the same MediaBox dimensions and pushes the
+    /// overflowed content onto it in one undoable step.
+    PushToNextPageAuto {
+        page: usize,
+    },
     /// Edit text in a paragraph box: replace paragraph `block` (from `Document::text_blocks`),
     /// rewrapped to the box's width.
     EditTextBlock {
@@ -537,6 +543,39 @@ pub enum Edit {
         text: String,
         /// Formatting changes (font, size, colour, alignment); default keeps the paragraph's.
         style: pdfcraft_edit::BlockStyle,
+    },
+    /// Create a new editable rich-text block inside `rect` (`[x0, y0, x1, y1]` in PDF user space)
+    /// on `page` (including blank pages), immediately visible to `Document::text_blocks`.
+    CreateTextBlock {
+        page: usize,
+        rect: [f64; 4],
+        text: String,
+        style: pdfcraft_edit::BlockStyle,
+    },
+    /// Merge two or more text blocks on `page` (sorted in reading order) into one block using the
+    /// first block's font, style and width, deleting the merged-in blocks cleanly.
+    JoinTextBlocks {
+        page: usize,
+        blocks: Vec<usize>,
+    },
+    /// Split `block` on `page` at character index `at_char` into two vertically stacked blocks
+    /// with a paragraph gap, preserving formatting on both halves.
+    SplitTextBlock {
+        page: usize,
+        block: usize,
+        at_char: usize,
+    },
+    /// Rewrite `block` on `page` cleanly without irregular `TJ` kerning adjustments while
+    /// preserving text, font, size, colour and position.
+    RemoveKerning {
+        page: usize,
+        block: usize,
+    },
+    /// Convert `block` on `page` into real PDF vector path operators (`m`, `l`, `c`, `h`, `f`),
+    /// replacing its text operators so the page renders without needing the font.
+    ConvertTextToOutlines {
+        page: usize,
+        block: usize,
     },
     /// Expose supported grouped source text on one page for direct editing.
     PrepareText {

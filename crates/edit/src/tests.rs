@@ -2708,18 +2708,7 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
         return;
     }
     let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Original) Tj ET");
-    let range = |range, family, bold| text::RangeStyle {
-        range,
-        family: Some((family, bold, false)),
-        resource: None,
-        size: None,
-        color: None,
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = |range, family, bold| text::RangeStyle { range, family: Some((family, bold, false)), ..Default::default() };
     let style = text::BlockStyle {
         width: Some(520.0),
         ranges: vec![
@@ -8050,18 +8039,7 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
     let moved = text::BlockStyle { offset: Some([-290.0, -450.0]), ..Default::default() };
     let sized = text::BlockStyle { size: Some(24.0), ..Default::default() };
     let spaced = text::BlockStyle { line_spacing: Some(3.0), ..Default::default() };
-    let range = text::RangeStyle {
-        range: 0..2,
-        family: None,
-        resource: None,
-        size: Some(120.0),
-        color: None,
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = text::RangeStyle { range: 0..2, size: Some(120.0), ..Default::default() };
     let enlarged = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let above = "q 200 0 0 60 100 200 cm /Im0 Do Q";
     let cases = [
@@ -8531,29 +8509,13 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
     let b = block.editor_text.find("bold").unwrap();
     let style = BlockStyle {
         ranges: vec![
-            RangeStyle {
-                range: a..a + 5,
-                family: None,
-                resource: None,
-                size: Some(15.0),
-                color: Some([0.8, 0.1, 0.2]),
-                underline: Some(true),
-                char_spacing: None,
-                scale: None,
-                bold: None,
-                italic: None,
-            },
+            RangeStyle { range: a..a + 5, size: Some(15.0), color: Some([0.8, 0.1, 0.2]), underline: Some(true), ..Default::default() },
             RangeStyle {
                 range: b..b + 4,
                 family: Some((Family::Courier, false, true)),
-                resource: None,
-                size: None,
-                color: None,
-                underline: None,
                 char_spacing: Some(0.2),
                 scale: Some(90.0),
-                bold: None,
-                italic: None,
+                ..Default::default()
             },
         ],
         width: Some(300.0),
@@ -8573,21 +8535,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
         assert_eq!((after.size, after.color, &after.font, after.baseline()), (prior.size, prior.color, &prior.font, prior.baseline()));
     }
     let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
-    let invalid = BlockStyle {
-        ranges: vec![RangeStyle {
-            range: 1..2,
-            family: None,
-            resource: None,
-            size: Some(12.0),
-            color: None,
-            underline: None,
-            char_spacing: None,
-            scale: None,
-            bold: None,
-            italic: None,
-        }],
-        ..Default::default()
-    };
+    let invalid = BlockStyle { ranges: vec![RangeStyle { range: 1..2, size: Some(12.0), ..Default::default() }], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 1, Some("é bad"), &invalid).is_err());
     assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
@@ -8998,18 +8946,7 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
     assert_eq!(blocks[0].editor_text, "Only line with several more words added");
     // Formatting part of turned text isn't laid out yet: refused, not drawn along the page's x axis.
     let mut doc = text_page("BT /F1 12 Tf 0 1 -1 0 300 300 Tm (Only line) Tj ET");
-    let range = text::RangeStyle {
-        range: 0..4,
-        family: None,
-        resource: None,
-        size: Some(20.0),
-        color: None,
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = text::RangeStyle { range: 0..4, size: Some(20.0), ..Default::default() };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("Only line"), &style).is_err());
 }
@@ -9273,18 +9210,7 @@ fn rows_the_edit_does_not_reach_keep_their_source_operators() {
     let block = text::text_blocks(&doc, 0).unwrap().into_iter().position(|b| b.text.contains("justified")).unwrap();
     let draft = text::text_blocks(&doc, 0).unwrap()[block].editor_text.clone();
     let at = draft.find("line").unwrap();
-    let range = text::RangeStyle {
-        range: at..at + 4,
-        family: None,
-        resource: None,
-        size: None,
-        color: Some([1.0, 0.0, 0.0]),
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = text::RangeStyle { range: at..at + 4, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     text::rewrite_block(&mut doc, 0, block, Some(&draft), &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
     let bytes = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(rows[..2].iter().all(|row| bytes.matches(row).count() == 1) && !bytes.contains(rows[2]), "{bytes}");
@@ -12024,18 +11950,7 @@ fn a_lone_carriage_return_breaks_an_edited_paragraph() {
 #[test]
 fn carriage_returns_break_rows_on_the_styled_path() {
     let draft = "one\r\ntwo\rthree";
-    let red = text::RangeStyle {
-        range: 0..3,
-        family: None,
-        resource: None,
-        size: None,
-        color: Some([1.0, 0.0, 0.0]),
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let red = text::RangeStyle { range: 0..3, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     for style in [text::BlockStyle::default(), text::BlockStyle { ranges: vec![red], ..Default::default() }] {
         let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
         text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
@@ -12144,21 +12059,8 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
     // A RangeStyle covering only spaces in a subset without a space glyph joins an adjacent
     // glyph-bearing segment so its space count survives save/reopen.
     let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
-    let style = text::BlockStyle {
-        ranges: vec![text::RangeStyle {
-            range: 2..5,
-            family: None,
-            resource: None,
-            size: None,
-            color: Some([1.0, 0.0, 0.0]),
-            underline: None,
-            char_spacing: None,
-            scale: None,
-            bold: None,
-            italic: None,
-        }],
-        ..Default::default()
-    };
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { range: 2..5, color: Some([1.0, 0.0, 0.0]), ..Default::default() }], ..Default::default() };
     assert_eq!(text::rewrite_block(&mut doc, 0, 0, Some("ab   ba"), &style).unwrap().substituted, None);
     let doc = reopen(&doc);
     assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "ab   ba");
@@ -12169,21 +12071,8 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
 #[test]
 fn a_reassigned_subset_space_keeps_its_own_underline() {
     let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
-    let style = text::BlockStyle {
-        ranges: vec![text::RangeStyle {
-            range: 2..5,
-            family: None,
-            resource: None,
-            size: None,
-            color: None,
-            underline: Some(true),
-            char_spacing: None,
-            scale: None,
-            bold: None,
-            italic: None,
-        }],
-        ..Default::default()
-    };
+    let style =
+        text::BlockStyle { ranges: vec![text::RangeStyle { range: 2..5, underline: Some(true), ..Default::default() }], ..Default::default() };
     assert_eq!(text::rewrite_block(&mut doc, 0, 0, Some("ab   ba"), &style).unwrap().substituted, None);
     let doc = reopen(&doc);
     let line = text::text_lines(&doc, 0).unwrap().into_iter().next().expect("a line");
@@ -14359,18 +14248,7 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
     // A selected range uses the same explicit choice; neighbouring source runs keep their face.
     let mut selected = text_page("BT /F1 16 Tf 50 700 Td (Ab) Tj ET");
     let style = text::BlockStyle {
-        ranges: vec![text::RangeStyle {
-            range: 0..1,
-            resource: Some("builtin:thai".into()),
-            family: None,
-            size: None,
-            color: None,
-            underline: None,
-            char_spacing: None,
-            scale: None,
-            bold: None,
-            italic: None,
-        }],
+        ranges: vec![text::RangeStyle { range: 0..1, resource: Some("builtin:thai".into()), ..Default::default() }],
         ..Default::default()
     };
     text::rewrite_block(&mut selected, 0, 0, Some("Ab"), &style).unwrap();
@@ -15472,18 +15350,7 @@ fn editing_legacy_thai_keeps_the_embedded_face_weight_size_spacing_and_paint_aft
 /// no next row, so there each break is written as a space.
 #[test]
 fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
-    let red = text::RangeStyle {
-        range: 0..3,
-        family: None,
-        resource: None,
-        size: None,
-        color: Some([1.0, 0.0, 0.0]),
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let red = text::RangeStyle { range: 0..3, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     for separator in ['\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}', '\u{001C}', '\u{001D}', '\u{001E}'] {
         let draft = format!("one{separator}two");
         for style in [
@@ -15883,7 +15750,7 @@ fn styles_page(content: &str, extra: &[&str]) -> Document {
 }
 
 fn style_range(range: std::ops::Range<usize>, bold: Option<bool>, italic: Option<bool>) -> text::RangeStyle {
-    text::RangeStyle { range, family: None, resource: None, size: None, color: None, underline: None, char_spacing: None, scale: None, bold, italic }
+    text::RangeStyle { range, bold, italic, ..Default::default() }
 }
 
 /// (text, font resource, base font) of each line holding `word`.

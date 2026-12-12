@@ -47,7 +47,8 @@ fn deletes_pages(edit: &Edit) -> bool {
 
 /// Keep edits to the working copy until both the operation and its script callbacks succeed.
 fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
-    let result = guard(|| run_edit(next, edit, cx))
+    let fallback = cx.fallback_font.clone();
+    let result = guard(|| pdfcraft_edit::with_fallback_font(fallback.as_deref(), || run_edit(next, edit, cx)))
         .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))));
     let refusal = cx.js.as_mut().and_then(|runner| runner.refused.take());
     if refusal.is_some() || result.is_err() {
@@ -143,6 +144,7 @@ impl Session {
         let js_off = self.js_off;
         let highlight = self.field_highlight;
         let xfa_time_scale = self.xfa_time_scale.unwrap_or(1);
+        let fallback_font = self.fallback_font.clone();
         let doc = self.doc_mut(id)?;
         // An edit must never read globals from a completed-but-unapplied button invocation.
         // Fork its realm before any edit-triggered calculation, even if the edit later fails.
@@ -162,6 +164,7 @@ impl Session {
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
         cx.today = today;
+        cx.fallback_font = fallback_font;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;

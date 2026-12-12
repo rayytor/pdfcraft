@@ -106,6 +106,15 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("removing the encryption, which PDF/A forbids"))
             }
         }
+        Edit::PushToNextPageAuto { .. } => {
+            if !p.modify() {
+                Err(EditError::NotPermitted("changes to the document"))
+            } else if !p.assemble() {
+                Err(EditError::NotPermitted("page changes"))
+            } else {
+                Ok(())
+            }
+        }
         Edit::SetInfo { .. }
         | Edit::AddHeaderFooter { .. }
         | Edit::AddPrinterMarks { .. }
@@ -164,6 +173,11 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RemoveStandardId { .. }
         | Edit::EditTextLine { .. }
         | Edit::EditTextBlock { .. }
+        | Edit::CreateTextBlock { .. }
+        | Edit::JoinTextBlocks { .. }
+        | Edit::SplitTextBlock { .. }
+        | Edit::RemoveKerning { .. }
+        | Edit::ConvertTextToOutlines { .. }
         | Edit::WrapText { .. }
         | Edit::PrepareText { .. }
         | Edit::RegisterTextFont { .. }
@@ -272,6 +286,8 @@ pub(crate) struct EditCtx {
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
     /// The fonts the edit's paragraph rewrites used for letters a paragraph's font lacked.
     pub(crate) font_substitutes: Vec<crate::FontNotice>,
+    /// Preferred installed fallback font family from the session.
+    pub(crate) fallback_font: Option<String>,
 }
 
 impl EditCtx {
@@ -326,6 +342,7 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             font_substitutes: Vec::new(),
+            fallback_font: None,
         }
     }
 
@@ -527,6 +544,38 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
     }
+}
+
+/// Push overflowed text to `page + 1`, automatically appending a blank page with the same
+/// MediaBox dimensions when `page` is the last page in the document.
+fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> Result<(), EditError> {
+    let count = pdfcraft_model::pages(doc).len();
+    if page >= count {
+        return Err(EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(page)));
+    }
+    if page + 1 == count {
+        if !pdfcraft_edit::text::page_overflows(doc, page)? {
+            return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
+        }
+        let p = pdfcraft_model::page(doc, page).ok_or(pdfcraft_edit::EditError::NoSuchPage(page))?;
+        let media = p
+            .dict
+            .get(b"MediaBox")
+            .and_then(|o| doc.resolve(o).as_array().cloned())
+            .and_then(|arr| {
+                let nums: Vec<f64> = arr.iter().filter_map(|v| doc.resolve(v).as_f64()).collect();
+                (nums.len() == 4 && nums.iter().all(|v| v.is_finite()))
+                    .then(|| [nums[0].min(nums[2]), nums[1].min(nums[3]), nums[0].max(nums[2]), nums[1].max(nums[3])])
+            })
+            .unwrap_or_else(|| p.crop(doc));
+        let width = (media[2] - media[0]).abs();
+        let height = (media[3] - media[1]).abs();
+        pdfcraft_organize::insert_blank_page(doc, page + 1, width, height)?;
+    }
+    if !pdfcraft_edit::text::push_to_next_page(doc, page)? {
+        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
+    }
+    Ok(())
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
@@ -915,6 +964,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
             }
         }
+        Edit::PushToNextPageAuto { page } => run_push_to_next_page_auto(doc, *page)?,
         Edit::PullFromNextPage { page } => {
             // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.
             let mut pulls = 0;
@@ -929,6 +979,27 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::EditTextBlock { page, block, text, style } => {
             let edit = pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
             cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block: *block, substitute }));
+        }
+        Edit::CreateTextBlock { page, rect, text, style } => {
+            let edit = pdfcraft_edit::create_text_block(doc, *page, *rect, text, style)?;
+            let block = pdfcraft_edit::text_blocks(doc, *page)?.len().saturating_sub(1);
+            cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block, substitute }));
+        }
+        Edit::JoinTextBlocks { page, blocks } => {
+            let edit = pdfcraft_edit::join_text_blocks(doc, *page, blocks)?;
+            let block = blocks.first().copied().unwrap_or(0);
+            cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block, substitute }));
+        }
+        Edit::SplitTextBlock { page, block, at_char } => {
+            let edit = pdfcraft_edit::split_text_block(doc, *page, *block, *at_char)?;
+            cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block: *block, substitute }));
+        }
+        Edit::RemoveKerning { page, block } => {
+            let edit = pdfcraft_edit::remove_kerning(doc, *page, *block)?;
+            cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block: *block, substitute }));
+        }
+        Edit::ConvertTextToOutlines { page, block } => {
+            pdfcraft_edit::convert_text_to_outlines(doc, *page, *block)?;
         }
         Edit::WrapText { page, base, around, beside } => pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around, beside)?,
         Edit::PrepareText { page } => {

@@ -46,6 +46,123 @@ pub struct GlyphOutline {
     pub bbox: [f64; 4],
 }
 
+/// One vector path command of a glyph outline in em units (baseline at y = 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutlineSegment {
+    MoveTo(f64, f64),
+    LineTo(f64, f64),
+    CurveTo(f64, f64, f64, f64, f64, f64),
+    Close,
+}
+
+/// A glyph's exact vector outline (with cubic Bezier curves) and horizontal advance in em units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorGlyph {
+    pub segments: Vec<OutlineSegment>,
+    pub advance: f64,
+}
+
+struct VectorPen {
+    segments: Vec<OutlineSegment>,
+    scale: f64,
+    cur: [f64; 2],
+    too_complex: bool,
+    max_segments: usize,
+}
+
+impl VectorPen {
+    fn new(scale: f64) -> Self {
+        Self { segments: Vec::new(), scale, cur: [0.0, 0.0], too_complex: false, max_segments: 8192 }
+    }
+
+    fn push(&mut self, seg: OutlineSegment) {
+        if self.segments.len() >= self.max_segments {
+            self.too_complex = true;
+            return;
+        }
+        self.segments.push(seg);
+    }
+}
+
+impl OutlinePen for VectorPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let (px, py) = (x as f64 * self.scale, y as f64 * self.scale);
+        self.cur = [px, py];
+        self.push(OutlineSegment::MoveTo(px, py));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let (px, py) = (x as f64 * self.scale, y as f64 * self.scale);
+        self.cur = [px, py];
+        self.push(OutlineSegment::LineTo(px, py));
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let [p0x, p0y] = self.cur;
+        let (qx, qy) = (cx as f64 * self.scale, cy as f64 * self.scale);
+        let (p2x, p2y) = (x as f64 * self.scale, y as f64 * self.scale);
+        // Exact degree elevation from quadratic (P0, Q, P2) to cubic (P0, C1, C2, P2).
+        let c1x = p0x + (2.0 / 3.0) * (qx - p0x);
+        let c1y = p0y + (2.0 / 3.0) * (qy - p0y);
+        let c2x = p2x + (2.0 / 3.0) * (qx - p2x);
+        let c2y = p2y + (2.0 / 3.0) * (qy - p2y);
+        self.cur = [p2x, p2y];
+        self.push(OutlineSegment::CurveTo(c1x, c1y, c2x, c2y, p2x, p2y));
+    }
+
+    fn curve_to(&mut self, c0x: f32, c0y: f32, c1x: f32, c1y: f32, x: f32, y: f32) {
+        let s = self.scale;
+        let (p0x, p0y) = (c0x as f64 * s, c0y as f64 * s);
+        let (p1x, p1y) = (c1x as f64 * s, c1y as f64 * s);
+        let (px, py) = (x as f64 * s, y as f64 * s);
+        self.cur = [px, py];
+        self.push(OutlineSegment::CurveTo(p0x, p0y, p1x, p1y, px, py));
+    }
+
+    fn close(&mut self) {
+        self.push(OutlineSegment::Close);
+    }
+}
+
+/// Extract exact vector outline commands (using cubic Bezier curves) for `ch` in an SFNT font.
+pub fn glyph_outline_by_char(font_bytes: &[u8], ch: char) -> Result<VectorGlyph, GlyphError> {
+    let Ok(font) = FontRef::from_index(font_bytes, 0) else { return Err(GlyphError::NoFont) };
+    let Some(gid) = font.charmap().map(ch) else { return Err(GlyphError::Missing) };
+    vector_outline(&font, gid)
+}
+
+/// Extract exact vector outline commands (using cubic Bezier curves) for glyph ID `gid` in an SFNT font.
+pub fn glyph_outline_by_gid(font_bytes: &[u8], gid: u32) -> Result<VectorGlyph, GlyphError> {
+    let Ok(font) = FontRef::from_index(font_bytes, 0) else { return Err(GlyphError::NoFont) };
+    vector_outline(&font, GlyphId::new(gid))
+}
+
+fn vector_outline(font: &FontRef, gid: GlyphId) -> Result<VectorGlyph, GlyphError> {
+    let loc = LocationRef::default();
+    let upem = font.metrics(Size::unscaled(), loc).units_per_em;
+    if upem == 0 {
+        return Err(GlyphError::NoFont);
+    }
+    let scale = 1.0 / upem as f64;
+    let advances = font.glyph_metrics(Size::unscaled(), loc);
+    let advance = advances.advance_width(gid).unwrap_or(0.0) as f64 * scale;
+    let Some(glyph) = font.outline_glyphs().get(gid) else { return Err(GlyphError::Missing) };
+    let mut pen = VectorPen::new(scale);
+    let _ = glyph.draw(DrawSettings::unhinted(Size::unscaled(), loc), &mut pen);
+    if pen.too_complex {
+        return Err(GlyphError::TooComplex);
+    }
+    let finite = pen.segments.iter().all(|seg| match *seg {
+        OutlineSegment::MoveTo(x, y) | OutlineSegment::LineTo(x, y) => x.is_finite() && y.is_finite(),
+        OutlineSegment::CurveTo(a, b, c, d, e, f) => [a, b, c, d, e, f].iter().all(|v| v.is_finite()),
+        OutlineSegment::Close => true,
+    });
+    if !finite || !advance.is_finite() {
+        return Err(GlyphError::Missing);
+    }
+    Ok(VectorGlyph { segments: pen.segments, advance })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphError {
     /// This build has no Japanese face: it was built without craft-fonts (`CRAFT_FONTS_DIR`).

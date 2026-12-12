@@ -64,18 +64,7 @@ fn letters(doc: &Document) -> Vec<(char, i64, i64)> {
 }
 
 fn colour(range: std::ops::Range<usize>) -> text::BlockStyle {
-    let range = text::RangeStyle {
-        range,
-        family: None,
-        resource: None,
-        size: None,
-        color: Some([1.0, 0.0, 0.0]),
-        underline: None,
-        char_spacing: None,
-        scale: None,
-        bold: None,
-        italic: None,
-    };
+    let range = text::RangeStyle { range, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     text::BlockStyle { ranges: vec![range], push_below: true, ..Default::default() }
 }
 

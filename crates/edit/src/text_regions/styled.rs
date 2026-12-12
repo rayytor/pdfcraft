@@ -116,7 +116,12 @@ impl FontResolver<'_> {
         let key = (source.base_font.clone(), source.bold, source.italic);
         if !self.candidates.contains_key(&key) {
             let class = source_class(self.doc, self.fonts, source);
-            let found = installed.candidates(&source.base_font, source.bold, source.italic, class).into_iter().map(|(f, m)| (f.clone(), m)).collect();
+            let preferred = crate::text::preferred_fallback_font();
+            let found = installed
+                .candidates_with_fallback(&source.base_font, source.bold, source.italic, class, preferred.as_deref())
+                .into_iter()
+                .map(|(f, m)| (f.clone(), m))
+                .collect();
             self.candidates.insert(key.clone(), found);
         }
         let candidates = self.candidates.get(&key).cloned().unwrap_or_default();
@@ -484,6 +489,7 @@ struct StyledLines<'a> {
     lines: Vec<TextLine>,
     spans: Vec<(std::ops::Range<usize>, usize)>,
     underlines: HashMap<usize, bool>,
+    strikethroughs: HashMap<usize, bool>,
     overrides: HashMap<usize, &'a RangeStyle>,
     /// For each line a range's style added to `lines`: the source line it is a restyled copy of.
     parents: HashMap<usize, usize>,
@@ -1030,9 +1036,11 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     let invalid_range = ranges.iter().any(|range| {
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
-            || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
+            || [range.size, range.char_spacing, range.scale, range.stroke_width].iter().flatten().any(|value| !value.is_finite())
             || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
+            || range.stroke_width.is_some_and(|value| !(0.0..=14_400.0).contains(&value))
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
+            || range.stroke_color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
     if ranges.len() > 1024 || invalid_range || ranges.windows(2).any(|pair| pair[0].range.end > pair[1].range.start) {
         return Err(EditError::Invalid("text style ranges must be disjoint UTF-8 boundaries with finite formatting (at most 1024 ranges)".into()));
@@ -1051,6 +1059,7 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
             || r.resource.is_some()
             || r.bold.is_some()
             || r.italic.is_some()
+            || r.script.is_some()
             || r.char_spacing.is_some()
             || r.scale.is_some()
     });
@@ -1115,8 +1124,25 @@ fn page_font_metrics(
 }
 
 fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
-    if [style.size, style.line_spacing, style.char_spacing, style.scale, style.width].iter().flatten().any(|value| !value.is_finite())
-        || style.color.is_some_and(|color| color.iter().any(|value| !value.is_finite()))
+    if [
+        style.size,
+        style.line_spacing,
+        style.char_spacing,
+        style.word_spacing,
+        style.scale,
+        style.width,
+        style.space_after,
+        style.indent,
+        style.rotation,
+        style.stroke_width,
+    ]
+    .iter()
+    .flatten()
+    .any(|value| !value.is_finite())
+        || style.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
+        || style.stroke_color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
+        || style.space_after.is_some_and(|value| !(0.0..=14_400.0).contains(&value))
+        || style.stroke_width.is_some_and(|value| !(0.0..=14_400.0).contains(&value))
     {
         return Err(EditError::Invalid("the paragraph's formatting must use finite numbers".into()));
     }
@@ -1355,6 +1381,7 @@ fn apply_range_styles<'a>(
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
     let mut underlines = HashMap::new();
+    let mut strikethroughs = HashMap::new();
     let mut overrides = HashMap::new();
     let mut parents = HashMap::new();
     for (span, source) in sources {
@@ -1372,24 +1399,19 @@ fn apply_range_styles<'a>(
             let (Some(start), Some(end)) = (bounds.first().copied(), bounds.get(1).copied()) else { continue };
             let selected = ranges.iter().find(|range| range.range.contains(&start)).copied();
             let mut index = source;
-            if selected.is_some() || style.family.is_some() || style.bold.is_some() {
-                let default_range = RangeStyle {
-                    range: start..end,
-                    family: None,
-                    resource: None,
-                    size: None,
-                    color: None,
-                    underline: None,
-                    char_spacing: None,
-                    scale: None,
-                    bold: None,
-                    italic: None,
-                };
+            if selected.is_some() || style.family.is_some() || style.bold.is_some() || style.italic.is_some() {
+                let default_range = RangeStyle { range: start..end, ..RangeStyle::default() };
                 let range = selected.unwrap_or(&default_range);
                 let mut line = lines.get(source).unwrap_or(first).clone();
-                if let Some((family, bold, italic)) =
-                    range.family.or(style.family).or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic)))
-                {
+                if let Some((family, bold, italic)) = range.family.or(style.family).or_else(|| {
+                    (style.bold.is_some() || style.italic.is_some()).then(|| {
+                        (
+                            source_family(&line.base_font),
+                            range.bold.or(style.bold).unwrap_or(line.bold),
+                            range.italic.or(style.italic).unwrap_or(line.italic),
+                        )
+                    })
+                }) {
                     let base = family.base_font(bold, italic);
                     line.font = format!("PCRange{}", base.replace('-', ""));
                     line.base_font = base.to_owned();
@@ -1423,11 +1445,14 @@ fn apply_range_styles<'a>(
                 if let Some(underline) = range.underline {
                     underlines.insert(index, underline);
                 }
+                if let Some(strikethrough) = range.strikethrough {
+                    strikethroughs.insert(index, strikethrough);
+                }
             }
             styled_spans.push((start..end, index));
         }
     }
-    StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, parents }
+    StyledLines { lines: styled_lines, spans: styled_spans, underlines, strikethroughs, overrides, parents }
 }
 
 /// Makes `line` bold or not and italic or not in its own typeface (Dokuman): the page's face of
@@ -2019,6 +2044,7 @@ impl SourceWraps {
                 || r.scale.is_some()
                 || r.bold.is_some()
                 || r.italic.is_some()
+                || r.script.is_some()
         };
         let chars_to = |at: usize| draft.get(..at).map_or(0, |t| t.chars().count());
         let first_wide = style.ranges.iter().filter(widens).map(|r| chars_to(r.range.start)).min();
@@ -2061,7 +2087,7 @@ impl SourceWraps {
     }
 }
 
-/// Whether every range only colours or underlines its text: the letters keep their widths.
+/// Whether every range only colours, underlines, strikes through or changes paint mode: the letters keep their widths.
 fn plain_ranges(style: &BlockStyle) -> bool {
     style.ranges.iter().all(|r| {
         r.size.is_none()
@@ -2071,11 +2097,17 @@ fn plain_ranges(style: &BlockStyle) -> bool {
             && r.scale.is_none()
             && r.bold.is_none()
             && r.italic.is_none()
+            && r.script.is_none()
     }) && style.width.is_none()
         && style.offset.is_none()
         && style.align.is_none()
         && style.aligns.is_empty()
         && style.line_spacing.is_none()
+        && style.word_spacing.is_none()
+        && style.space_after.is_none()
+        && style.indent.is_none()
+        && style.rotation.is_none()
+        && style.script.is_none()
 }
 
 /// Each character of the paragraph's editor text: the source line it is of and its place in
@@ -2775,6 +2807,119 @@ fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, wid
     Flow::new(shape, around)
 }
 
+/// Apply optional CCW rotation around the block's centre to `block_ops` and `run_ctm`.
+fn apply_rotation_cm(
+    block: &TextBlock,
+    dx: f64,
+    dy: f64,
+    rotation: Option<f64>,
+    block_ops: &mut Vec<Op>,
+    run_ctm: &mut [f64; 6],
+) -> Result<(), EditError> {
+    let Some(target_deg) = rotation else { return Ok(()) };
+    let delta_deg = target_deg - block.rotation;
+    if delta_deg.abs() <= 1e-6 {
+        return Ok(());
+    }
+    let n = pdfcraft_content::num;
+    let (s, c) = delta_deg.to_radians().sin_cos();
+    let (cx, cy) = ((block.rect[0] + block.rect[2]) / 2.0 + dx, (block.rect[1] + block.rect[3]) / 2.0 + dy);
+    let u = Matrix([1.0, 0.0, 0.0, 1.0, -cx, -cy]).then(&Matrix([c, s, -s, c, 0.0, 0.0])).then(&Matrix([1.0, 0.0, 0.0, 1.0, cx, cy]));
+    let inv = Matrix(*run_ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
+    let rot_cm = Matrix(*run_ctm).then(&u).then(&inv);
+    block_ops.push(Op::new("cm", rot_cm.0.iter().map(|v| n(*v)).collect()));
+    *run_ctm = rot_cm.then(&Matrix(*run_ctm)).0;
+    Ok(())
+}
+
+/// Apply per-run and block-level style overrides onto a copy of the source run's [`TextState`].
+#[allow(clippy::too_many_arguments)]
+fn apply_run_style_overrides(
+    state: &mut TextState,
+    source: &TextLine,
+    font_name: &str,
+    font_size: f64,
+    base_size: f64,
+    override_style: Option<&RangeStyle>,
+    style: &BlockStyle,
+    ctm: [f64; 6],
+) -> Option<crate::text::TextRenderMode> {
+    let n = pdfcraft_content::num;
+    state.font = Some((font_name.to_owned(), font_size));
+    if let Some(script) = override_style.and_then(|r| r.script).or(style.script) {
+        state.rise = match script {
+            crate::text::TextScript::Normal => 0.0,
+            crate::text::TextScript::Superscript | crate::text::TextScript::Subscript => state.rise + base_size * script.rise_factor(),
+        };
+    }
+    if let Some(c) = override_style.and_then(|r| r.char_spacing).or(style.char_spacing) {
+        state.char_spacing = c / source.origin.k.max(1e-6);
+    }
+    if let Some(tw) = style.word_spacing {
+        state.word_spacing = tw / source.origin.k.max(1e-6);
+    }
+    if let Some(s) = override_style.and_then(|r| r.scale).or(style.scale) {
+        state.scale = (s / 100.0).clamp(0.1, 10.0);
+    }
+    let render_mode = override_style.and_then(|r| r.render_mode).or(style.render_mode);
+    if let Some(mode) = render_mode {
+        state.render_mode = mode.pdf_mode();
+    }
+    if let Some([r, g, b]) = override_style.and_then(|r| r.stroke_color).or(style.stroke_color) {
+        state.stroke = vec![Op::new("RG", vec![n(r), n(g), n(b)])];
+    }
+    if let Some(sw) = override_style.and_then(|r| r.stroke_width).or(style.stroke_width) {
+        state.line_width = Some(sw / ctm[2].hypot(ctm[3]).max(1e-6));
+    }
+    if let Some([r, g, b]) = override_style.and_then(|r| r.color).or(style.color) {
+        state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
+    }
+    render_mode
+}
+
+/// Emit underline and strikethrough rules for a single drawn run segment.
+#[allow(clippy::too_many_arguments)]
+fn emit_run_decorations(
+    block_ops: &mut Vec<Op>,
+    runs: Vec<(usize, f64, f64)>,
+    lines: &[TextLine],
+    first: &TextLine,
+    underlines: &HashMap<usize, bool>,
+    strikethroughs: &HashMap<usize, bool>,
+    overrides: &HashMap<usize, &RangeStyle>,
+    style: &BlockStyle,
+    size_of: &impl Fn(&TextLine, usize) -> f64,
+    back: Matrix,
+    ctm: [f64; 6],
+    run_baseline: f64,
+    run_rise_user: f64,
+) {
+    let n = pdfcraft_content::num;
+    for (style_index, from, to) in runs {
+        let source = lines.get(style_index).unwrap_or(first);
+        let do_underline = underlines.get(&style_index).copied().or(style.underline) == Some(true);
+        let do_strike = strikethroughs.get(&style_index).copied().or(style.strikethrough) == Some(true);
+        if (!do_underline && !do_strike) || to <= from {
+            continue;
+        }
+        let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
+        let line_size = size_of(source, style_index) * source.origin.k;
+        let rule_width = line_size * 0.06 / ctm[2].hypot(ctm[3]).max(1e-6);
+        let base_y = run_baseline + run_rise_user - ctm[5];
+        block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
+        block_ops.push(Op::new("w", vec![n(rule_width)]));
+        for (enabled, offset) in [(do_underline, -0.12), (do_strike, 0.32)] {
+            if enabled {
+                let (x0, y0) = back.apply(from - ctm[4], base_y + line_size * offset);
+                let (x1, y1) = back.apply(to - ctm[4], base_y + line_size * offset);
+                block_ops.push(Op::new("m", vec![n(x0), n(y0)]));
+                block_ops.push(Op::new("l", vec![n(x1), n(y1)]));
+                block_ops.push(Op::new("S", vec![]));
+            }
+        }
+    }
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 /// `beside` gives, by source row, the right edge something beside the row keeps it to; `around`,
@@ -2808,7 +2953,13 @@ pub(crate) fn rewrite_styled_block(
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     // A justified paragraph keeps its justification (Dokuman): its rows wrap to the edge they were
     // stretched to, not to its box, which reaches past it by the stretched space each row ends in.
-    let auto_justified = (style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered)
+    let auto_justified = (style.width.is_none()
+        && style.align.is_none()
+        && style.aligns.is_empty()
+        && style.word_spacing.is_none()
+        && style.indent.is_none()
+        && style.rotation.is_none()
+        && !centered)
         .then(|| keep_flow_justification(block, lines, &mut styled.lines, !around.is_empty()))
         .flatten();
     let tab_gaps = tab_gaps(block, lines);
@@ -2819,6 +2970,7 @@ pub(crate) fn rewrite_styled_block(
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
+    let strikethroughs = styled.strikethroughs;
     let overrides = styled.overrides;
     let parents = styled.parents;
     // A mark over a letter, in its own style or one a range gave it: where it starts from the
@@ -2827,6 +2979,8 @@ pub(crate) fn rewrite_styled_block(
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
+    let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2847,9 +3001,15 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let prepared_fonts = prepared.fonts;
     let phrase_size = block.phrase_size();
-    let size_of = |source: &TextLine, index: usize| {
+    let script_of = |index: usize| overrides.get(&index).and_then(|r| r.script).or(style.script);
+    let base_size_of = |source: &TextLine, index: usize| {
         overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
     };
+    let size_of = |source: &TextLine, index: usize| {
+        let base = base_size_of(source, index);
+        script_of(index).map_or(base, |script| (base * script.size_factor()).max(0.1))
+    };
+    let word_spacing_of = |source: &TextLine| style.word_spacing.map_or(source.origin.state.word_spacing, |w| w / source.origin.k.max(1e-6));
     // A source run may carry TJ kerning/justification that is absent from its text state.
     // Keep its measured advance when rebuilding the run instead of making it wrap on entry.
     // Each font's space width, worked out once: when a font can't show a space, finding one
@@ -2893,7 +3053,7 @@ pub(crate) fn rewrite_styled_block(
                     .and_then(|r| r.char_spacing)
                     .or(style.char_spacing)
                     .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
-                source.origin.state.word_spacing,
+                word_spacing_of(source),
             ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
                 * across(source)
                 * calibration.get(&item.1).copied().unwrap_or(1.0);
@@ -2919,7 +3079,7 @@ pub(crate) fn rewrite_styled_block(
                     .map_or(source.origin.state.char_spacing, |s| s / source.origin.k.max(1e-6));
                 width += (shaped.advance * size_of(source, item.1)
                     + spacing * string.chars().count() as f64
-                    + source.origin.state.word_spacing * string.matches(' ').count() as f64)
+                    + word_spacing_of(source) * string.matches(' ').count() as f64)
                     * scale
                     * source.origin.k;
             } else {
@@ -2931,10 +3091,10 @@ pub(crate) fn rewrite_styled_block(
     };
     // A row is drawn from where the same row of the source starts (see `left` below), so an
     // indented first row has that much less room before the paragraph's right edge (Dokuman).
-    // Centred text, an explicit width or alignment lay rows out across the whole width. A row the
+    // Centred text, an explicit width, indent or alignment lay rows out across the whole width. A row the
     // source didn't have starts where its last row does (a list item's hanging indent).
     let source_row = |row: usize| block.rows.get(row).or_else(|| block.rows.last().filter(|_| block.rows.len() >= 2));
-    let indents: Vec<f64> = if style.width.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
+    let indents: Vec<f64> = if style.width.is_none() && style.indent.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
         block.rows.iter().map(|row| row_visible_left(row, lines).map_or(0.0, |x| (x - block.rect[0]).clamp(0.0, width / 2.0))).collect()
     } else {
         Vec::new()
@@ -2972,6 +3132,7 @@ pub(crate) fn rewrite_styled_block(
                 && r.scale.is_none()
                 && r.bold.is_none()
                 && r.italic.is_none()
+                && r.script.is_none()
         });
     let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
@@ -3044,7 +3205,8 @@ pub(crate) fn rewrite_styled_block(
         .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it cannot be edited in".into()))?;
     let (tx, ty) = back.apply(dx, dy);
     block_ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(tx), n(ty)]));
-    let run_ctm = Matrix([1.0, 0.0, 0.0, 1.0, tx, ty]).then(&Matrix(o.ctm)).0;
+    let mut run_ctm = Matrix([1.0, 0.0, 0.0, 1.0, tx, ty]).then(&Matrix(o.ctm)).0;
+    apply_rotation_cm(block, dx, dy, style.rotation, &mut block_ops, &mut run_ctm)?;
     // A new row can land one leading above the next paragraph and look like the same
     // paragraph. When every row is in this rewrite, a paragraph marker keeps them in one
     // scope so the neighbour stays out (#2517). A row left in the source stream cannot share
@@ -3065,12 +3227,17 @@ pub(crate) fn rewrite_styled_block(
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
+    let mut drawn_from_run = drawn_from.clone();
+    if block.invisible {
+        drawn_from_run.render_mode = 0;
+    }
     let raised = raised_lines(block, lines);
     let mut baseline = block.rows.first().and_then(|r| main_line(r, lines)).unwrap_or(first).origin.baseline;
     for (row_index, row) in rows.iter().enumerate() {
         let anchor = block.rows.get(row_index).and_then(|r| r.first()).and_then(|i| lines.get(*i));
         if style.line_spacing.is_none()
             && style.size.is_none()
+            && style.space_after.is_none()
             && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
             baseline = main.origin.baseline;
@@ -3096,8 +3263,14 @@ pub(crate) fn rewrite_styled_block(
         // drew as a wide gap, with the item's first word in it, is a space wide again).
         let opening = openings.get(row_index).copied().unwrap_or(0.0);
         let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).map(|x| x - opening);
-        let left = if style.width.is_none() && asked.is_none() { letters.unwrap_or(original_rect[0]) } else { block.rect[0] };
-        let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
+        let left = if style.indent.is_some() {
+            block.rect[0] + effective_indent
+        } else if style.width.is_none() && asked.is_none() {
+            letters.unwrap_or(original_rect[0])
+        } else {
+            block.rect[0]
+        };
+        let available = if style.width.is_none() && style.indent.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         // Beside a picture: the room the line leaves there.
         let (left, available) = slot.map_or((left, available), |(s, start)| (start, s.right - start));
         let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());
@@ -3131,13 +3304,16 @@ pub(crate) fn rewrite_styled_block(
             let string: String = segment.iter().map(|c| c.0).collect();
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;
             let mut state = source.origin.state.clone();
-            state.font = Some((item.2.clone(), size_of(source, item.1)));
-            if let Some(c) = overrides.get(&item.1).and_then(|r| r.char_spacing).or(style.char_spacing) {
-                state.char_spacing = c / source.origin.k.max(1e-6);
-            }
-            if let Some(s) = overrides.get(&item.1).and_then(|r| r.scale).or(style.scale) {
-                state.scale = (s / 100.0).clamp(0.1, 10.0);
-            }
+            let run_render_mode = apply_run_style_overrides(
+                &mut state,
+                source,
+                &item.2,
+                size_of(source, item.1),
+                base_size_of(source, item.1),
+                overrides.get(&item.1).copied(),
+                style,
+                o.ctm,
+            );
             let positions = exact_row.and_then(|xs| xs.get(pos..end));
             // A run kept at its source positions starts where its first letter was, unscaled.
             let shaped = shaped_runs.contains_key(&(row_index, pos));
@@ -3152,9 +3328,6 @@ pub(crate) fn rewrite_styled_block(
             let up = raised.get(&item.1).or_else(|| ride.and_then(|_| raised.get(parents.get(&item.1)?)));
             let lifted = baseline + up.copied().unwrap_or(0.0);
             let run_baseline = positions.and_then(|xs| xs.first()).map_or(lifted, |p| p.1);
-            if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
-                state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
-            }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
             // Over its letter: back from where the letter ends, as far as the source drew it.
@@ -3169,7 +3342,8 @@ pub(crate) fn rewrite_styled_block(
             // object (`gs`, stroke, line width, `Tr`; #3508/#3509) from the state the rewrite is
             // drawn in: a `gs` has no inverse, so one run's ExtGState would stay for the next.
             block_ops.push(Op::new("q", vec![]));
-            block_ops.extend(state.paint_ops(drawn_from, run_ctm));
+            block_ops.extend(state.paint_ops(&drawn_from_run, run_ctm));
+            let reset_tr = run_render_mode.is_some() && state.render_mode != 0;
             if let Some(shaped) = shaped_runs.get(&(row_index, pos)) {
                 let resources = glyph_resources.get(&(row_index, pos)).ok_or_else(|| EditError::Invalid("shaped font is missing".into()))?;
                 let drawing = ShapedRunDrawing {
@@ -3204,31 +3378,34 @@ pub(crate) fn rewrite_styled_block(
                 block_ops.extend(run.show(&mut state, extra)?);
                 segment_width += stretch * string.matches(' ').count() as f64;
             }
-            // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
-            // own style for the underline. Stroke each run of one underline style separately.
-            let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or(&[]);
-            for (style_index, from, to) in
-                segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos)
-            {
-                let source = lines.get(style_index).unwrap_or(first);
-                if underlines.get(&style_index).copied().or(style.underline) != Some(true) || to <= from {
-                    continue;
-                }
-                let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
-                let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
-                block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
-                block_ops.push(Op::new("m", vec![n(x0), n(y0)]));
-                block_ops.push(Op::new("l", vec![n(x1), n(y1)]));
-                block_ops.push(Op::new("S", vec![]));
+            if reset_tr {
+                block_ops.push(Op::new("Tr", vec![Object::Int(0)]));
             }
+            // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
+            // own style for the underline and strikethrough. Stroke each run separately.
+            let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or(&[]);
+            let deco_runs = segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos);
+            emit_run_decorations(
+                &mut block_ops,
+                deco_runs,
+                lines,
+                first,
+                &underlines,
+                &strikethroughs,
+                &overrides,
+                style,
+                &size_of,
+                back,
+                o.ctm,
+                run_baseline,
+                state.rise * source.origin.k,
+            );
             block_ops.push(Op::new("Q", vec![]));
             x += segment_width;
             pos = end;
         }
-        baseline -= row_step(style, anchor.size, source_leading);
+        let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
+        baseline -= row_step(style, anchor.size, source_leading) + extra_after;
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));

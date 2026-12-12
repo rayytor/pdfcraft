@@ -434,6 +434,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
     }
 
+    /// Number of editable text blocks on `page` (0-based).
+    pub fn text_block_count(&self, page: usize) -> usize {
+        self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map_or(0, |b| b.len())
+    }
+
     /// Edit a PDF: the paragraphs of `page` (0-based) that are its furniture, a page number or a
     /// running header or footer that the pages next to it draw in the same place, by index in
     /// [`Self::text_blocks`].

@@ -273,11 +273,7 @@ fn format_ranges(original: &str, target: &str, looks: &[Look], ops: &[&str]) -> 
             italic: (f.italic != o.italic).then_some(f.italic),
             color: (f.color != o.color).then_some(f.color),
             size: ((f.size - o.size).abs() > 0.01).then_some(f.size),
-            family: None,
-            resource: None,
-            underline: None,
-            char_spacing: None,
-            scale: None,
+            ..Default::default()
         };
         if run.bold.is_none() && run.italic.is_none() && run.color.is_none() && run.size.is_none() {
             continue;

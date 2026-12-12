@@ -56,9 +56,10 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // deeper descent pushed the text below down by three points): the lowest baseline's move.
     let (grown, drafted) = if upright {
         let (layout, drafted) = TextSession::open(doc, page, block)?.layout_kept(draft, &plain)?;
+        let extra_after = style.space_after.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
         let grown = match layout.baselines {
-            Some((source_lowest, draft_lowest)) => source_lowest - draft_lowest,
-            None => layout.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]),
+            Some((source_lowest, draft_lowest)) => source_lowest - draft_lowest + extra_after,
+            None => layout.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]) + extra_after,
         };
         (grown, drafted)
     } else {
