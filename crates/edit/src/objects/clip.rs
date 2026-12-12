@@ -7,8 +7,8 @@
 //! drawn in the state it had, and leaves out what paints anything else: other text, images,
 //! shadings and paths (a path that clips is kept, without its paint). Each copied text-showing
 //! operator is placed by its own text matrix, which is where its glyphs start, so the text
-//! positioning between operators is left out. Marked content is left out too: a paste is
-//! untagged and in no layer.
+//! positioning between operators is left out. Marked content is left out too, but for what tells a
+//! text's underlines and superscripts: a paste is untagged and in no layer.
 //!
 //! A paste draws that stream on top of the page through Ungroup's merge ([`ungroup_ops`]): the
 //! copy is read as Form artwork whose resources join the page's under names that don't clash,
@@ -177,7 +177,8 @@ fn paints(op: &Op) -> bool {
 
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
 /// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]). With `spans`,
-/// an `/ActualText` span with an inline property list is kept around the copied text it holds.
+/// an `/ActualText` span with an inline property list is kept around the copied text it holds; the
+/// marks of underlines and superscripts ([`crate::text::marks_rule`]) always are.
 fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i64)>, spans: bool) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
     let mut out = Vec::new();
@@ -186,6 +187,13 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
     // The marked-content sequences open now: an `/ActualText` span's operator, and whether the
     // copy has opened it (it does when the first copied text in it is shown).
     let mut marked: Vec<Option<(&Op, bool)>> = Vec::new();
+    let open_spans = |marked: &mut Vec<Option<(&Op, bool)>>, out: &mut Vec<Op>, which: &dyn Fn(&Op) -> bool| {
+        for (span, open) in marked.iter_mut().flatten().filter(|(span, _)| which(span)) {
+            if !std::mem::replace(open, true) {
+                out.push((*span).clone());
+            }
+        }
+    };
     let close_spans = |marked: &mut Vec<Option<(&Op, bool)>>, out: &mut Vec<Op>| {
         for (_, open) in marked.iter_mut().rev().flatten() {
             if std::mem::take(open) {
@@ -225,6 +233,9 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                 path.push(op.clone());
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                if kept {
+                    open_spans(&mut marked, &mut out, &crate::text::marks_rule);
+                }
                 if kept || clips {
                     out.append(&mut path);
                     out.push(if kept { op.clone() } else { Op::new("n", Vec::new()) });
@@ -243,11 +254,7 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                 }
                 match shows.get(&i) {
                     Some((tm, _)) if kept => {
-                        for (span, open) in marked.iter_mut().flatten() {
-                            if !std::mem::replace(open, true) {
-                                out.push((*span).clone());
-                            }
-                        }
+                        open_spans(&mut marked, &mut out, &|span| !crate::text::marks_rule(span));
                         out.push(Op::new("Tm", tm.0.map(Object::Real).to_vec()));
                         out.push(if op.is("TJ") { op.clone() } else { Op::new("Tj", op.operands.last().cloned().into_iter().collect()) });
                     }
@@ -271,7 +278,8 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                     && op.is("BDC")
                     && op.operands.len() == 2
                     && op.operands.get(1).and_then(Object::as_dict).is_some_and(|d| d.len() == 1 && d.get(b"ActualText").is_some());
-                marked.push(actual_text.then_some((op, false)));
+                let own = crate::text::marks_rule(op) || crate::text::marks_script(op);
+                marked.push((actual_text || own).then_some((op, false)));
             }
             b"EMC" => {
                 if let Some(Some((_, true))) = marked.pop() {

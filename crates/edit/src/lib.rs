@@ -103,6 +103,8 @@ mod find_replace_rows_tests;
 #[cfg(test)]
 mod marked_isolation_tests;
 #[cfg(test)]
+mod rules_follow_text_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod wave1_tests;

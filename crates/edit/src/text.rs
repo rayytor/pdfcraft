@@ -44,6 +44,10 @@ pub use session::TextSession;
 mod author;
 pub use author::{convert_text_to_outlines, create_text_block, join_text_blocks, remove_kerning, split_text_block};
 mod blocks;
+mod decor;
+pub(crate) use decor::{marks_rule, marks_script};
+#[cfg(test)]
+pub(crate) use push::painted_paths;
 mod editor;
 mod fallback;
 pub mod forms;
@@ -222,6 +226,20 @@ pub struct TextLine {
     /// Some of its runs (not only spaces) are drawn with another font resource than the first:
     /// several subsets of one face, which all go by the same name (InDesign).
     mixed_fonts: bool,
+    /// Whether the run is underlined or struck through by a line a rewrite drew for it
+    /// ([`BlockStyle::underline`], [`RangeStyle::underline`] and their `strikethrough`), also in a
+    /// file saved and opened again. A line another program or a table drew there doesn't count.
+    pub underline: bool,
+    pub strikethrough: bool,
+    /// Whether a rewrite set the run as a superscript or a subscript ([`TextScript`]). Text another
+    /// program raised is `Normal`.
+    pub script: TextScript,
+    /// How the run's glyphs are painted. Invisible text is `Fill` ([`TextBlock::invisible`] tells
+    /// it), and so is text used as a clipping path only.
+    pub render_mode: TextRenderMode,
+    /// The operators of its underlines and strikethrough lines (see [`decor`]), as `ops`. A line
+    /// may run along several runs, and is then in each.
+    rules: Vec<usize>,
 }
 
 impl TextLine {

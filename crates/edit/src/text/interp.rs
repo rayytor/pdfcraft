@@ -1,3 +1,4 @@
+use super::blocks::TextScript;
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
 use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
@@ -508,6 +509,12 @@ pub(super) struct Shown {
     /// `/PCSoft` with no `/N` (a file saved before this was tracked, or by another writer),
     /// matching the single space a rejoin always used before #2529.
     pub(super) soft_gap: usize,
+    /// The operators of the underlines and strikethrough lines that are this run's, and whether it
+    /// has each (see [`super::decor`]).
+    pub(super) rules: Vec<usize>,
+    pub(super) underline: bool,
+    pub(super) strikethrough: bool,
+    pub(super) script: TextScript,
 }
 
 impl Shown {
@@ -515,7 +522,7 @@ impl Shown {
     /// offset across it (for upright text: the user-space x, x and y). A vertical run goes along
     /// its column instead, the way the pen moves: for upright text down, with the column's x
     /// across.
-    fn span(&self) -> ((f64, f64), f64, f64, f64) {
+    pub(super) fn span(&self) -> ((f64, f64), f64, f64, f64) {
         let m = self.tm.then(&self.state.ctm);
         let dir = match self.state.vertical {
             Some(w1) => direction(&Matrix([m.0[2] * w1.signum(), m.0[3] * w1.signum(), 0.0, 0.0, 0.0, 0.0])),
@@ -748,6 +755,8 @@ struct MarkedContent {
     regions: Vec<Option<usize>>,
     layers: Vec<Option<Vec<u8>>>,
     actual_text: Vec<Option<(usize, usize, String)>>,
+    /// What each open sequence says of its text: superscript, subscript or neither.
+    scripts: Vec<TextScript>,
 }
 
 impl MarkedContent {
@@ -769,6 +778,7 @@ impl MarkedContent {
         let structured = if self.scopes.is_empty() { None } else { mcid().and_then(|id| self.scopes.get(&id).copied()) };
         let enclosing = self.regions.last().copied().flatten();
         self.regions.push(if region { structured.or(Some(index)) } else { enclosing.or(structured) });
+        self.scripts.push(super::decor::marked_script(op.name(0)).or(self.scripts.last().copied()).unwrap_or_default());
         // A layer named in the resources is told apart by its name, an inline one by where it opens.
         let layer = op.is("BDC") && op.name(0) == Some(b"OC".as_slice());
         self.layers
@@ -787,6 +797,7 @@ impl MarkedContent {
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
+        self.scripts.pop();
         self.layers.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
@@ -1111,6 +1122,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         soft_break: state.soft_break,
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,
+        rules: Vec::new(),
+        underline: false,
+        strikethrough: false,
+        script: marked.scripts.last().copied().filter(|s| *s != TextScript::Normal).unwrap_or_else(|| super::decor::script_of_rise(ts.rise, ts.size)),
     });
     carry.gap_space = gap_space;
     Ok(())
@@ -1158,7 +1173,9 @@ pub(super) fn interpret(
     // idiom: the clip is not read then.
     let mut pending_clip: Option<Option<Vec<[f64; 4]>>> = None;
     let mut clip_pending = false;
+    let mut rules = super::decor::RuleReader::default();
     for (i, op) in ops.iter().enumerate() {
+        rules.read(ops, i, op, &ts);
         // A gap's space carries only into a `Tj` or `TJ` right after it.
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
             carry.gap_space = false;
@@ -1378,5 +1395,6 @@ pub(super) fn interpret(
     carry.layers = marked.layers;
     out.retain(|s| s.glyph_count > 0 || s.actual_text);
     positioned_tracking(&mut out);
+    rules.settle(&mut out);
     Ok(out)
 }
