@@ -47,6 +47,8 @@ pub struct ContentJob {
     now: Option<i64>,
     today: (i64, u32, u32),
     highlight: bool,
+    /// The session's [`Session::fallback_font`].
+    fallback_font: Option<String>,
     /// A working file to write the new one into, see [`crate::Document::spare`].
     spare: Option<Arc<Vec<u8>>>,
     /// The base's text blocks on a page, when the editor had them cached (otherwise the job
@@ -112,6 +114,7 @@ impl Session {
         let today = self.today();
         let js_off = self.js_off;
         let highlight = self.field_highlight;
+        let fallback_font = self.fallback_font.clone();
         let doc = self.doc_mut(id).ok()?;
         if !Self::shows_working(doc) || doc.xfa_template.is_some() || doc.is_signed() || doc.bytes.len() > MAX_JOB_FILE {
             return None;
@@ -157,6 +160,7 @@ impl Session {
             now,
             today,
             highlight,
+            fallback_font,
             spare,
             blocks,
             learned: None,
@@ -253,7 +257,8 @@ impl Session {
 impl ContentJob {
     /// Works the edit out: the slow part, needing nothing from the session.
     pub fn run(mut self) -> ContentWork {
-        let result = self.work();
+        let fallback = self.fallback_font.clone();
+        let result = pdfcraft_edit::with_fallback_font(fallback.as_deref(), || self.work());
         let learned = self.learned.take().map(|(page, blocks)| (self.base.read_state(), page, blocks));
         ContentWork { id: self.id, kind: self.kind, generation: self.generation, depth: self.depth, result, learned }
     }

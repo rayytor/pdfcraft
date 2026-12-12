@@ -15627,6 +15627,30 @@ fn run_job(s: &mut Session, id: DocId, edits: Vec<Edit>, replace: bool) -> Resul
     s.finish_content_job(id, work)
 }
 
+/// The session's stand-in font is the one a job takes too: typing (which goes through jobs) used
+/// to pass over it. Nothing to check on a computer without such fonts.
+#[test]
+fn a_content_job_takes_the_sessions_stand_in_font() {
+    let installed = pdfcraft_fonts::installed::InstalledFonts::system();
+    let has = |f: &pdfcraft_fonts::installed::InstalledFace| f.bytes().is_some_and(|b| pdfcraft_fonts::embedding::covers(&b, "\u{11f}"));
+    let mut families: Vec<String> = installed.faces().iter().filter(|f| has(f)).map(|f| f.family.clone()).collect();
+    families.dedup();
+    let edit = || Edit::EditTextBlock { page: 0, block: 0, text: "Page 1\u{11f}".into(), style: pdfcraft_edit::BlockStyle::default() };
+    let fonts = |s: &Session, id| -> Vec<String> { s.get(id).unwrap().text_lines(0).iter().map(|l| l.base_font.clone()).collect() };
+    let mut seen = std::collections::HashSet::new();
+    for family in families.iter().take(6) {
+        let (mut a, ia) = session_with(1);
+        let (mut b, ib) = session_with(1);
+        a.set_fallback_font(Some(family.clone()));
+        b.set_fallback_font(Some(family.clone()));
+        a.apply(ia, edit()).unwrap();
+        run_job(&mut b, ib, vec![edit()], false).unwrap();
+        assert_eq!(fonts(&a, ia), fonts(&b, ib), "{family}");
+        seen.insert(fonts(&b, ib));
+    }
+    assert!(families.len() < 2 || seen.len() > 1, "each choice gives its own letters: {seen:?}");
+}
+
 /// Typing through content jobs leaves the document exactly as typing through `apply`,
 /// `replace_last` and `undo` does: the same text, history, unsaved state and saved file, and
 /// undo and redo work the same after it.
