@@ -1932,6 +1932,9 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         if a == b || (a == '\n' && b == ' ') {
             map[j] = Some(i);
             (i, j) = (i + 1, j + 1);
+        } else if let Some(n) = spelled_out(a).filter(|l| new.get(j..).is_some_and(|rest| rest.starts_with(l))).map(<[char]>::len) {
+            map[j] = Some(i);
+            (i, j) = (i + 1, j + n);
         } else if a == '\n' && i > 0 && old.get(i - 1) == Some(&' ') {
             i += 1;
         } else if crate::text::indent_space(&old, i) {
@@ -1956,6 +1959,9 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         } else if a == b {
             map[j - 1] = Some(i - 1);
             (i, j) = (i - 1, j - 1);
+        } else if let Some(n) = spelled_out(a).filter(|l| new.get(front_new..j).is_some_and(|rest| rest.ends_with(l))).map(<[char]>::len) {
+            map[j - n] = Some(i - 1);
+            (i, j) = (i - 1, j - n);
         } else if (a == '\n' && i >= 2 && old.get(i - 2) == Some(&' ')) || (a == ' ' && old.get(i) == Some(&' ') && ends_row(&old, i - 1)) {
             // A wrap's newline after a space, or one of the spaces a row ends in past the first.
             i -= 1;
@@ -1969,6 +1975,20 @@ fn draft_origins(block: &TextBlock, draft: &str) -> (Vec<Option<usize>>, usize, 
         }
     }
     (map, front_new, j)
+}
+
+/// The letters a joined sign such as "\u{FB01}" stands for, as a draft may spell it (Dokuman does);
+/// `None` for any other character.
+fn spelled_out(ligature: char) -> Option<&'static [char]> {
+    Some(match ligature {
+        '\u{FB00}' => &['f', 'f'],
+        '\u{FB01}' => &['f', 'i'],
+        '\u{FB02}' => &['f', 'l'],
+        '\u{FB03}' => &['f', 'f', 'i'],
+        '\u{FB04}' => &['f', 'f', 'l'],
+        '\u{FB05}' | '\u{FB06}' => &['s', 't'],
+        _ => return None,
+    })
 }
 
 /// Whether the draft, before `j`, has the newline and spaces the source row opening at `old[at]`'s

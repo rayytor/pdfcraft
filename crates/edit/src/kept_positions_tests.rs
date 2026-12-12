@@ -250,6 +250,56 @@ fn colouring_a_hyphenated_word_of_a_squeezed_row_keeps_every_letter() {
     assert!(after.iter().zip(&before).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() <= 2), "{after:?}\n{before:?}");
 }
 
+/// A row with the sign U+FB01 (as TeX writes "fi") that ends in the hyphen of a split word: a
+/// draft that spells the sign as its two letters (Dokuman's does) is still the source's text, so
+/// the row keeps its wrap and its hyphen when a later word is coloured. The hyphen was lost, and
+/// the paragraph was read as two, one before and one after it.
+#[test]
+fn colouring_past_a_spelled_out_ligature_keeps_a_split_words_hyphen() {
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (a dif\\200cult thing to com-) Tj 1 0 0 1 72 688 Tm (pile than the \\200rst and) Tj \
+                   1 0 0 1 72 676 Tm (last one of them.) Tj ET";
+    let widths = std::iter::repeat_n("500", 96).chain(std::iter::once("1000")).collect::<Vec<_>>().join(" ");
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <00> <FF> endcodespacerange \
+                1 beginbfrange <20> <7F> <0020> endbfrange 1 beginbfchar <80> <FB01> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let font = format!("/FirstChar 32 /LastChar 128 /Widths [{widths}] /Encoding /WinAnsiEncoding /ToUnicode 6 0 R");
+    let mut doc = build(content, &font, "", vec![format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())]);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.reflow_text, "a dif\u{FB01}cult thing to compile than the \u{FB01}rst and last one of them.", "{block:?}");
+    let draft = block.reflow_text.replace('\u{FB01}', "fi");
+    let at = draft.find("first").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &colour(at..at + 5)).unwrap();
+    let doc = reopen(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].reflow_text.replace('\u{FB01}', "fi"), draft, "{blocks:?}");
+    assert_eq!(
+        blocks[0].editor_text.replace('\u{FB01}', "fi"),
+        "a difficult thing to com-\npile than the first and\nlast one of them.",
+        "{blocks:?}"
+    );
+}
+
+/// Rows drawn at slightly different widths (`Tz`, as pdfTeX sets them): typing in front brings
+/// the two halves of a split word onto one row, each in its own row's width, and the paragraph is
+/// read again as one (it was read as two, the second from the word's second half on).
+#[test]
+fn a_split_word_joined_from_rows_of_two_widths_stays_in_one_paragraph() {
+    let content = "BT /T1 10 Tf 99.5 Tz 1 0 0 1 72 700 Tm (some long thing to com-) Tj 100 Tz 1 0 0 1 72 688 Tm (pile than all the others) Tj \
+                   1 0 0 1 72 676 Tm (last one of them.) Tj ET";
+    let mut doc = page(content);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let at = block.reflow_text.find("others").unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &colour(at..at + 6)).unwrap();
+    let mut doc = reopen(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = format!("New words. {}", block.reflow_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default()).unwrap();
+    let doc = reopen(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].reflow_text, draft, "{blocks:?}");
+}
+
 /// A numbered item drawn as InDesign draws one: '3.' and two tabs (spaces read as U+0009) in a
 /// text object of their own, the text at the tab stop, and a second row opening with a tab.
 /// Colouring a word keeps every letter where it was: the two tabs share their gap (each was given

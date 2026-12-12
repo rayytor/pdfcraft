@@ -515,7 +515,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // lacks), each in a text object of its own as a rewrite writes them.
                 // Nor is what follows a letter with a mark over it: the mark is of this row.
                 // Nor is the rest of a word that is partly underlined, struck through or outlined.
+                // Nor is anything inside one marked paragraph: a rewrite writes the two halves of a
+                // word a wrap had split apart when their source rows were drawn at slightly
+                // different widths (`Tz`, pdfTeX).
                 && (prev.origin.bt_op == line.origin.bt_op
+                    || (line.scope.is_some() && prev.scope == line.scope)
                     || marked
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
