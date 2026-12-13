@@ -1,0 +1,73 @@
+//! A line end typed in the middle of a paragraph (Dokuman) makes a paragraph that is set apart
+//! from the one it was split from as the page sets its paragraphs apart.
+use std::sync::Arc;
+
+use pdfcraft_cos::Document;
+
+use super::*;
+
+fn page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Three paragraphs 12 pt apart in leading with a gap of 12 pt between them; the middle one has
+/// an indented first row (18 pt) and three rows.
+const CONTENT: &str = "BT /F1 10 Tf 12 TL 72 700 Td (The first paragraph is a single row of words.) Tj ET \
+BT /F1 10 Tf 12 TL 90 676 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET \
+BT /F1 10 Tf 12 TL 72 628 Td (The last paragraph is a single row of words.) Tj ET";
+
+#[test]
+fn a_split_paragraph_gets_the_gap_and_the_first_rows_indent() {
+    for push_below in [false, true] {
+        let mut doc = page(CONTENT);
+        let blocks = text_blocks(&doc, 0).unwrap();
+        let old_bottom = text_lines(&doc, 0).unwrap()[blocks[1].rows.last().unwrap()[0]].baseline()[1];
+        assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+        let text = blocks[1].reflow_text.clone();
+        let (one, two) = text.split_at(text.find(" while").unwrap());
+        let split = format!("{one}\n{}", two.trim_start());
+        let style = BlockStyle { paragraphs: true, push_below, ..Default::default() };
+        rewrite_block(&mut doc, 0, 1, Some(&split), &style).unwrap();
+        let lines = text_lines(&doc, 0).unwrap();
+        let blocks = text_blocks(&doc, 0).unwrap();
+        let rows: Vec<String> = blocks.iter().map(|b| b.reflow_text.clone()).collect();
+        assert_eq!(blocks.len(), 4, "{rows:?}");
+        let base = |b: &TextBlock, row: usize| lines[b.rows[row][0]].baseline()[1];
+        let left = |b: &TextBlock, row: usize| lines[b.rows[row][0]].rect[0];
+        // 12 pt of leading and 12 pt of gap, as between the page's paragraphs.
+        let first_gap = base(&blocks[0], 0) - base(&blocks[1], 0);
+        let split_gap = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
+        assert!((first_gap - 24.0).abs() < 0.1 && (split_gap - 24.0).abs() < 0.5, "gaps {first_gap} and {split_gap} ({push_below})");
+        assert!((left(&blocks[1], 0) - 90.0).abs() < 0.1, "first paragraph starts at {}", left(&blocks[1], 0));
+        assert!((left(&blocks[2], 0) - 90.0).abs() < 0.5, "second paragraph starts at {} ({push_below})", left(&blocks[2], 0));
+        // The rows after the first start at the margin.
+        assert!((left(&blocks[2], 1) - 72.0).abs() < 0.5, "its next row starts at {}", left(&blocks[2], 1));
+        // What lies under is moved by what was added when asked to.
+        let grown = old_bottom - base(&blocks[2], blocks[2].rows.len() - 1);
+        let last = base(&blocks[3], 0);
+        assert!(
+            (last - if push_below { 628.0 - grown } else { 628.0 }).abs() < 1.0,
+            "the last paragraph is at {last}, the one above grew by {grown}"
+        );
+        assert!(grown >= 11.9, "the paragraph grew by {grown}");
+    }
+}

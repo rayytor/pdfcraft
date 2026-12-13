@@ -682,6 +682,10 @@ pub struct BlockStyle {
     /// before what lay under it moved between pages, and typed again after (Dokuman). Its growth
     /// is measured past them. Not a change of formatting.
     pub rows_made: usize,
+    /// The gap that goes between the paragraphs a line end typed into the paragraph makes of it,
+    /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so
+    /// that every step of one edit uses the same). Not a change of formatting.
+    pub typed_gap: Option<f64>,
     /// Added pictures (indexes among the page's added items) the paragraph's rows flow around
     /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
     /// a margin away, and the text goes on below it. Not a change of formatting.

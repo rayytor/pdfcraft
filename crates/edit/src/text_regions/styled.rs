@@ -1204,14 +1204,14 @@ fn wrap_flowing(
     chars: &[StyledChar],
     flow: &mut Option<Flow>,
     flowed: impl Fn(&Option<Flow>, usize) -> Option<(Slot, f64)>,
-    unflowed_width: impl Fn(usize) -> f64,
+    unflowed_width: impl Fn(usize, bool) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
     glyphs: WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
     let mut tries = 0;
     loop {
-        let row_width = |row: usize| flowed(flow, row).map_or_else(|| unflowed_width(row), |(s, start)| s.right - start);
+        let row_width = |row: usize, hard: bool| flowed(flow, row).map_or_else(|| unflowed_width(row, hard), |(s, start)| s.right - start);
         let wrapped = wrap_styled_rows(chars, row_width, &measure, source, &glyphs)?;
         // A word wider than the room beside a picture: that room takes no text, and the rows are
         // laid out again.
@@ -1253,7 +1253,7 @@ fn past_mark(chars: &[StyledChar], end: usize, rides: impl Fn(&StyledChar) -> bo
 
 fn wrap_styled_rows(
     chars: &[StyledChar],
-    width: impl Fn(usize) -> f64,
+    width: impl Fn(usize, bool) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
     glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
@@ -1331,7 +1331,7 @@ fn wrap_styled_rows(
         let kept_wrap = source_break(at, following);
         // Text before the edit, on the row the edit starts in, is the source's own row: it fit
         // there however its widths measure now (a bullet's symbol font measured wider).
-        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len()) + 0.5;
+        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len(), !next_soft) + 0.5;
         // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
         let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
         if !row.is_empty() && (kept_wrap || (too_wide && !item.0.is_whitespace())) {
@@ -3333,8 +3333,11 @@ pub(crate) fn rewrite_styled_block(
         let s = f.slot(row);
         Some((s, slot_start(style, s, row, block.rect[0], flow_indent(row))))
     };
-    let unflowed_width = |row: usize| {
-        let indent = indent_of(row);
+    // Lines typed into the paragraph as paragraphs of their own start as its first row does: with
+    // its indent (a row after a line end is the start of one).
+    let new_paragraphs = style.paragraphs && draft.matches('\n').count() > block.reflow_text.matches('\n').count();
+    let unflowed_width = |row: usize, hard: bool| {
+        let indent = if new_paragraphs && hard && row > 0 { indents.first().copied().unwrap_or(0.0) } else { indent_of(row) };
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -3477,6 +3480,8 @@ pub(crate) fn rewrite_styled_block(
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
+        // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
+        let source_row = |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) { 0 } else { row });
         let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         // Where the source row's letters start, past an indent drawn with spaces; a row that still
         // opens with spaces starts as far before that as they are now wide (a space the source

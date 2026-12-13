@@ -325,6 +325,21 @@ fn on_same_baseline(line: &TextLine, target: &TextLine) -> bool {
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
     let check = KeptText::before(doc, page, block, text, style)?;
+    // Measured here, before the edit moves anything: the steps of the edit use this one.
+    let gapped;
+    let style = if style.paragraphs && style.typed_gap.is_none() && text.is_some_and(|t| t.contains('\n')) {
+        let lines = super::text_lines(doc, page)?;
+        let blocks = group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page));
+        match typed_paragraph_gap(&lines, &blocks, block, text, style) {
+            Some(gap) => {
+                gapped = BlockStyle { typed_gap: Some(gap), ..style.clone() };
+                &gapped
+            }
+            None => style,
+        }
+    } else {
+        style
+    };
     let mut work = doc.clone();
     let edit = if style.push_below {
         super::push::rewrite_pushing(&mut work, page, block, text, style)?
@@ -1291,6 +1306,48 @@ fn source_font(
     SourceFont { metrics, reuse, space }
 }
 
+/// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
+/// (user space): the one the page has between its paragraphs of the same size, above or below
+/// this one (the least of them). `None` when no line end was added, a gap was asked for, or the
+/// page has no gap to follow.
+fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text: Option<&str>, style: &BlockStyle) -> Option<f64> {
+    let this = blocks.get(at)?;
+    let added = text.is_some_and(|t| t.matches('\n').count() > this.reflow_text.matches('\n').count());
+    if !style.paragraphs || style.space_after.is_some() || !added || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let baseline = |row: Option<&Vec<usize>>| row.and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.baseline()[1]);
+    let first = baseline(this.rows.first())?;
+    let last = baseline(this.rows.last())?;
+    let size = this.size.max(1.0);
+    let leading = super::editor::source_row_step(lines, this).filter(|l| *l > 0.0).unwrap_or(size * 1.2);
+    let column = |b: &TextBlock| {
+        let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
+        room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
+    };
+    let mut gaps = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
+            continue;
+        }
+        let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
+        // Above: its last row to this one's first; below: this one's last row to its first.
+        let gap = if b_last > first {
+            b_last - first
+        } else if b_first < last {
+            last - b_first
+        } else {
+            continue;
+        } - leading;
+        // The nearer neighbour on each side counts, and a gap too small or too large is no
+        // paragraph gap (a list's tight rows, a figure between two paragraphs).
+        if gap >= 1.0 && gap <= size * 4.0 {
+            gaps.push(gap);
+        }
+    }
+    gaps.into_iter().reduce(f64::min)
+}
+
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
 pub(crate) fn rewrite_block_from(
     doc: &mut Document,
@@ -1305,6 +1362,16 @@ pub(crate) fn rewrite_block_from(
     let drawn_boxes = || drawn.get_or_init(|| super::push::drawn_boxes(doc, page)).clone();
     let blocks = group_blocks_around(&lines, &drawn_boxes);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // A line end typed into a paragraph makes a paragraph of its own, set apart from the one it
+    // was split from as paragraphs of the page are (Dokuman, as in Word).
+    let spaced;
+    let style = match style.typed_gap.filter(|_| style.space_after.is_none()).or_else(|| typed_paragraph_gap(&lines, &blocks, block, text, style)) {
+        Some(gap) => {
+            spaced = BlockStyle { space_after: Some(gap), ..style.clone() };
+            &spaced
+        }
+        None => style,
+    };
     // The right edge of each row that something beside it keeps short of the paragraph's (Dokuman:
     // text flowing around a picture); a rewrite gives that row only the room up to it.
     let edges = beside_edges(&b, &lines, &drawn_boxes);
