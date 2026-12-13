@@ -1825,7 +1825,7 @@ fn text_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R /F5 9 0 R /F6 10 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R /F5 9 0 R /F6 10 0 R /F7 11 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         // Subset: glyphs for a (97) and b (98) only.
@@ -1839,6 +1839,9 @@ fn text_page(content: &str) -> Document {
         // No `/BaseFont`: `Metrics::from_dict` leaves its base-font name empty.
         "<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
+        // A typewriter subset with letters a to c and no space glyph.
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+CMTT10 /FirstChar 97 /LastChar 99 /Widths [525 525 525] /Encoding /WinAnsiEncoding >>"
+            .into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -15939,4 +15942,17 @@ fn editing_one_line_of_a_listing_keeps_the_spaces_of_the_others() {
     text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default()).unwrap();
     let after = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
     assert!(after.contains("a  b") && after.contains("c   d") && after.contains("xy"), "{after:?}");
+}
+
+/// The same listing in a typewriter subset with no space glyph: the rewritten line keeps its
+/// indentation as wide as the source drew it (a space is as wide as a letter), not a third of an em.
+#[test]
+fn a_listing_line_without_a_space_glyph_keeps_its_indent_width() {
+    let src = "BT /F7 10 Tf 1 0 0 1 72 700 Tm [(a)-2100(b)] TJ ET";
+    let mut doc = text_page(src);
+    let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(block.editor_text, "a    b", "{:?}", block.editor_text);
+    text::rewrite_block(&mut doc, 0, 0, Some("a    bc"), &BlockStyle::default()).unwrap();
+    let line = text::text_lines(&doc, 0).unwrap().into_iter().next().unwrap();
+    assert!((line.ink[1][0] - line.ink[0][0] - 5.25 * 5.0).abs() < 0.6, "b starts {} after a", line.ink[1][0] - line.ink[0][0]);
 }

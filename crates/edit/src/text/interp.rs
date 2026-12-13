@@ -878,7 +878,7 @@ fn user_char_x(xs: &[f64], text: &str, vertical: bool, trm: &Matrix, rise: f64) 
 }
 
 /// Whether a font's name says every glyph is as wide as the others (a code listing's font).
-fn is_typewriter(base_font: &str) -> bool {
+pub(super) fn is_typewriter(base_font: &str) -> bool {
     let name = base_font.to_ascii_lowercase();
     ["mono", "courier", "typewriter", "cmtt", "consol", "lucidacon"].iter().any(|n| name.contains(n))
 }

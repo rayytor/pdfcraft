@@ -698,6 +698,14 @@ pub(crate) fn source_space(doc: &Document, fonts: &Dict, metrics: &Metrics) -> f
             }
         }
     }
+    // A typewriter font without a space glyph: a space is as wide as its letters.
+    if super::interp::is_typewriter(&metrics.base_font)
+        && let Some(w) =
+            ["e", "a", "0", "x"].iter().find_map(|c| metrics.encode(c).and_then(|b| metrics.codes(&b).first().map(|(code, _)| metrics.width(*code))))
+        && w > 0.0
+    {
+        return w;
+    }
     0.33
 }
 
