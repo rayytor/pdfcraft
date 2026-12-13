@@ -15819,3 +15819,54 @@ fn an_indented_first_row_keeps_inside_the_paragraph_when_a_word_grows() {
     let text: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text.trim().to_owned()).collect();
     assert!(text.iter().any(|t| t.starts_with("theta iota")), "{text:?}");
 }
+
+/// Enter pressed after a paragraph's last word makes an empty row, as one pressed between two
+/// words does: the paragraph below moves down a row for each, and stays a paragraph of its own.
+#[test]
+fn empty_rows_typed_at_a_paragraphs_end_move_the_next_one_down() {
+    let src = "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (One first row.) Tj T* (One second row.) Tj ET \
+               BT /F1 12 Tf 14.4 TL 1 0 0 1 72 656.8 Tm (Next first row.) Tj T* (Next second row.) Tj ET";
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    for empty in 0..4 {
+        let mut doc = text_page(src);
+        let typed = format!("One first row.\nOne second row.{}", "\n".repeat(empty));
+        text::rewrite_block(&mut doc, 0, 0, Some(&typed), &push).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let next = lines.iter().find(|l| l.text == "Next first row.").unwrap_or_else(|| panic!("{empty}: {lines:?}"));
+        let want = 656.8 - 14.4 * empty as f64;
+        assert!((next.origin_baseline() - want).abs() < 0.05, "{empty} empty rows: the next paragraph is at {}, not {want}", next.origin_baseline());
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
+    }
+    // Empty rows between words moved it as before.
+    let mut doc = text_page(src);
+    text::rewrite_block(&mut doc, 0, 0, Some("One first row.\n\n\nOne second row."), &push).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let next = lines.iter().find(|l| l.text == "Next first row.").unwrap();
+    assert!((next.origin_baseline() - (656.8 - 2.0 * 14.4)).abs() < 0.05, "{}", next.origin_baseline());
+}
+
+/// An empty row typed at the end already made its room (Dokuman typed it again after the pages
+/// moved): what is typed on it, or another empty row, moves the next paragraph only as far as
+/// it needs more room; taking the row away gives the room back.
+#[test]
+fn rows_made_for_a_paragraph_are_not_made_again() {
+    let src = "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (One first row.) Tj T* (One second row.) Tj ET \
+               BT /F1 12 Tf 14.4 TL 1 0 0 1 72 656.8 Tm (Next first row.) Tj T* (Next second row.) Tj ET";
+    let mut made = text_page(src);
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut made, 0, 0, Some("One first row.\nOne second row.\n"), &push).unwrap();
+    let next_at = |doc: &Document| text::text_lines(doc, 0).unwrap().iter().find(|l| l.text == "Next first row.").unwrap().origin_baseline();
+    assert!((next_at(&made) - 642.4).abs() < 0.05, "{}", next_at(&made));
+    let again = BlockStyle { rows_made: 1, ..push };
+    for (typed, want) in [
+        ("One first row.\nOne second row.\n", 642.4),
+        ("One first row.\nOne second row.\nThird.", 642.4),
+        ("One first row.\nOne second row.\n\n", 628.0),
+        ("One first row.\nOne second row.", 656.8),
+    ] {
+        let mut doc = made.clone();
+        text::rewrite_block(&mut doc, 0, 0, Some(typed), &again).unwrap();
+        assert!((next_at(&doc) - want).abs() < 0.05, "{typed:?}: the next paragraph is at {}, not {want}", next_at(&doc));
+    }
+}

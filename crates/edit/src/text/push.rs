@@ -74,7 +74,10 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         let heights = source.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect[3] - l.rect[1]);
         row = heights.fold(0.0, f64::max);
     }
-    let shape = Shape { rect: source.rect, row: row.max(1.0) };
+    // The room made for empty rows at its end is the paragraph's own, not a gap below it to give up.
+    let mut rect = source.rect;
+    rect[1] -= style.rows_made as f64 * row;
+    let shape = Shape { rect, row: row.max(1.0) };
     // Emptied, the paragraph gives up all of its room; shorter by a row or more, those rows.
     let emptied = upright && draft.trim().is_empty() && !source.editor_text.trim().is_empty();
     let rise = if emptied {

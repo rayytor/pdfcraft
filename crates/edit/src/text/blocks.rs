@@ -678,6 +678,10 @@ pub struct BlockStyle {
     /// it is written as one, and read back as one, so that it can be aligned or moved by itself
     /// from then on. Not a change of formatting. Without it the lines stay one paragraph.
     pub paragraphs: bool,
+    /// Empty rows typed at the paragraph's end that already have their room under it: typed
+    /// before what lay under it moved between pages, and typed again after (Dokuman). Its growth
+    /// is measured past them. Not a change of formatting.
+    pub rows_made: usize,
     /// Added pictures (indexes among the page's added items) the paragraph's rows flow around
     /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
     /// a margin away, and the text goes on below it. Not a change of formatting.

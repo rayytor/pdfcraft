@@ -161,6 +161,8 @@ pub(crate) fn layout_draft_kept(
     let written = rewrite_block_from(&mut draft, page, lines.to_vec(), block, Some(text), style, MAX_TYPE3_GLYPHS)?;
     let mut rect: Option<[f64; 4]> = None;
     let mut lowest: Option<f64> = None;
+    // The draft's rows, by their baselines and the leading each was written with.
+    let mut rows: Vec<(f64, f64)> = Vec::new();
     for line in text_lines(&draft, page)? {
         if let Some(rects) = untouched.get_mut(&key(&line))
             && let Some(at) = rects.iter().position(|(r, size, color)| {
@@ -185,6 +187,24 @@ pub(crate) fn layout_draft_kept(
         rect = Some(rect.map_or(r, |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]));
         if !line.text.trim().is_empty() {
             lowest = Some(lowest.map_or(line.baseline()[1], |b: f64| b.min(line.baseline()[1])));
+            rows.push((line.baseline()[1], line.wrap_leading()));
+        }
+    }
+    // Empty rows typed at the end (Enter pressed after the last word) are drawn as nothing, but
+    // take their room as empty rows between words do: a row each, at the paragraph's leading.
+    // Those the paragraph ended with already are in its own room, and so are those made for it.
+    let ending = |t: &str| t[t.trim_end().len()..].matches('\n').count() as f64;
+    let empty_rows = ending(text) - ending(&source.editor_text) - style.rows_made as f64;
+    if empty_rows != 0.0
+        && let Some(low) = lowest
+    {
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let size = rows.last().map_or(0.0, |r| r.1 / 1.2);
+        let step = rows.windows(2).map(|w| w[0].0 - w[1].0).filter(|d| *d > size * 0.3).fold(f64::INFINITY, f64::min);
+        let step = if step.is_finite() { step } else { rows.last().map_or(0.0, |r| r.1) };
+        lowest = Some(low - empty_rows * step);
+        if let Some(r) = rect.as_mut() {
+            r[1] = r[1].min(low - empty_rows * step);
         }
     }
     let source_lowest =
