@@ -483,6 +483,84 @@ fn remembered_lines(doc: &Document, page: usize, invisible_apart: bool) -> Resul
     Ok(lines)
 }
 
+/// How many pages' lines [`neighbour_lines`] keeps on each thread.
+const NEIGHBOUR_PAGES: usize = 12;
+
+/// A page's lines, with what they were read from: the document they came from and each object
+/// that makes the page's text (its dictionary, its content, its resources and fonts) as the
+/// document changed it, or `None` where it did not.
+type NeighbourLines = (pdfcraft_cos::SourceIdentity, usize, Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)>, Vec<TextLine>);
+
+thread_local! {
+    /// The lines of pages beside the one being edited, read for what they say about it (see
+    /// `furniture_where`), which an edit of the page does not change. Reading them again for
+    /// every paragraph of a batch of deletions (Select All, then Delete) took more than a minute
+    /// over a book of a hundred pages: a change anywhere else in the document made
+    /// [`remembered_lines`] read the same pages again.
+    static NEIGHBOURS: std::cell::RefCell<Vec<NeighbourLines>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The objects whose state decides `page`'s lines, as the document has them now.
+fn page_sources(doc: &Document, page: &pdfcraft_model::Page) -> Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)> {
+    let mut refs = vec![page.obj];
+    let take = |o: &Object, refs: &mut Vec<pdfcraft_cos::ObjRef>| {
+        if let Object::Ref(r) = o {
+            refs.push(*r);
+        }
+    };
+    if let Some(contents) = page.dict.get(b"Contents") {
+        take(contents, &mut refs);
+        if let Object::Array(list) = &*doc.resolve(contents) {
+            list.iter().for_each(|o| take(o, &mut refs));
+        }
+    }
+    if let Some(resources) = page.dict.get(b"Resources") {
+        take(resources, &mut refs);
+        if let Some(fonts) = doc.resolve(resources).as_dict().and_then(|r| r.get(b"Font")) {
+            take(fonts, &mut refs);
+            if let Some(fonts) = doc.resolve(fonts).as_dict() {
+                fonts.iter().for_each(|(_, o)| take(o, &mut refs));
+            }
+        }
+    }
+    refs.into_iter().map(|r| (r, doc.changed_object(r))).collect()
+}
+
+/// [`text_lines`] of a page beside the one an edit is on: kept while that page's own objects
+/// stay as they are, whatever else in the document changes.
+pub(crate) fn neighbour_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
+    let dict = page_dict(doc, page)?;
+    let sources = page_sources(doc, &dict);
+    let source = doc.source_identity();
+    let same = |held: &NeighbourLines| {
+        held.0 == source
+            && held.1 == page
+            && held.2.len() == sources.len()
+            && held.2.iter().zip(&sources).all(|((a, x), (b, y))| {
+                a == b
+                    && match (x, y) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
+                        _ => false,
+                    }
+            })
+    };
+    let found = NEIGHBOURS.with(|n| n.borrow().iter().find(|held| same(held)).map(|held| held.3.clone()));
+    if let Some(lines) = found {
+        return Ok(lines);
+    }
+    let lines = text_lines(doc, page)?;
+    NEIGHBOURS.with(|n| {
+        let mut n = n.borrow_mut();
+        n.retain(|held| !(held.0 == source && held.1 == page));
+        if n.len() >= NEIGHBOUR_PAGES {
+            n.remove(0);
+        }
+        n.push((source, page, sources, lines.clone()));
+    });
+    Ok(lines)
+}
+
 /// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the
 /// page draws, not what its marked-content metadata says the glyphs mean. For checks that must
 /// not trust that metadata (the redaction audit). Takes the page itself, so a caller going

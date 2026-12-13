@@ -372,7 +372,7 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
     let others: Vec<Vec<super::TextLine>> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
         .into_iter()
         .flatten()
-        .filter_map(|p| super::text_lines(doc, p).ok())
+        .filter_map(|p| super::neighbour_lines(doc, p).ok())
         .collect();
     // One-row paragraphs that a page around draws in the same place.
     let repeats: Vec<bool> = blocks

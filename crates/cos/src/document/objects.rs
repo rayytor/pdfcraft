@@ -31,6 +31,17 @@ impl Document {
         ReadState { source: self.source_identity(), trailer: self.trailer.clone(), overlay: self.overlay.clone() }
     }
 
+    /// The object `r` as this document changed it since it was opened, held so that its address
+    /// cannot be taken by a later one: `None` when it reads as it did in the source. Two calls
+    /// give the same allocation (`Arc::ptr_eq`) exactly when the object was not changed between
+    /// them. An object freed reads as one of its own, never equal to another.
+    pub fn changed_object(&self, r: ObjRef) -> Option<Arc<Object>> {
+        match self.overlay.get(&r.num)? {
+            Slot::Set(_, o) | Slot::RepairedSet(_, _, o) => Some(o.clone()),
+            Slot::Freed(_) => Some(Arc::new(Object::Null)),
+        }
+    }
+
     pub fn version(&self) -> &str {
         &self.version
     }

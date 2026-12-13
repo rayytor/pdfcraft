@@ -16002,3 +16002,18 @@ fn a_paragraph_of_two_rows_with_a_stretched_first_row_stays_justified() {
     let last = rows.last().unwrap();
     assert!((last.rect[0] - 72.0).abs() < 1.0, "the last row starts at {}, not at the left edge", last.rect[0]);
 }
+
+/// Dokuman: the lines of a page beside the edited one are kept while that page does not change
+/// (a batch of deletions read them again for every paragraph), and read again once it does.
+#[test]
+fn the_lines_of_a_neighbouring_page_are_kept_until_it_changes() {
+    let mut doc = text_page("BT /F1 12 Tf 1 0 0 1 72 700 Tm (alpha beta) Tj ET");
+    let first = text::neighbour_lines(&doc, 0).unwrap();
+    assert_eq!(first.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["alpha beta"]);
+    // A change elsewhere in the document leaves the page's lines as they were.
+    doc.update_dict(pdfcraft_cos::ObjRef::new(1, 0), |d| d.set(b"Dokuman".to_vec(), Object::Int(1))).unwrap();
+    assert_eq!(text::neighbour_lines(&doc, 0).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>(), ["alpha beta"]);
+    // A change of the page's own text is read.
+    text::rewrite_block(&mut doc, 0, 0, Some("gamma delta"), &BlockStyle::default()).unwrap();
+    assert_eq!(text::neighbour_lines(&doc, 0).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>(), ["gamma delta"]);
+}
