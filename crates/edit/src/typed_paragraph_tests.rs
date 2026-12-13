@@ -71,3 +71,20 @@ fn a_split_paragraph_gets_the_gap_and_the_first_rows_indent() {
         assert!(grown >= 11.9, "the paragraph grew by {grown}");
     }
 }
+
+/// A single row whose text object's leading was set by the `TD` that moved to it, to the gap
+/// between paragraphs (pdfTeX), is no paragraph with the indented row that follows: taking away
+/// what stood between two such paragraphs used to make them one, and the edit of the first lost
+/// the second.
+#[test]
+fn a_single_row_and_the_indented_paragraph_after_it_stay_two_paragraphs() {
+    let doc = page(
+        "BT /F1 10 Tf 90 724 Td 0 -24 TD (A single row paragraph, with an indent.) Tj 0 -24 TD \
+         (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 TD \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* \
+         (Third row ends it.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let rows: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(blocks.len(), 2, "{rows:?}");
+}
