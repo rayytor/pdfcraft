@@ -2166,10 +2166,14 @@ fn opening_stretch(lead: usize, stretch: f64, kept: bool, shaped: bool) -> f64 {
 
 /// How much narrower each word gap of a row may be drawn to keep a word in it (user space, for
 /// letters `em` high): up to `shrink` ems, and [`WORD_KEEPING_SHRINK`], in a paragraph that is
-/// justified (`kept`) or asked to be; nothing where a run is shaped, whose spaces keep their places.
-fn word_keeping_squeeze(kept: bool, style: &BlockStyle, draft: &str, em: f64, shrink: f64) -> f64 {
+/// justified or asked to be; nothing where a run is shaped, whose spaces keep their places, nor
+/// where the text flows around a picture, whose rows have just the room the picture leaves them.
+/// `(kept, flows, alone)`: the paragraph is justified already, it flows beside a picture, nothing
+/// stands in its way.
+fn word_keeping_squeeze((kept, flows, alone): (bool, bool, bool), style: &BlockStyle, draft: &str, em: f64, shrink: f64) -> f64 {
     let justifies = kept || style.align == Some(crate::added::Align::Justify);
-    if justifies && !pdfcraft_fonts::source_shaping::required(draft) { em * shrink.min(WORD_KEEPING_SHRINK) } else { 0.0 }
+    let flowing = flows || !alone || style.unflow.is_some();
+    if justifies && !flowing && !pdfcraft_fonts::source_shaping::required(draft) { em * shrink.min(WORD_KEEPING_SHRINK) } else { 0.0 }
 }
 
 /// Whether a row that ends at `end` kept a word by squeezing its gaps (`squeeze`, see
@@ -3856,7 +3860,7 @@ pub(crate) fn rewrite_styled_block(
     let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
     // A justified row keeps a word that is a little too wide for it by drawing its word gaps
     // narrower (not where a run is shaped, whose spaces keep their places).
-    let squeeze = word_keeping_squeeze(auto_justified.is_some(), style, draft, first.size.abs(), shrink);
+    let squeeze = word_keeping_squeeze((auto_justified.is_some(), flow.is_some(), around.is_empty()), style, draft, first.size.abs(), shrink);
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, row_full) = wrap_flowing(
         &chars,
