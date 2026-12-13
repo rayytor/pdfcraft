@@ -227,3 +227,20 @@ fn a_split_paragraph_on_a_page_without_gaps_gets_none() {
     let step = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
     assert!((step - 12.0).abs() < 0.5, "the split paragraph starts {step} pt under the row above it, not 12");
 }
+
+/// A row that opens with an indent drawn as `TJ` skips of numbers only, inside a marked-content
+/// span with the spaces as `/ActualText` (LaTeX listings), is moved with its paragraph: the skips
+/// show nothing, and moving used to refuse them as "a selected text operation cannot be moved".
+#[test]
+fn a_row_indented_by_number_only_skips_moves_with_its_paragraph() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 72 700 Td (Item.) Tj ET \
+         BT /F1 10 Tf 12 TL 72 676 Td (5) Tj /Span << /ActualText (     ) >> BDC [-525] TJ [-525] TJ [-525] TJ EMC (primes[k] = false;) Tj ET",
+    );
+    let y = |doc: &Document| text_lines(doc, 0).unwrap().iter().find(|l| l.text.contains("primes")).map(|l| l.baseline()[1]).unwrap();
+    let start = y(&doc);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let below = blocks.iter().position(|b| b.reflow_text.contains("primes")).unwrap();
+    text::translate_blocks(&mut doc, 0, &[below], [0.0, -12.0]).unwrap();
+    assert!((start - y(&doc) - 12.0).abs() < 0.1, "moved by {}", start - y(&doc));
+}
