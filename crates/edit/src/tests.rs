@@ -16017,3 +16017,16 @@ fn the_lines_of_a_neighbouring_page_are_kept_until_it_changes() {
     text::rewrite_block(&mut doc, 0, 0, Some("gamma delta"), &BlockStyle::default()).unwrap();
     assert_eq!(text::neighbour_lines(&doc, 0).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>(), ["gamma delta"]);
 }
+
+/// Dokuman: the lines of a numbered listing stay lines when one of them runs to the edge of the
+/// paragraph's box: the next line's number is no word that did not fit.
+#[test]
+fn a_numbered_listing_line_that_fills_the_box_is_followed_by_a_hard_break() {
+    let src = "BT /F1 10 Tf 1 0 0 1 72 712 Tm (2) Tj 1 0 0 1 82 712 Tm (if \\(!primes[i]\\)) Tj 1 0 0 1 72 700 Tm (3) Tj 1 0 0 1 90 700 Tm (continue;) Tj \
+               1 0 0 1 72 688 Tm (4) Tj 1 0 0 1 82 688 Tm (for \\(var k = i + i; i < 100; k += i\\)) Tj \
+               1 0 0 1 72 676 Tm (5) Tj 1 0 0 1 90 676 Tm (primes[k] = false;) Tj 1 0 0 1 72 664 Tm (6) Tj 1 0 0 1 82 664 Tm (}) Tj ET";
+    let doc = text_page(src);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 5, "{:?}", block.rows);
+    assert!(block.reflow_text.contains("i)\n5"), "{:?}", block.reflow_text);
+}

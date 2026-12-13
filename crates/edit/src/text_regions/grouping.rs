@@ -824,6 +824,15 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize, beside: Op
     }
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
     let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
+    // Rows that each open with the next number of a count are the lines of a numbered listing,
+    // whatever their length: a line that fills its box is no wrap before the next line's number.
+    let leading = |index: usize| -> Option<u64> {
+        let text: String = block.rows.get(index)?.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect();
+        text.split_whitespace().next()?.parse().ok()
+    };
+    if leading(row_index.wrapping_sub(1)).zip(leading(row_index)).is_some_and(|(before, after)| after == before + 1) {
+        return None;
+    }
     let size = line.size.max(1.0);
     let width = prev[2] - prev[0];
     // A wrap moved the next row's first word down because it did not fit in the room left on
