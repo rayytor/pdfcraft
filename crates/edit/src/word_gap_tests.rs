@@ -1,7 +1,7 @@
 //! The word gaps of a rewritten justified paragraph (Dokuman): a font with no space glyph (TeX's
 //! Type 1 fonts, whose spaces are only moves) is rewritten with the gap its paragraph draws, rows
-//! the paragraph's source shrank still end at its edge, and a row the rewrite leaves short of the
-//! edge is stretched only so far, not to gaps several spaces wide.
+//! the paragraph's source shrank still end at its edge, and a row a wrap ends (the next word did not
+//! fit in it) reaches the edge however wide its gaps come to be, as in a word processor.
 
 use super::*;
 
@@ -113,10 +113,13 @@ fn a_font_without_a_space_is_rewritten_with_the_gap_its_paragraph_draws() {
 }
 
 /// A justified paragraph (word spacing brings its rows to 184 pt) whose first row's last word
-/// grows too long for it: the row keeps four words, 21.5 pt short of the edge. Its three gaps
-/// widen by at most a quarter of an em, not by 8 pt each, so the row stays short of the edge.
+/// grows too long for it: the row keeps four words, 21.5 pt short of the edge. The next word did
+/// not fit, so its three gaps widen by over 7 pt each and it reaches the edge: in a justified
+/// paragraph only the last row stops short (Word and Google Docs do the same). Until December 2026
+/// such a row widened its gaps by a quarter of an em at most and stayed short, which in the middle
+/// of a paragraph read as a mistake.
 #[test]
-fn a_row_left_far_short_of_a_justified_edge_is_not_stretched_into_wide_gaps() {
+fn a_row_left_far_short_of_a_justified_edge_by_a_word_that_did_not_fit_reaches_it() {
     const EDGE: f64 = 184.0;
     // Letters 5 pt, spaces 2.5 pt: 20 letters and four spaces are 110 pt, half a point short.
     let rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
@@ -136,10 +139,44 @@ fn a_row_left_far_short_of_a_justified_edge_is_not_stretched_into_wide_gaps() {
     let rows = row_words(&doc);
     let first = &rows[0];
     assert_eq!(first.len(), 4, "{rows:?}");
-    let letters = 16.0 * GLYPH;
-    let gaps = (first.last().unwrap()[1] - first[0][0] - letters) / 3.0;
-    assert!(gaps <= 2.5 + 0.5 + 2.5 + 0.05, "the first row's gaps are {gaps} pt wide: {rows:?}");
-    assert!(first.last().unwrap()[1] < EDGE - 5.0, "{rows:?}");
+    assert!((first.last().unwrap()[1] - EDGE).abs() < 0.5, "the first row ends at {}: {rows:?}", first.last().unwrap()[1]);
+    // The last row keeps the paragraph's own gaps.
+    let last = rows.last().unwrap();
+    assert!(last.windows(2).all(|w| (w[1][0] - w[0][1] - 3.0).abs() < 0.6), "{rows:?}");
+}
+
+/// A line end typed into a justified paragraph (Dokuman), in a draft whose words wrap anew after
+/// it: every row of the new paragraph that a wrap ends reaches the edge, those that need gaps far
+/// wider than the paragraph's too, and its last row does not.
+#[test]
+fn rows_wrapped_after_a_typed_line_end_reach_the_justified_edge() {
+    const EDGE: f64 = 184.0;
+    let rows = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mmmm nnnn oooo", "pppp qq"];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, row) in rows.iter().enumerate() {
+        let tw = if i + 1 < rows.len() { 0.5 } else { 0.0 };
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let text = block.reflow_text.replace("jjjj", "jjjjjjjjjjjjjjjj");
+    let at = text.find("cccc").unwrap();
+    let draft = format!("{}\n{}", text[..at].trim_end(), &text[at..]);
+    let style = text::BlockStyle { paragraphs: true, push_below: true, list_item: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let rows = row_words(&doc);
+    let words: usize = rows.iter().map(Vec::len).sum();
+    assert_eq!(words, draft.split_whitespace().count(), "{rows:?}");
+    // "aaaa bbbb" ends where the line end was typed; the new paragraph's rows that a wrap ends,
+    // "hhhh iiii" among them with a gap of over 70 pt, reach the edge; its last row does not.
+    assert!(rows[0].last().unwrap()[1] < EDGE - 50.0, "{rows:?}");
+    let (last, wrapped) = rows[1..].split_last().unwrap();
+    assert!(wrapped.len() >= 3, "{rows:?}");
+    for row in wrapped {
+        assert!((row.last().unwrap()[1] - EDGE).abs() < 0.5, "a row ends at {}: {rows:?}", row.last().unwrap()[1]);
+    }
+    assert!(last.last().unwrap()[1] < EDGE - 20.0, "{rows:?}");
 }
 
 /// The same paragraph with a loose row of its own: "ffff gggg hhhh" stretched to the edge with

@@ -1122,11 +1122,12 @@ impl LineWriter<'_> {
     /// Justify: each line but the last fills the width. A stretched line shows only its words, as
     /// before #4199: word spacing would reach the spaces before its first word and after its
     /// last, so they are left out. Nothing to stretch over, or a paragraph drawn at `0 Tz`, isn't
-    /// justified.
-    fn stretch(&self, index: usize, body: &str, last: bool, justify: bool) -> f64 {
+    /// justified. A line a wrap ends (`wraps`: the next word did not fit in it) fills the width
+    /// however wide its gaps come to be, as in a word processor.
+    fn stretch(&self, index: usize, body: &str, (last, wraps): (bool, bool), justify: bool) -> f64 {
         let interior = body.matches(' ').count();
         if justify && !last && interior > 0 && self.scale.abs() > 1e-6 {
-            let most = self.gap_stretch.map_or(f64::INFINITY, |g| g.most(index, body) * self.size.abs());
+            let most = self.gap_stretch.filter(|_| !wraps).map_or(f64::INFINITY, |g| g.most(index, body) * self.size.abs());
             Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
                 .filter(|tw| tw.is_finite())
                 .map_or(0.0, |tw| gap_widening(tw, most, self.size.abs(), self.gap_stretch.map_or(LOOSE_GAP_STRETCH, GapStretch::loose)))
@@ -1151,13 +1152,14 @@ impl LineWriter<'_> {
 
     /// Writes one wrapped line of its logical draft row, returning its baseline span (x0, x1, y) in text space. `wrap`: whether
     /// this line continues the previous one because a word did not fit, and, when it does, how
-    /// many separator characters the wrap consumed (0 for a Chinese/Japanese word split).
+    /// many separator characters the wrap consumed (0 for a Chinese/Japanese word split). `ends`:
+    /// whether it is the last line, and whether a wrap ends it.
     fn write_line(
         &self,
         index: usize,
         line: &str,
         wrap: (usize, bool, usize),
-        last: bool,
+        ends: (bool, bool),
         cursor: &mut LineCursor,
         ops: &mut Vec<Op>,
     ) -> Result<(f64, f64, f64), EditError> {
@@ -1166,7 +1168,7 @@ impl LineWriter<'_> {
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
         let interior = body.matches(' ').count();
-        let justify_tw = self.stretch(index, body, last, line_align == Some(crate::added::Align::Justify));
+        let justify_tw = self.stretch(index, body, ends, line_align == Some(crate::added::Align::Justify));
         let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
         let (shown, visible) = self.shown(line, body, justify_tw);
         let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
@@ -1289,7 +1291,8 @@ impl LineWriter<'_> {
                 if i > 0 && !soft {
                     row = row.saturating_add(1);
                 }
-                self.write_line(i, line, (row, *soft, *gap), i + 1 == wrapped.len(), cursor, ops)
+                let wraps = wrapped.get(i + 1).is_some_and(|(_, soft, _)| *soft);
+                self.write_line(i, line, (row, *soft, *gap), (i + 1 == wrapped.len(), wraps), cursor, ops)
             })
             .collect::<Result<Vec<_>, _>>()?;
         // The empty rows typed at the end, as one marker each: drawn as nothing, but rows of the

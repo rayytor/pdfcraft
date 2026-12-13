@@ -748,13 +748,14 @@ fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -
 }
 
 /// How far a justified row's word gaps may stretch beyond the font's space, in ems: a row the
-/// source's wraps hold to that would need more (a word the source split with a hyphen now
-/// whole on the next row) is left a little short of the edge rather than gappy.
+/// source's wraps hold to, whose next word would have fitted, that would need more (a word the
+/// source split with a hyphen now whole on the next row) is left a little short of the edge rather
+/// than gappy. A row that ends because its next word did not fit is stretched all the way.
 pub(crate) const MAX_GAP_STRETCH: f64 = 0.25;
 /// A justified row that a stretch of up to this much per word gap (in ems) brings to the edge is
 /// stretched all the way, past [`MAX_GAP_STRETCH`]: a loose row reads as justified text, a short
-/// one in the middle of a paragraph as a mistake. A row needing more stays short, stretched by
-/// [`GapStretch::most`] at most.
+/// one in the middle of a paragraph as a mistake. A row the source's wraps hold to that needs more
+/// stays short, stretched by [`GapStretch::most`] at most.
 pub(crate) const LOOSE_GAP_STRETCH: f64 = 0.6;
 
 /// How far each word gap of a justified row is widened when `needed` (per gap, user space) brings
@@ -1224,7 +1225,10 @@ fn step_growth(growths: &[f64], sizes: &[f64], leading: f64, row: usize) -> f64 
     here.min(below).max(needed)
 }
 
-type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>);
+/// The rows, the draft's range of each, the draft line each is of, whether each starts at a wrap
+/// (not at a line end of the draft), how many separators that wrap trimmed, and whether each ends
+/// because the next word did not fit in it.
+type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>, Vec<bool>);
 
 /// For each of `chars`, whether a row may end just before it inside a run of non-space characters
 /// (Chinese, Japanese and Thai), worked out once per run: Thai words need the whole run, not just
@@ -1340,6 +1344,9 @@ fn wrap_styled_rows(
     let mut next_gap = 0usize;
     // Logical draft rows drive per-paragraph alignment independently of soft wraps.
     let mut row_lines: Vec<usize> = Vec::new();
+    // Whether the row ends because the next word did not fit in it (a justified row that a wrap
+    // ends this way is stretched all the way to the edge, as a word processor does).
+    let mut row_full: Vec<bool> = Vec::new();
     let mut draft_line = 0usize;
     let mut row_start = 0;
     let mut row = Vec::new();
@@ -1358,6 +1365,7 @@ fn wrap_styled_rows(
             next_gap = 0;
             row_ranges.push(row_start..row_start + row.len());
             row_lines.push(draft_line);
+            row_full.push(false);
             draft_line = draft_line.saturating_add(1);
             rows.push(std::mem::take(&mut row));
             row_width = 0.0;
@@ -1390,7 +1398,8 @@ fn wrap_styled_rows(
         let kept_wrap = source_break(at, following);
         // Text before the edit, on the row the edit starts in, is the source's own row: it fit
         // there however its widths measure now (a bullet's symbol font measured wider).
-        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len(), !next_soft, draft_line) + 0.5;
+        let overflows = row_width + word_width > width(rows.len(), !next_soft, draft_line) + 0.5;
+        let too_wide = at >= locked && end > source.before && !following && overflows;
         // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
         let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
         if !row.is_empty() && (kept_wrap || (too_wide && !item.0.is_whitespace())) {
@@ -1405,6 +1414,7 @@ fn wrap_styled_rows(
             next_gap = trimmed;
             row_ranges.push(row_start..row_start + row.len());
             row_lines.push(draft_line);
+            row_full.push(overflows);
             if kept_wrap
                 && source.starts.get(&at) == Some(&true)
                 && let Some(last) = row.last()
@@ -1444,6 +1454,7 @@ fn wrap_styled_rows(
             next_gap = 0;
             row_ranges.push(row_start..row_start + row.len());
             row_lines.push(draft_line);
+            row_full.push(true);
             rows.push(std::mem::take(&mut row));
             row_width = 0.0;
             at += fit;
@@ -1460,9 +1471,10 @@ fn wrap_styled_rows(
         row_gap.push(next_gap);
         row_ranges.push(row_start..row_start + row.len());
         row_lines.push(draft_line);
+        row_full.push(false);
         rows.push(row);
     }
-    Ok((rows, row_ranges, row_lines, row_soft, row_gap))
+    Ok((rows, row_ranges, row_lines, row_soft, row_gap, row_full))
 }
 
 fn apply_range_styles<'a>(
@@ -3736,7 +3748,7 @@ pub(crate) fn rewrite_styled_block(
         });
     let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap) = wrap_flowing(
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, row_full) = wrap_flowing(
         &chars,
         &mut flow,
         flowed,
@@ -3925,8 +3937,12 @@ pub(crate) fn rewrite_styled_block(
         let wrapped = row_soft.get(row_index + 1).copied().unwrap_or(false);
         let em = anchor.size.abs();
         let text: String = row.iter().map(|c| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0))).collect();
-        // Beside a picture a row is stretched all the way: the text's edge there is straight.
-        let most = if asked.is_some() || slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
+        // Beside a picture a row is stretched all the way: the text's edge there is straight. So
+        // is a row that ends because the next word did not fit in it, however wide its gaps
+        // come to be: in a justified paragraph only the last row stops short of the edge.
+        let full = row_full.get(row_index).copied().unwrap_or(false);
+        let most =
+            if asked.is_some() || full || slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
         let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         let mut pos = 0;
