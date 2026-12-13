@@ -97,6 +97,52 @@ impl Body {
     fn lowest(&self) -> Option<f64> {
         self.things.iter().map(|(_, r)| r[1]).reduce(f64::min)
     }
+
+    /// The columns of a page that sets text side by side, from left to right: the strips of its
+    /// width that the tall, narrow paragraphs stand in, each with the things (indexes into
+    /// `things`) whose middle lies in it. Things as wide as most of the page (a title over both
+    /// columns) belong to none. Fewer than two strips: no columns.
+    fn columns(&self) -> Vec<Column> {
+        let width = self.media[2] - self.media[0];
+        let narrow = |r: &[f64; 4]| r[2] - r[0] < width * 0.7;
+        let mut tall: Vec<[f64; 2]> = self
+            .things
+            .iter()
+            .filter(|(t, r)| matches!(t, Thing::Paragraph(_)) && r[3] - r[1] > 40.0 && narrow(r))
+            .map(|(_, r)| [r[0], r[2]])
+            .collect();
+        tall.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut strips: Vec<[f64; 2]> = Vec::new();
+        for s in tall {
+            match strips.last_mut() {
+                Some(last) if s[0] < last[1] - 1.0 => last[1] = last[1].max(s[1]),
+                _ => strips.push(s),
+            }
+        }
+        if strips.len() < 2 {
+            return Vec::new();
+        }
+        strips
+            .into_iter()
+            .map(|x| Column {
+                x,
+                members: (0..self.things.len())
+                    .filter(|i| {
+                        let r = self.things[*i].1;
+                        let centre = (r[0] + r[2]) / 2.0;
+                        narrow(&r) && centre >= x[0] - 1.0 && centre <= x[1] + 1.0
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// A column of a page's text: the strip of the page it stands in, and its things.
+struct Column {
+    x: [f64; 2],
+    /// Indexes into [`Body::things`].
+    members: Vec<usize>,
 }
 
 /// The page's box, or `None` when the page is turned (`/Rotate`): its rows don't run across it.
@@ -412,7 +458,10 @@ pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
     };
     let here = body(doc, page, media)?;
     if here.in_columns() {
-        return Ok(false);
+        let Some(limit) = floor(doc, page, &here)? else {
+            return Ok(false);
+        };
+        return Ok(first_overflowing_column(&here, limit).is_some());
     }
     let Some(limit) = floor(doc, page, &here)? else {
         return Ok(false);
@@ -455,7 +504,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
     }
     let here = body(doc, page, media)?;
     if here.in_columns() {
-        return Ok(false);
+        return flow_columns(doc, page);
     }
     let Some(limit) = floor(doc, page, &here)? else {
         return Ok(false);
@@ -665,4 +714,196 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     }
     *doc = work;
     Ok(true)
+}
+
+/// A band: its things (indexes), its top and its bottom.
+type Band = (Vec<usize>, f64, f64);
+
+/// The first column (from the left) of `here` whose text goes lower than `limit`, with its bands
+/// (indexes into the column's own things) and the first band that does.
+fn first_overflowing_column(here: &Body, limit: f64) -> Option<(usize, Vec<Band>, usize)> {
+    here.columns().iter().enumerate().find_map(|(c, col)| {
+        let local: Vec<(Thing, [f64; 4])> = col.members.iter().map(|i| here.things[*i]).collect();
+        let rows = bands(&local);
+        let first = overflow(&rows, limit)?;
+        Some((c, rows, first))
+    })
+}
+
+/// What one step of [`flow_columns`] did.
+enum Flowed {
+    Nothing,
+    /// The foot of a column went to the top of the next one on the same page.
+    Column,
+    /// The foot of the last column went to the top of the first column of the next page.
+    NextPage,
+}
+
+/// Text that no longer fits at the foot of a column flows to the top of the next column, and what
+/// no longer fits at the foot of the last column to the top of the next page's first column, as a
+/// word processor's does: the page and then the pages after it, one step at a time, until every
+/// column ends where its page's text area does. Nothing is lost: a column that cannot flow on (no
+/// next page, a next page of another size or without columns) is left as it is. Gives whether
+/// anything moved; on `false` the document is unchanged.
+fn flow_columns(doc: &mut Document, page: usize) -> Result<bool, EditError> {
+    let mut work = doc.clone();
+    let mut queue = std::collections::VecDeque::from([page]);
+    let mut moved = false;
+    let mut steps = 0;
+    while let Some(p) = queue.pop_front() {
+        let Some(media) = upright_box(&work, p)? else { continue };
+        let here = body(&work, p, media)?;
+        if here.columns().is_empty() {
+            continue;
+        }
+        // Read before this page's steps: the pages after it are not yet changed by them.
+        let Some(limit) = floor(&work, p, &here)? else { continue };
+        while steps < MAX_FLOW_STEPS {
+            steps += 1;
+            match flow_step(&mut work, p, limit)? {
+                Flowed::Nothing => break,
+                Flowed::Column => moved = true,
+                Flowed::NextPage => {
+                    moved = true;
+                    if !queue.contains(&(p + 1)) {
+                        queue.push_back(p + 1);
+                    }
+                }
+            }
+        }
+    }
+    if moved {
+        *doc = work;
+    }
+    Ok(moved)
+}
+
+/// The most steps one [`flow_columns`] takes.
+const MAX_FLOW_STEPS: usize = 400;
+
+/// Moves the foot of the first column of `page` that goes lower than `limit` to the top of the
+/// next column. A paragraph that is cut by the limit gives its last rows; the bands after it go
+/// whole.
+fn flow_step(doc: &mut Document, page: usize, limit: f64) -> Result<Flowed, EditError> {
+    let Some(media) = upright_box(doc, page)? else {
+        return Ok(Flowed::Nothing);
+    };
+    let here = body(doc, page, media)?;
+    let columns = here.columns();
+    let Some((c, rows, first)) = first_overflowing_column(&here, limit) else {
+        return Ok(Flowed::Nothing);
+    };
+    let col = &columns[c];
+    let global = |band: &[usize]| -> Vec<usize> { band.iter().map(|i| col.members[*i]).collect() };
+    // The band that crosses the limit gives its last rows when it is a paragraph that can be cut.
+    let cut = if rows[first].1 > limit + 0.5 { split_first_band_at(doc, page, &here, &global(&rows[first].0), limit)? } else { None };
+    let (tail_top, from_band) = match &cut {
+        Some((para, fit)) => (para[*fit].top, first + 1),
+        None => (rows[first].1, first),
+    };
+    let tail_bottom = rows[rows.len() - 1].2;
+    let mut moved: Vec<Thing> = rows[from_band..].iter().flat_map(|(members, ..)| global(members).into_iter().map(|i| here.things[i].0)).collect();
+    let [least, most] = gap_range(doc, page);
+    let gap = match rows.windows(2).map(|w| w[0].2 - w[1].1).reduce(f64::min) {
+        Some(g) if first > 0 || cut.is_some() => g,
+        _ => DEFAULT_GAP,
+    }
+    .clamp(least.max(GAP[0]), most);
+    let mut removed = moved.clone();
+    let mut tail_shapes: Vec<(usize, [f64; 4])> =
+        moved.iter().filter_map(|t| if let Thing::Path(i) = t { Some((here.paths[*i].paint, here.paths[*i].rect)) } else { None }).collect();
+    let mut head_shapes: Vec<(usize, [f64; 4])> = Vec::new();
+    if let Some((para, fit)) = &cut {
+        tail_shapes.extend(para[*fit..].iter().flat_map(|r| r.shows.iter().copied()));
+        head_shapes.extend(para[..*fit].iter().flat_map(|r| r.shows.iter().copied()));
+        removed.push(here.things[col.members[rows[first].0[0]]].0);
+        // Its other rows are drawn again from the shapes, not moved as a paragraph.
+        moved.retain(|t| *t != here.things[col.members[rows[first].0[0]]].0);
+    }
+    let targets: Vec<ObjectTarget> = moved
+        .iter()
+        .filter_map(|t| match t {
+            Thing::Paragraph(i) => Some(ObjectTarget { kind: ObjectKind::Text, index: *i }),
+            Thing::Picture(i) => Some(ObjectTarget { kind: ObjectKind::Image, index: *i }),
+            Thing::Path(_) => None,
+        })
+        .collect();
+    let height = tail_top - tail_bottom + gap;
+    let mut work = doc.clone();
+    let copied = copy_objects_with_paths(&work, page, &targets, &tail_shapes)?;
+    let head = if head_shapes.is_empty() { None } else { Some(copy_objects_with_paths(&work, page, &[], &head_shapes)?) };
+    // The top and the left edge of the column it goes to, and what stands in it.
+    let (landing_page, flowed) = if let Some(next_column) = columns.get(c + 1) { (page, Some(next_column.x)) } else { (page + 1, None) };
+    if landing_page == page {
+        let to = flowed.unwrap_or([0.0, 0.0]);
+        remove(&mut work, page, &here, &removed)?;
+        if let Some(head) = &head {
+            paste_objects(&mut work, page, head, [0.0, 0.0])?;
+        }
+        let now = body(&work, page, media)?;
+        let Some(target) = now.columns().into_iter().find(|k| (k.x[0] - to[0]).abs() < 2.0) else {
+            return Ok(Flowed::Nothing);
+        };
+        let land = target.members.iter().map(|i| now.things[*i].1[3]).fold(f64::NEG_INFINITY, f64::max);
+        let (dx, land) = (to[0] - col.x[0], if land.is_finite() { land } else { tail_top });
+        shift_column(&mut work, page, &now, &target, land, height)?;
+        paste_objects(&mut work, page, &copied, [dx, land - tail_top])?;
+    } else {
+        let Ok(Some(next_media)) = upright_box(doc, landing_page) else {
+            return Ok(Flowed::Nothing);
+        };
+        if !same_size(media, next_media) {
+            return Ok(Flowed::Nothing);
+        }
+        let there = body(doc, landing_page, next_media)?;
+        let top = |k: &Column, from: &Body| k.members.iter().map(|i| from.things[*i].1[3]).fold(f64::NEG_INFINITY, f64::max);
+        match there.columns().into_iter().next() {
+            Some(target) => {
+                let land = top(&target, &there);
+                shift_column(&mut work, landing_page, &there, &target, land, height)?;
+                paste_objects(&mut work, landing_page, &copied, [target.x[0] - col.x[0], land - tail_top])?;
+            }
+            // A page with nothing on it (made for the overflow): the text starts where the
+            // first column of this page starts.
+            None if there.things.is_empty() => {
+                paste_objects(&mut work, landing_page, &copied, [columns[0].x[0] - col.x[0], top(&columns[0], &here) - tail_top])?;
+            }
+            None => return Ok(Flowed::Nothing),
+        }
+        remove(&mut work, page, &here, &removed)?;
+        if let Some(head) = &head {
+            paste_objects(&mut work, page, head, [0.0, 0.0])?;
+        }
+    }
+    *doc = work;
+    Ok(if landing_page == page { Flowed::Column } else { Flowed::NextPage })
+}
+
+/// Moves what stands in `target` of `page` (read as `body`) down by `by`.
+fn shift_column(doc: &mut Document, page: usize, body: &Body, target: &Column, land: f64, by: f64) -> Result<(), EditError> {
+    let things: Vec<Thing> = target.members.iter().map(|i| body.things[*i].0).collect();
+    let lowest = target.members.iter().map(|i| body.things[*i].1[1]).fold(f64::INFINITY, f64::min);
+    let clips: Vec<usize> = body
+        .clips
+        .iter()
+        .copied()
+        .filter(|i| {
+            let r = body.paths[*i].rect;
+            r[3] <= land + 0.5 && r[1] >= lowest - 0.5 && r[0] >= target.x[0] - 1.0 && r[2] <= target.x[1] + 1.0
+        })
+        .collect();
+    if things.is_empty() {
+        return Ok(());
+    }
+    translate(doc, page, body, &things, &clips, [0.0, -by])
+}
+
+/// [`split_first_band`] for any band: how many leading rows of a single splittable paragraph stay
+/// above `limit` (at least one, and not all of them).
+fn split_first_band_at(doc: &Document, page: usize, here: &Body, band: &[usize], limit: f64) -> Result<Option<(Vec<Row>, usize)>, EditError> {
+    let Some(para) = rows_to_split(doc, page, here, band)? else {
+        return Ok(None);
+    };
+    let fit = para.iter().take_while(|r| r.bottom >= limit - 0.5).count();
+    Ok((fit >= 1 && fit < para.len()).then_some((para, fit)))
 }
