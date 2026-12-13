@@ -752,6 +752,9 @@ pub struct BlockStyle {
     /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so
     /// that every step of one edit uses the same). Not a change of formatting.
     pub typed_gap: Option<f64>,
+    /// A line end typed at the end of a heading (Dokuman): the paragraphs it makes are body text
+    /// like the one that goes with the heading. Not a change of formatting.
+    pub next_body: Option<NextBody>,
     /// The left and right edges of the column a one-row paragraph stands in, read off the
     /// paragraphs beside it (the engine sets it, for a changed text): what is typed on, or joined,
     /// wraps there, and its rows after the first start at the left edge. Not a change of
@@ -765,6 +768,23 @@ pub struct BlockStyle {
     /// shortened or parted, go on one under the other again, as wide as given here. Not a change
     /// of formatting.
     pub unflow: Option<Unflow>,
+}
+
+/// How the paragraphs typed after a heading are set ([`BlockStyle::next_body`]): as the body
+/// paragraph that goes with the heading is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NextBody {
+    /// The body text's size.
+    pub size: f64,
+    /// How far apart the heading's row and the first row of the paragraph typed after it are
+    /// (user space): as far as the page has the heading from the body paragraph under it. Not
+    /// read off the page when the edit is made, as the room for the new row may be made already
+    /// (0: not known; a gap of the body's size is set).
+    pub pitch: f64,
+    /// How far the body paragraph's first row starts from its column's left edge (user space).
+    pub indent: f64,
+    /// Its alignment (`None`: left).
+    pub align: Option<crate::added::Align>,
 }
 
 /// Where the rows of a paragraph go that a picture stood beside ([`BlockStyle::unflow`]).

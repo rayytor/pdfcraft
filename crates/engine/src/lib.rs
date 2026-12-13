@@ -115,7 +115,7 @@ pub use pdfcraft_forms::{
 
 pub use pdfcraft_a11y as a11y;
 pub use pdfcraft_edit::{
-    Backdrop, BlockKey, BlockStyle, FontSubstitute, PageImage, RangeStyle, SubstituteKind, TextBlock, TextLine, TextRenderMode, TextScript,
+    Backdrop, BlockKey, BlockStyle, FontSubstitute, NextBody, PageImage, RangeStyle, SubstituteKind, TextBlock, TextLine, TextRenderMode, TextScript,
     block_overlapping, first_undrawable,
 };
 pub use pdfcraft_measure as measure;

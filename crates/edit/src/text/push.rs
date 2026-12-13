@@ -76,7 +76,10 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     }
     // The room made for empty rows at its end is the paragraph's own, not a gap below it to give up.
     let mut rect = source.rect;
-    rect[1] -= style.rows_made as f64 * row;
+    // After a heading the room made for the rows is as high as the page has the heading from its
+    // body text (the first row typed there stands where that text did).
+    let made = style.next_body.filter(|n| n.pitch > 0.0).map_or(row, |n| n.pitch);
+    rect[1] -= style.rows_made as f64 * made;
     // A centred title belongs to the whole width between the page's margins, not to the narrow
     // box its words fill: all that lies under it, to the left and right of that box too, moves
     // with it (a short row at the left margin was left behind, under the next row).

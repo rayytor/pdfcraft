@@ -1590,10 +1590,10 @@ fn installed_face(font: &str) -> Option<&str> {
 }
 
 /// A face's name without its subset tag and style words: "ZPCESP+TimesNewRomanPS-BoldMT" and
-/// "TimesNewRomanPSMT" are the same family.
+/// "TimesNewRomanPSMT" are the same family (URW's "NimbusRomNo9L-Medi" and "-Regu" too).
 fn family_key(base_font: &str) -> String {
     let mut key = pdfcraft_fonts::embedding::face_key(base_font);
-    for word in ["bold", "italic", "oblique", "regular", "roman"] {
+    for word in ["bold", "italic", "oblique", "regular", "roman", "ital", "medi", "regu"] {
         key = key.replace(word, "");
     }
     key
@@ -3071,6 +3071,31 @@ fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f6
         .unwrap_or(first.size * 1.2)
 }
 
+/// How the paragraphs typed after a heading are set ([`BlockStyle::next_body`]), for row `row` of
+/// a draft that has them (the heading is one row).
+fn body_after(style: &BlockStyle, block: &TextBlock, new_paragraphs: bool, row: usize) -> Option<crate::text::NextBody> {
+    style.next_body.filter(|_| new_paragraphs && row > 0 && block.rows.len() == 1)
+}
+
+/// The alignment of a row: the body text's after a heading, else `asked`.
+fn body_alignment(body: Option<crate::text::NextBody>, asked: Option<crate::added::Align>) -> Option<crate::added::Align> {
+    body.map_or(asked, |n| Some(n.align.unwrap_or(crate::added::Align::Left)))
+}
+
+/// Where a row starts, and how much room it has: a paragraph typed after a heading starts as its
+/// body text does, from the column's left edge; its wrapped rows and other rows are as `other`.
+fn body_start(body: Option<crate::text::NextBody>, starts_paragraph: bool, left: f64, width: f64, other: (f64, f64)) -> (f64, f64) {
+    match body {
+        Some(n) if starts_paragraph => (left + n.indent, width - n.indent),
+        _ => other,
+    }
+}
+
+/// How far the first row of the paragraphs typed into a paragraph starts from its left edge.
+fn first_row_indent(style: &BlockStyle, block: &TextBlock, indents: &[f64]) -> f64 {
+    style.next_body.filter(|_| block.rows.len() == 1).map_or_else(|| indents.first().copied().unwrap_or(0.0), |n| n.indent)
+}
+
 /// The edges `beside` that still hold: none for a paragraph without indents, or one that flows
 /// around the pictures `around`, which give its rows their room instead.
 fn kept_beside<'a>(beside: &'a [Option<f64>], indents: &[f64], around: &[[f64; 4]]) -> &'a [Option<f64>] {
@@ -3569,7 +3594,8 @@ pub(crate) fn rewrite_styled_block(
     let unflowed_width = |row: usize, hard: bool, line: usize| {
         let hung = hangs.get(line).copied().flatten();
         let indent = hung_indent(hung, hard);
-        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 { indents.first().copied().unwrap_or(0.0) } else { indent_of(row) });
+        let first_indent = first_row_indent(style, block, &indents);
+        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 { first_indent } else { indent_of(row) });
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -3730,6 +3756,9 @@ pub(crate) fn rewrite_styled_block(
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
+        // The paragraphs typed after a heading are aligned and indented as its body text is.
+        let body_after = body_after(style, block, new_paragraphs, row_index);
+        let asked = body_alignment(body_after, asked);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
         let source_row = |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) { 0 } else { row });
@@ -3755,6 +3784,8 @@ pub(crate) fn rewrite_styled_block(
         let (left, available) = hang.map_or((left, available), |hang| hung_row(edge, width, hang, row_soft.get(row_index) == Some(&true)));
         // Beside a picture: the room the line leaves there.
         let (left, available) = slot.map_or((left, available), |(s, start)| (start, s.right - start));
+        let (left, available) =
+            body_start(body_after, row_soft.get(row_index) == Some(&false), column_left.unwrap_or(block.rect[0]), width, (left, available));
         let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());
         let mut x = left
             + match align {

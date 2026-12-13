@@ -970,6 +970,9 @@ struct LineWriter<'a> {
     /// The paragraph's alignment, and the rows aligned on their own ([`BlockStyle::aligns`]).
     align: Option<crate::added::Align>,
     aligns: &'a [Option<crate::added::Align>],
+    /// The paragraphs typed after a heading ([`BlockStyle::next_body`]): how far their first
+    /// rows start from where the heading's does (text space), and their alignment.
+    next_body: Option<(f64, Option<crate::added::Align>)>,
     /// Whether `Tw` reaches every shown space.
     word_spacing_reaches_spaces: bool,
     /// How far a row of a paragraph that keeps its own justification may stretch its gaps; `None`
@@ -1005,6 +1008,9 @@ struct LineCursor {
 impl LineWriter<'_> {
     /// Row `row`'s alignment: its own, or the paragraph's.
     fn align_of(&self, row: usize) -> Option<crate::added::Align> {
+        if let (Some((_, align)), true) = (self.next_body, row > 0) {
+            return Some(align.unwrap_or(crate::added::Align::Left));
+        }
         self.aligns.get(row).copied().flatten().or(self.align)
     }
 
@@ -1067,7 +1073,7 @@ impl LineWriter<'_> {
         let own = self.paragraphs.filter(|_| index > 0 && !soft);
         if let Some(tm) = own {
             cursor.y -= step_y;
-            cursor.x = dx;
+            cursor.x = dx + self.next_body.map_or(0.0, |(start, _)| start);
             if body.is_empty() {
                 return Ok((dx, dx, cursor.y));
             }
@@ -1467,6 +1473,12 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
     let last = baseline(this.rows.last())?;
     let size = this.size.max(1.0);
     let leading = super::editor::source_row_step(lines, this).filter(|l| *l > 0.0).unwrap_or(size * 1.2);
+    // After a heading: the gap that makes the rows as far apart as the page has the heading from
+    // the body paragraph, the rows of body text being as far apart as the heading's size says.
+    if let Some(next) = style.next_body {
+        let gap = if next.pitch > 0.0 { next.pitch - size * 1.2 } else { next.size };
+        return Some(gap).filter(|gap| *gap >= 1.0);
+    }
     let column = |b: &TextBlock| {
         let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
         room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
@@ -1823,6 +1835,10 @@ pub(crate) fn rewrite_block_from(
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,
         aligns: &style.aligns,
+        next_body: style
+            .next_body
+            .filter(|_| upright && b.rows.len() == 1)
+            .map(|n| (((edges.map_or(b.rect[0], |[left, _]| left) + n.indent) - b.rect[0]) / k, n.align)),
         word_spacing_reaches_spaces,
         gap_stretch: (auto_justified.is_some() && style.align.is_none()).then_some(&gap_stretch),
         width,

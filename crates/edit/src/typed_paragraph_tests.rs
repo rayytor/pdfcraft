@@ -330,3 +330,35 @@ fn a_paragraph_joined_onto_a_heading_wraps_over_the_bodys_width() {
     let next = blocks.iter().find(|b| b.editor_text.starts_with("The next")).unwrap();
     assert!(heading.rect[1] >= next.rect[3] - 0.5, "the joined rows ({:?}) overprint the next paragraph ({:?})", heading.rect, next.rect);
 }
+
+/// A line end typed at the end of a heading (Dokuman) makes a body paragraph: as far under the
+/// heading as the page has its body text, starting where that text does (its first row's
+/// indent), with the text below it moved down by the room made.
+#[test]
+fn a_line_end_at_the_end_of_a_heading_makes_a_body_paragraph() {
+    let content = "BT /F1 10 Tf 12 TL 72 700 Td (What We Do) Tj ET \
+BT /F1 10 Tf 12 TL 90 676 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET";
+    let mut doc = page(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    let heading = blocks.iter().position(|b| b.reflow_text == "What We Do").unwrap();
+    let body_top = |doc: &Document| {
+        let lines = text_lines(doc, 0).unwrap();
+        lines.iter().find(|l| l.text.contains("quick")).map(|l| (l.baseline()[1], l.rect[0])).unwrap()
+    };
+    let (body_before, _) = body_top(&doc);
+    let next = NextBody { size: 10.0, pitch: 24.0, indent: 18.0, align: None };
+    let style = BlockStyle { paragraphs: true, push_below: true, next_body: Some(next), ..Default::default() };
+    rewrite_block(&mut doc, 0, heading, Some("What We Do\nNew body"), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let new = lines.iter().find(|l| l.text.contains("New body")).unwrap();
+    let head = lines.iter().find(|l| l.text.contains("What We Do")).unwrap();
+    assert!(
+        (head.baseline()[1] - new.baseline()[1] - 24.0).abs() < 0.5,
+        "the new row is {} under the heading",
+        head.baseline()[1] - new.baseline()[1]
+    );
+    assert!((new.rect[0] - 90.0).abs() < 0.5, "the new row starts at {}", new.rect[0]);
+    let (body_after, _) = body_top(&doc);
+    assert!((body_before - body_after - 24.0).abs() < 0.5, "the body moved down by {}", body_before - body_after);
+}

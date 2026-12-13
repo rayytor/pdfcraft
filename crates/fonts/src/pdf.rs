@@ -805,8 +805,10 @@ fn be(b: &[u8]) -> u32 {
 fn style_from_name(name: &str) -> (bool, bool) {
     let name = name.to_ascii_lowercase();
     let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n);
+    // URW's Times is "Medi" for bold (NimbusRomNo9L-Medi, -MediItal), "Regu" for regular.
+    let medi = name.contains("-medi") && !name.contains("medium");
     (
-        ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
+        medi || ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
         ["italic", "oblique", "slanted"].iter().any(|s| name.contains(s)),
     )
 }
