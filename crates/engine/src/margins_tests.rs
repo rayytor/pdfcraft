@@ -272,7 +272,7 @@ fn text_carried_to_the_next_page_flows_around_a_picture_there() {
     enc.write_header().unwrap().write_image_data(&[90; 600]).unwrap();
     let rect = [200.0, 600.0, 400.0, 700.0];
     s.apply(id, Edit::AddImage { page: 1, rect: Some(rect), name: "p.png".into(), bytes: std::sync::Arc::new(png) }).unwrap();
-    s.apply(id, Edit::WrapText { page: 1, base: None, around: Vec::new(), beside: vec![0] }).unwrap();
+    s.apply(id, Edit::WrapText { page: 1, base: None, around: Vec::new(), beside: vec![0], leave: false }).unwrap();
     let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
     for l in pdfcraft_edit::text_lines(cos, 1).unwrap() {
         let r = l.rect;

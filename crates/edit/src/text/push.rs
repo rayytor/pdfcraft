@@ -149,7 +149,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         let pictures = super::wrap::added_picture_rects(&work, page, &style.flow_around)?;
         let lost = if let Move::Up(lost) = rise { lost } else { shape.rect[3] - shape.rect[1] };
         super::unflow::straighten(&mut work, page, &pictures, lost + shape.row)?;
-        super::wrap::flow_around(&mut work, page, &style.flow_around, &[], false)?;
+        super::wrap::flow_around(&mut work, page, &style.flow_around, &[], false, false)?;
         *doc = work;
         return Ok(edit);
     }

@@ -726,12 +726,15 @@ pub enum Edit {
     /// now (Move Text Below), and flows around those of `beside` (Wrap Text Around: rows beside
     /// such a picture are shortened, or split around it, and the paragraphs rewrapped). With both
     /// empty the text is simply back where it was in `base`; without `base` the room is made on
-    /// the page as it is.
+    /// the page as it is. With `leave` text may be pushed past the page's foot (a page that says
+    /// its margins allows that anyway): the caller moves it on to the next page afterwards
+    /// ([`Edit::PushToNextPage`]); without it such a page is refused.
     WrapText {
         page: usize,
         base: Option<pdfcraft_edit::text::PageLayout>,
         around: Vec<usize>,
         beside: Vec<usize>,
+        leave: bool,
     },
     /// The page's text goes back to where it would be without the added pictures `pictures`, which
     /// it makes room for now: what comes before [`Edit::WrapText`] without a `base` when such a

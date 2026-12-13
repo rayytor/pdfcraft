@@ -122,9 +122,19 @@ pub fn restore_layout(doc: &mut Document, page: usize, base: &PageLayout) -> Res
 /// simply put back. Without `base`, room is made on the page as it is (after a paragraph next to
 /// a picture was typed into).
 ///
+/// `leave`: text may be pushed past the page's foot (a page that says its margins allows that
+/// anyway); the caller moves it on to the next page afterwards ([`make_room`]).
+///
 /// The text flows around the added pictures `beside` instead ([`flow_around`]), after it made
 /// room below those of `added`.
-pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayout>, added: &[usize], beside: &[usize]) -> Result<(), EditError> {
+pub fn wrap_around_added(
+    doc: &mut Document,
+    page: usize,
+    base: Option<&PageLayout>,
+    added: &[usize],
+    beside: &[usize],
+    leave: bool,
+) -> Result<(), EditError> {
     if let Some(base) = base {
         restore_layout(doc, page, base)?;
     }
@@ -133,8 +143,8 @@ pub fn wrap_around_added(doc: &mut Document, page: usize, base: Option<&PageLayo
     }
     let below = added_picture_rects(doc, page, added)?;
     let mut work = doc.clone();
-    make_room(&mut work, page, &below)?;
-    flow_around(&mut work, page, beside, &below, base.is_none())?;
+    make_room_leaving(&mut work, page, &below, leave)?;
+    flow_around(&mut work, page, beside, &below, base.is_none(), leave)?;
     *doc = work;
     Ok(())
 }
@@ -177,6 +187,8 @@ pub(crate) fn added_picture_rects(doc: &Document, page: usize, added: &[usize]) 
 
 /// One row of a paragraph the page's own content draws.
 struct Row {
+    /// The paragraph (index among the page's blocks) it belongs to.
+    block: usize,
     /// Indexes into the page's [`text_lines`].
     lines: Vec<usize>,
     rect: [f64; 4],
@@ -197,6 +209,12 @@ enum Item {
 /// Moves the text of `page` out from under each of `around` (boxes in user space): see the
 /// module's notes. One change: on a refusal `doc` is as it was.
 pub fn make_room(doc: &mut Document, page: usize, around: &[[f64; 4]]) -> Result<(), EditError> {
+    make_room_leaving(doc, page, around, false)
+}
+
+/// [`make_room`]; with `leave`, text may be pushed past the page's foot (a page that says its
+/// margins allows that anyway): it goes on to the next page afterwards (`push_to_next_page`).
+fn make_room_leaving(doc: &mut Document, page: usize, around: &[[f64; 4]], leave: bool) -> Result<(), EditError> {
     let mut pictures: Vec<[f64; 4]> =
         around.iter().map(|r| normalized(*r)).filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]).collect();
     if pictures.is_empty() {
@@ -206,7 +224,7 @@ pub fn make_room(doc: &mut Document, page: usize, around: &[[f64; 4]]) -> Result
     pictures.sort_by(|a, b| b[3].total_cmp(&a[3]));
     let mut work = doc.clone();
     for picture in &pictures {
-        room_for(&mut work, page, *picture, &pictures)?;
+        room_for(&mut work, page, *picture, &pictures, leave)?;
     }
     let (_, rows) = page_rows(&work, page)?;
     if rows.iter().any(|r| pictures.iter().any(|p| overlaps(r.rect, *p, NEAR))) {
@@ -234,7 +252,7 @@ fn page_rows(doc: &Document, page: usize) -> Result<(Vec<super::TextLine>, Vec<R
             let members: Vec<usize> = row.iter().copied().filter(|i| lines.get(*i).is_some_and(|l| !marked(l.stream))).collect();
             let Some(rect) = members.iter().map(|i| lines[*i].rect).reduce(union) else { continue };
             let stuck = members.iter().any(|i| lines[*i].clips || lines[*i].unreadable_mode.is_some());
-            rows.push(Row { lines: members, rect, fixed: stuck || fixed.contains(&index) });
+            rows.push(Row { block: index, lines: members, rect, fixed: stuck || fixed.contains(&index) });
         }
     }
     Ok((lines, rows))
@@ -242,7 +260,7 @@ fn page_rows(doc: &Document, page: usize) -> Result<(Vec<super::TextLine>, Vec<R
 
 /// Moves the rows under `picture`, and what lies below them in their column, down below it.
 /// `pictures`: all the pictures the text makes room for (none of them moves).
-fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64; 4]]) -> Result<(), EditError> {
+fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64; 4]], leave: bool) -> Result<(), EditError> {
     let (lines, rows) = page_rows(doc, page)?;
     let hit: Vec<&Row> = rows.iter().filter(|r| overlaps(r.rect, picture, NEAR)).collect();
     let Some(first) = hit.iter().max_by(|a, b| a.rect[3].total_cmp(&b.rect[3])) else {
@@ -273,8 +291,14 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     let crosses = |r: [f64; 4]| in_column(r) && r[3] > split && r[1] < top - 0.01;
 
     let mut items: Vec<(Item, [f64; 4])> = Vec::new();
+    // A paragraph with a row in the column moves whole: its short last row, which may lie to one
+    // side of the column, goes with the rest (or it would be left under the next paragraph).
+    let mut column_blocks = std::collections::BTreeSet::new();
+    for r in rows.iter().filter(|r| !r.fixed && in_column(r.rect)) {
+        column_blocks.insert(r.block);
+    }
     for (i, r) in rows.iter().enumerate() {
-        if !r.fixed && in_column(r.rect) && r.rect[3] <= split {
+        if !r.fixed && (in_column(r.rect) || column_blocks.contains(&r.block)) && r.rect[3] <= split {
             items.push((Item::Row(i), r.rect));
         }
     }
@@ -327,7 +351,7 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     for (item, rect) in &items {
         let Some(shift) = moved.get(item) else { continue };
         let now = [rect[0], rect[1] - shift, rect[2], rect[3] - shift];
-        if now[1] < crop[1] - 0.01 {
+        if now[1] < crop[1] - 0.01 && !leave && super::page_margins(doc, page).is_none() {
             return Err(no_room());
         }
         if matches!(item, Item::Row(_)) && staying.iter().any(|s| !overlaps(clear(*rect), *s, NEAR) && overlaps(clear(now), *s, NEAR)) {
@@ -424,9 +448,10 @@ const MAX_FLOWS: usize = 1_000;
 /// which no text may be under afterwards either. `again`: the page is not as it was before any
 /// picture made room on it (a paragraph near a picture was typed into), so a paragraph a rewrap
 /// shortened earlier that a picture no longer stands beside (the typing pushed it down, past the
-/// picture's bottom edge) is rewrapped too, and takes its column's whole width again. One change:
+/// picture's bottom edge) is rewrapped too, and takes its column's whole width again. `leave`: as for
+/// [`make_room`]. One change:
 /// on a refusal `doc` is as it was.
-pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f64; 4]], again: bool) -> Result<(), EditError> {
+pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f64; 4]], again: bool, leave: bool) -> Result<(), EditError> {
     let pictures = added_picture_rects(doc, page, added)?;
     if pictures.is_empty() {
         return Ok(());
@@ -466,7 +491,7 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
             .filter(|(_, b)| reaches(b))
             .max_by(|a, b| a.1.rect[3].total_cmp(&b.1.rect[3]));
         let Some((index, block)) = next else {
-            return finish_flow(doc, work, page, crop, &rows_before, &pictures, below);
+            return finish_flow(doc, work, page, crop, &rows_before, &pictures, below, leave);
         };
         if furniture(&work, page, &blocks).contains(&index) {
             return Err(EditError::Invalid("the picture covers a page number or a running header or footer, which stays where it is".into()));
@@ -514,6 +539,7 @@ fn refuse_drawings_under(doc: &Document, page: usize, pictures: &[[f64; 4]], hit
 /// The checks after the text flowed around `pictures` in `work`: none of it is under one of them
 /// or `below`, none left the page, and none came onto a page number or a running header or footer
 /// (`before`: the page's rows before). Then `work` is the page.
+#[allow(clippy::too_many_arguments)]
 fn finish_flow(
     doc: &mut Document,
     work: Document,
@@ -522,6 +548,7 @@ fn finish_flow(
     before: &[Row],
     pictures: &[[f64; 4]],
     below: &[[f64; 4]],
+    leave: bool,
 ) -> Result<(), EditError> {
     let (_, after) = page_rows(&work, page)?;
     if after.iter().any(|r| pictures.iter().chain(below).any(|p| overlaps(r.rect, *p, NEAR))) {
@@ -531,7 +558,7 @@ fn finish_flow(
     // On a page that says its margins what goes past them moves on to the next page afterwards
     // (`push_to_next_page`), so it may leave the page here.
     let off = |rows: &[Row]| rows.iter().filter(|r| r.rect[1] < crop[1] - 0.5).count();
-    if super::page_margins(&work, page).is_none() && off(&after) > off(before) {
+    if !leave && super::page_margins(&work, page).is_none() && off(&after) > off(before) {
         return Err(no_room());
     }
     // A row of text within half a row of a page number or a running header or footer.

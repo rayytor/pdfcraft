@@ -1114,7 +1114,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_edit::convert_text_to_outlines(doc, *page, *block)?;
         }
         Edit::StraightenText { page, pictures } => pdfcraft_edit::text::straighten_text(doc, *page, pictures)?,
-        Edit::WrapText { page, base, around, beside } => pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around, beside)?,
+        Edit::WrapText { page, base, around, beside, leave } => {
+            pdfcraft_edit::text::wrap_around_added(doc, *page, base.as_ref(), around, beside, *leave)?
+        }
         Edit::PrepareText { page } => {
             let result = pdfcraft_edit::text::forms::prepare(doc, *page)?;
             if result.expanded == 0 && result.repaired_fonts == 0 {

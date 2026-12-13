@@ -145,7 +145,7 @@ impl Page {
 }
 
 fn wrap(base: &pdfcraft_edit::text::PageLayout, below: Vec<usize>, beside: Vec<usize>) -> Edit {
-    Edit::WrapText { page: 0, base: Some(base.clone()), around: below, beside }
+    Edit::WrapText { page: 0, base: Some(base.clone()), around: below, beside, leave: false }
 }
 
 /// The lines whose box comes within `margin` of `rect`.
@@ -332,7 +332,7 @@ fn typing_in_a_paragraph_beside_the_picture_keeps_it_clear_of_the_picture() {
         label: "Edit text".into(),
         edits: vec![
             Edit::EditTextBlock { page: 0, block: n, text, style },
-            Edit::WrapText { page: 0, base: None, around: Vec::new(), beside: vec![0] },
+            Edit::WrapText { page: 0, base: None, around: Vec::new(), beside: vec![0], leave: false },
         ],
     };
     page.s.apply(page.id, typed).unwrap();
@@ -353,7 +353,7 @@ fn type_over(page: &mut Page, find: &str, with: &str, beside: Vec<usize>) {
     let style = BlockStyle { push_below: true, flow_around: beside.clone(), ..Default::default() };
     let mut edits = vec![Edit::EditTextBlock { page: 0, block, text, style }];
     if !beside.is_empty() {
-        edits.push(Edit::WrapText { page: 0, base: None, around: Vec::new(), beside });
+        edits.push(Edit::WrapText { page: 0, base: None, around: Vec::new(), beside, leave: false });
     }
     page.s.apply(page.id, Edit::Batch { label: "Edit text".into(), edits }).unwrap();
 }
@@ -454,4 +454,59 @@ fn paragraphs_with_the_same_words_all_flow_around_the_picture() {
     let (c, _) = paragraph(&words(0, 40), end - LEAD, 0.0);
     let mut page = Page::open(&format!("{a}{b}{c}"));
     wraps_cleanly(&mut page, [340.0, 580.0, 540.0, 680.0]);
+}
+
+/// A paragraph's last row, short and at the left, is not under the narrow heading a picture covers,
+/// but it moves down with the rest of its paragraph: no two rows of it end up overlapping.
+#[test]
+fn a_paragraph_under_a_narrow_heading_moves_whole_below_the_picture() {
+    let (a, end) = paragraph(&words(0, 40), 700.0, 18.0);
+    let (b, _) = paragraph(&words(40, 30), end - LEAD, 18.0);
+    let content = format!("BT /F1 10 Tf 1 0 0 1 280 715 Tm (Title) Tj ET\n{a}{b}");
+    let mut page = Page::open(&content);
+    let before = page.lines();
+    let base = page.base();
+    let rect = [250.0, 712.0, 350.0, 762.0];
+    let index = page.add_picture(rect);
+    page.s.apply(page.id, wrap(&base, vec![index], Vec::new())).unwrap();
+    let after = page.lines();
+    assert!(near(&after, rect, 0.5).is_empty(), "text under the picture: {:?}", near(&after, rect, 0.5));
+    let shift = |text: &str| {
+        let was = before.iter().find(|(t, _)| t == text).unwrap().1;
+        let now = after.iter().find(|(t, _)| t == text).unwrap().1;
+        was[1] - now[1]
+    };
+    let first = before.iter().find(|(t, _)| t != "Title").unwrap().0.clone();
+    let moved = shift(&first);
+    assert!(moved > 1.0, "the paragraph moved down: {moved}");
+    // Every row of the paragraph moved as far as its first: its short last row too.
+    for (text, _) in before.iter().skip(1).take(before.len() - 2) {
+        if let Some((_, _)) = after.iter().find(|(t, _)| t == text) {
+            let s = shift(text);
+            assert!((s - moved).abs() < 0.01 || s.abs() < 0.01, "{text:?} moved {s}, the first row {moved}");
+        }
+    }
+    // No two rows overlap.
+    let mut rows: Vec<[f64; 4]> = after.iter().map(|(_, r)| *r).collect();
+    rows.sort_by(|a, b| b[3].total_cmp(&a[3]));
+    for pair in rows.windows(2) {
+        assert!(pair[0][1] >= pair[1][3] - 0.5, "rows overlap: {pair:?}");
+    }
+}
+
+#[test]
+fn moving_text_below_a_picture_past_the_foot_is_refused_unless_the_caller_may_push_it_on() {
+    let (a, _) = (300..2000).step_by(10).map(|n| paragraph(&words(0, n), 760.0, 0.0)).find(|(_, end)| *end < 40.0).unwrap();
+    let mut page = Page::open(&a);
+    let base = page.base();
+    let index = page.add_picture([60.0, 400.0, 540.0, 640.0]);
+    let before = page.lines();
+    let err = page.s.apply(page.id, wrap(&base, vec![index], Vec::new())).unwrap_err().to_string();
+    assert!(err.contains("no room"), "{err}");
+    assert_eq!(page.lines(), before);
+    let words = page.words();
+    let leave = Edit::WrapText { page: 0, base: Some(base), around: vec![index], beside: Vec::new(), leave: true };
+    page.s.apply(page.id, leave).unwrap();
+    assert_eq!(page.words(), words);
+    assert!(near(&page.lines(), [60.0, 400.0, 540.0, 640.0], 0.5).is_empty());
 }
