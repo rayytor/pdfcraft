@@ -321,10 +321,15 @@ fn font_size_before(ops: &[Op], at: usize) -> Option<f64> {
 /// is farther away, so it stays.
 /// The operators of one `/PCBlank` marker: an empty row a rewrite wrote after the text shown before
 /// it. A hanging one carries `/Hang 1` ([`TextBlock::blank_hang`]).
-pub(crate) fn blank_marker(hung: bool) -> [Op; 2] {
-    if hung {
+pub(crate) fn blank_marker(hung: bool, gap: f64) -> [Op; 2] {
+    if hung || gap > 0.0 {
         let mut properties = Dict::new();
-        properties.set(b"Hang".to_vec(), Object::Int(1));
+        if hung {
+            properties.set(b"Hang".to_vec(), Object::Int(1));
+        }
+        if gap > 0.0 {
+            properties.set(b"Gap".to_vec(), Object::Real(gap));
+        }
         [Op::new("BDC", vec![Object::name("PCBlank"), Object::Dict(properties)]), Op::new("EMC", vec![])]
     } else {
         [Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])]
@@ -359,7 +364,14 @@ pub(crate) fn blank_marker_ops(ops: &[Op], of: &std::collections::HashSet<usize>
 /// ([`TextLine::blank_after`]). For an edit that only added or took away line ends at the
 /// paragraph's end and so leaves its letters as they are. With `hang` the last of them is marked
 /// as hanging ([`TextBlock::blank_hang`]); `None` keeps the page's own.
-pub(crate) fn set_blank_rows(doc: &mut Document, page: usize, source: &TextBlock, rows: usize, hang: Option<bool>) -> Result<(), EditError> {
+pub(crate) fn set_blank_rows(
+    doc: &mut Document,
+    page: usize,
+    source: &TextBlock,
+    rows: usize,
+    hang: Option<bool>,
+    gap: Option<f64>,
+) -> Result<(), EditError> {
     let lines = text_lines(doc, page)?;
     let Some(last) = source.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).max() else {
         return Ok(());
@@ -372,13 +384,21 @@ pub(crate) fn set_blank_rows(doc: &mut Document, page: usize, source: &TextBlock
     let after = last.saturating_add(1);
     // The last empty row hangs when asked to, or when it did and nothing says otherwise.
     let hangs = rows > 0 && hang.unwrap_or_else(|| old.iter().any(|i| ops.get(*i).is_some_and(|o| o.is("BDC"))));
-    let hung_now = old.iter().any(|i| ops.get(*i).is_some_and(|o| o.is("BDC")));
-    if (old.len() == rows.saturating_mul(2) && hangs == hung_now) || ops.get(after).is_none() {
+    let hung_now = old
+        .iter()
+        .any(|i| ops.get(*i).is_some_and(|o| o.is("BDC") && o.operands.get(1).and_then(Object::as_dict).is_some_and(|d| d.get(b"Hang").is_some())));
+    // The room the last row keeps goes with that row: kept while rows are only added, gone with it.
+    let gap_now = if rows < old.len() / 2 { 0.0 } else { source.blank_gap };
+    let gap = if rows == 0 { 0.0 } else { gap.unwrap_or(gap_now).max(0.0) };
+    if (old.len() == rows.saturating_mul(2) && hangs == hung_now && (gap - source.blank_gap).abs() < 1e-6) || ops.get(after).is_none() {
         return Ok(());
     }
-    let marker = blank_marker;
     let new_data = splice(&pieces, &ops, |i| {
-        let insert = if i == after { (0..rows).flat_map(|n| marker(hangs && n + 1 == rows)).collect() } else { Vec::new() };
+        let insert = if i == after {
+            (0..rows).flat_map(|n| blank_marker(hangs && n + 1 == rows, if n + 1 == rows { gap } else { 0.0 })).collect()
+        } else {
+            Vec::new()
+        };
         (insert, !old.contains(&i))
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
@@ -463,7 +483,7 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
         let now = super::text_blocks(&work, page)?;
         let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         if let Some(found) = super::block_overlapping(&now, rect).and_then(|i| now.get(i)).filter(|b| letters(&b.editor_text) == letters(t)) {
-            set_blank_rows(&mut work, page, found, t[t.trim_end().len()..].matches('\n').count(), style.blank_hang)?;
+            set_blank_rows(&mut work, page, found, t[t.trim_end().len()..].matches('\n').count(), style.blank_hang, style.blank_gap)?;
         }
     }
     if let Some(check) = check {
@@ -1074,6 +1094,8 @@ struct LineWriter<'a> {
     paragraphs: Option<[f64; 6]>,
     /// The last of the empty rows the text ends with hangs ([`BlockStyle::blank_hang`]).
     blank_hang: bool,
+    /// The room the last empty row keeps besides its row ([`BlockStyle::blank_gap`]).
+    blank_gap: f64,
 }
 
 /// What carries over from one line to the next.
@@ -1275,7 +1297,8 @@ impl LineWriter<'_> {
         if let Some(last) = text_until {
             let count = wrapped.iter().skip(last.saturating_add(1)).count();
             for n in 0..count {
-                ops.extend(blank_marker(self.blank_hang && n.saturating_add(1) == count));
+                let last = n.saturating_add(1) == count;
+                ops.extend(blank_marker(self.blank_hang && last, if last { self.blank_gap } else { 0.0 }));
             }
         }
         Ok(spans)
@@ -1957,6 +1980,7 @@ pub(crate) fn rewrite_block_from(
         script: style.script.unwrap_or(first.script),
         paragraphs: (style.paragraphs && text.contains('\n')).then_some(tm),
         blank_hang: style.blank_hang.unwrap_or(b.blank_hang),
+        blank_gap: style.blank_gap.unwrap_or(b.blank_gap),
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts

@@ -191,3 +191,32 @@ fn an_empty_row_that_hangs_after_typed_paragraphs_belongs_to_the_last_one() {
     assert_eq!(texts(&doc), ["• One", "• Two\n"]);
     assert_eq!(hangs(&doc), [false, true]);
 }
+
+/// The room an item had before it is kept by the empty row that takes its place (`blank_gap`):
+/// the row is read back with it, it stays through the row's hang being taken away, and taking
+/// the row away gives back the row and its whole height: the page moves up by that, not by a
+/// row's step.
+#[test]
+fn an_empty_row_keeps_its_room_and_gives_it_back_with_the_row() {
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    let up_by_taking_away = |gap: Option<f64>| {
+        let mut doc = written();
+        let kept = BlockStyle { blank_hang: Some(true), blank_gap: gap, rows_made: 1, ..push.clone() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &kept).unwrap();
+        let with_row = baseline(&doc, "Third");
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert!((blocks[0].blank_gap - gap.unwrap_or(0.0)).abs() < 1e-6, "{}", blocks[0].blank_gap);
+        // The hang taken away keeps the room and moves nothing.
+        let unhung = BlockStyle { blank_hang: Some(false), ..push.clone() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &unhung).unwrap();
+        assert!((text::text_blocks(&doc, 0).unwrap()[0].blank_gap - gap.unwrap_or(0.0)).abs() < 1e-6);
+        assert!((baseline(&doc, "Third") - with_row).abs() < 0.05);
+        text::rewrite_block(&mut doc, 0, 0, Some("Alpha"), &push).unwrap();
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].blank_gap, 0.0);
+        (with_row - baseline(&doc, "Third")).abs()
+    };
+    let plain = up_by_taking_away(None);
+    let with_room = up_by_taking_away(Some(25.0));
+    assert!(plain < 24.0, "{plain}");
+    assert!((with_room - 25.0).abs() < 0.05, "{with_room} against {plain}");
+}

@@ -38,6 +38,9 @@ pub struct TextBlock {
     /// item does, a bullet or number's width in from the paragraph's left edge, as an item whose
     /// marker was taken away (Dokuman). See [`BlockStyle::blank_hang`].
     pub blank_hang: bool,
+    /// The height of the last empty row in points, when it is taller than a row of the paragraph:
+    /// [`BlockStyle::blank_gap`]; 0 when it has none of its own.
+    pub blank_gap: f64,
 }
 
 impl BlockStyle {
@@ -767,6 +770,12 @@ pub struct BlockStyle {
     /// to be typed in line with the other items' text. Written with the empty row (`/PCBlank`),
     /// read back as [`TextBlock::blank_hang`]. Not a change of formatting.
     pub blank_hang: Option<bool>,
+    /// The height of the last of the empty rows, in points, when it is taller than a row of the
+    /// paragraph (Dokuman; `None`: what the page has, dropped when that row is taken away): the
+    /// room an item took, with the space above it, kept when its marker was taken away so that
+    /// taking the row away gives the page its place back. Written with the empty row (`/Gap`),
+    /// read back as [`TextBlock::blank_gap`]. Not a change of formatting.
+    pub blank_gap: Option<f64>,
     /// The gap that goes between the paragraphs a line end typed into the paragraph makes of it,
     /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so
     /// that every step of one edit uses the same). Not a change of formatting.

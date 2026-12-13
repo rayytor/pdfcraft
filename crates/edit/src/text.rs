@@ -229,6 +229,9 @@ pub struct TextLine {
     /// The last of those empty rows hangs: its caret stands where the item's text starts (the
     /// marker of an item with no bullet or number any more, Dokuman).
     blank_hang: bool,
+    /// The room that last empty row has besides its row, in points (`/Gap`): what an item's
+    /// empty row keeps of the space between the items it was made from.
+    blank_gap: f64,
     /// Its width in user space as its glyphs and text state lay it out, without its TJ kerning
     /// (the sum of its runs' [`interp::Shown::natural`] and the gaps between them). `None` when
     /// a run's can't be told.
@@ -350,6 +353,7 @@ mod tests {
     fn block(text: &str, rect: [f64; 4]) -> TextBlock {
         TextBlock {
             blank_hang: false,
+            blank_gap: 0.0,
             text: text.into(),
             rect,
             base_font: String::new(),

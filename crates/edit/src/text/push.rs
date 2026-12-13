@@ -98,14 +98,17 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
-    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, ..style.clone() }
-        == BlockStyle::default();
+    let same =
+        BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, blank_gap: None, ..style.clone() }
+            == BlockStyle::default();
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');
     let hang_differs = |t: &str| style.blank_hang.is_some_and(|hang| (hang && super::editor::end_rows(t) > 0.5) != source.blank_hang);
-    let ends_differ =
-        |t: &str| super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_unseen(&source) > 0 || hang_differs(t);
+    let gap_differs = style.blank_gap.is_some_and(|gap| (gap - source.blank_gap).abs() > 1e-6);
+    let ends_differ = |t: &str| {
+        super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_unseen(&source) > 0 || hang_differs(t) || gap_differs
+    };
     if let Some(t) = text.filter(|t| upright && same && unchanged(t))
         && breaks_only(t)
         && breaks_only(&source.editor_text)
@@ -114,13 +117,15 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         let rows = super::editor::end_rows(t) - super::editor::end_rows(&source.editor_text) - style.rows_unseen(&source) as f64;
         let step = super::editor::source_row_step(&super::text_lines(doc, page)?, &source).unwrap_or(shape.row);
         if rows.abs() > 0.5 {
-            let change = if rows > 0.0 { Move::Down(rows * step) } else { Move::Up(-rows * step) };
+            // The last empty row took the room it says it has (`blank_gap`), more than a row's step
+            // when it was an item's: that goes when the row is taken away.
+            let change = if rows > 0.0 { Move::Down(rows * step) } else { Move::Up(-rows * step + (source.blank_gap - step).max(0.0)) };
             move_below(doc, page, &blocks, Some(block), &shape, change)?;
         }
         // The rows are the paragraph's own from now on: the page says so when it is read again.
         let now = text_blocks(doc, page)?;
         if let Some(moved) = BlockKey::of(&source).find(&now, block) {
-            super::rewrite::set_blank_rows(doc, page, &now[moved], super::editor::end_rows(t) as usize, style.blank_hang)?;
+            super::rewrite::set_blank_rows(doc, page, &now[moved], super::editor::end_rows(t) as usize, style.blank_hang, style.blank_gap)?;
         }
         return Ok(LineEdit::default());
     }

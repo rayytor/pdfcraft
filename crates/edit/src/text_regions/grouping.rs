@@ -276,6 +276,8 @@ fn end_with_blank_rows(block: &mut TextBlock, lines: &[TextLine]) {
     block.editor_text.push_str(&"\n".repeat(blank));
     block.reflow_text.push_str(&"\n".repeat(blank));
     block.blank_hang = blank > 0 && block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).any(|l| l.blank_hang);
+    block.blank_gap =
+        if blank > 0 { block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).map(|l| l.blank_gap).fold(0.0, f64::max) } else { 0.0 };
 }
 
 /// Most empty rows after a paragraph that a read gives it.
@@ -723,6 +725,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         if !joins {
             blocks.push(TextBlock {
                 blank_hang: false,
+                blank_gap: 0.0,
                 text: String::new(),
                 editor_text: String::new(),
                 reflow_text: String::new(),
