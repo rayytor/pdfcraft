@@ -442,3 +442,19 @@ fn a_long_paragraph_edited_in_its_reflow_text_keeps_each_words_font() {
     let zzzzz = lines.iter().find(|l| l.text.contains("zzzzz")).expect("zzzzz");
     assert_eq!(zzzzz.font, "I1", "{lines:?}");
 }
+
+#[test]
+fn the_alignment_a_page_sets_a_paragraph_in_is_told_to_an_editor() {
+    use crate::added::Align;
+    // The justified paragraph, a left-aligned row below it, and a title centred on the page (600 wide).
+    let doc = paragraph();
+    assert_eq!(text::block_alignment(&doc, 0, 0).unwrap(), Some(Align::Justify));
+    let centred =
+        fonts_page("BT /T1 10 Tf 1 0 0 1 275 700 Tm (aaaaaaaaaa) Tj ET BT /T1 10 Tf 1 0 0 1 72 600 Tm (bbbbbbbbbbbbbbbbbbbbbbbbbbbb) Tj ET");
+    let blocks = text::text_blocks(&centred, 0).unwrap();
+    let title = blocks.iter().position(|b| b.text.starts_with('a')).unwrap();
+    let plain = blocks.iter().position(|b| b.text.starts_with('b')).unwrap();
+    assert_eq!(text::block_alignment(&centred, 0, title).unwrap(), Some(Align::Center));
+    assert_eq!(text::block_alignment(&centred, 0, plain).unwrap(), None);
+    assert_eq!(text::block_alignment(&centred, 0, 9).unwrap(), None);
+}

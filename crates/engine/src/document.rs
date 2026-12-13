@@ -456,6 +456,13 @@ impl Document {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
     }
 
+    /// How `page` (0-based) sets its paragraph `block` (an index in [`Self::text_blocks`]): centred,
+    /// justified or, for right-to-left text, right-aligned; `None` for left-aligned text.
+    pub fn text_alignment(&self, page: usize, block: usize) -> Option<crate::TextAlign> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_edit::block_alignment(&editor.cos, page, block)).ok()?.ok()?
+    }
+
     /// Number of editable text blocks on `page` (0-based).
     pub fn text_block_count(&self, page: usize) -> usize {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map_or(0, |b| b.len())

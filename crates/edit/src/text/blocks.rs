@@ -405,6 +405,28 @@ pub fn text_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, EditEr
     Ok(page_blocks(doc, page, &lines))
 }
 
+/// How the page sets paragraph `block` of `page` (0-based): `Center`, `Justify` or, for right-to-left
+/// text, `Right`; `None` for left-aligned text and for what is not told apart. It is what a
+/// rewrite keeps by itself when no alignment is asked for, so an editor can show it.
+pub fn block_alignment(doc: &Document, page: usize, block: usize) -> Result<Option<crate::added::Align>, EditError> {
+    use crate::added::Align;
+    let lines = text_lines(doc, page)?;
+    let blocks = page_blocks(doc, page, &lines);
+    let Some(b) = blocks.get(block) else { return Ok(None) };
+    if b.invisible || b.rotation.abs() > 0.01 {
+        return Ok(None);
+    }
+    if crate::bidi::rtl_base(&b.editor_text) {
+        return Ok(Some(Align::Right));
+    }
+    let Some(found) = pdfcraft_model::page(doc, page) else { return Ok(None) };
+    let crop = found.crop(doc);
+    if super::is_centred(b, &lines, (crop[0] + crop[2]) / 2.0, b.size) {
+        return Ok(Some(Align::Center));
+    }
+    Ok(super::justified_edge(b, &lines).map(|_| Align::Justify))
+}
+
 /// Remove a paragraph's glyphs and its underlines for a temporary editor background. Numeric TJ adjustments
 /// preserve the text matrix, so unselected text positioned relative to it stays in place.
 /// Call this on a clone: it is a preview operation, not a document edit.

@@ -65,9 +65,10 @@ pub mod paragraph_align;
 pub mod text;
 pub use text::{
     BlockKey, BlockStyle, FontSubstitute, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, RangeStyle, ReadingBlocks, RunSources, SubstituteKind,
-    TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_overlapping, clear_block, content_bounds, convert_text_to_outlines,
-    create_text_block, drop_outside, glyph_text_lines, join_text_blocks, page_is_blank, reading_blocks, reading_blocks_checked, remove_kerning,
-    replace_block, replace_line, rewrite_block, split_text_block, text_blocks, text_lines, with_fallback_font,
+    TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_alignment, block_overlapping, clear_block, content_bounds,
+    convert_text_to_outlines, create_text_block, drop_outside, glyph_text_lines, join_text_blocks, page_is_blank, reading_blocks,
+    reading_blocks_checked, remove_kerning, replace_block, replace_line, rewrite_block, split_text_block, text_blocks, text_lines,
+    with_fallback_font,
 };
 pub mod printer_marks;
 pub use printer_marks::{PrinterMarks, add_printer_marks};
