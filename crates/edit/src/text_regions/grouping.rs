@@ -89,14 +89,29 @@ pub(crate) fn alignment_frame(
             .fold(f64::NEG_INFINITY, f64::max);
         (right.is_finite() && right - left > own[1] - own[0] && own[0] >= left - tolerance && own[1] <= right + tolerance).then_some([left, right])
     };
-    let frame = blocks
+    let columns: Vec<([f64; 2], f64)> = blocks
         .iter()
         .filter(|other| other.lines.iter().all(|i| !block.lines.contains(i)) && other.rect[2] > own[0] && other.rect[0] < own[1])
         // A centred title is no column: its box is only as wide as its words.
         .filter(|other| other.rows.len() > 1 && !is_centred(other, lines, page_centre, other.size))
         .filter_map(|other| column(other).map(|frame| (frame, gap(other))))
+        .collect();
+    let narrowest = columns
+        .iter()
         .min_by(|(a, near_a), (b, near_b)| (a[1] - a[0]).total_cmp(&(b[1] - b[0])).then(near_a.total_cmp(near_b)))
-        .map(|(frame, _)| frame);
+        .map(|(frame, _)| *frame);
+    // The right edge of a ragged paragraph is only where its longest row happens to end: the
+    // paragraphs that start at the same left edge and reach a little farther (a justified one
+    // beside it) say where the text column ends. Not a column twice as wide (a heading across two).
+    let frame = narrowest.map(|[left, right]| {
+        let reach = columns
+            .iter()
+            .map(|(f, _)| f)
+            .filter(|f| (f[0] - left).abs() < tolerance && f[1] > right && f[1] - right <= (right - left) * 0.1)
+            .map(|f| f[1])
+            .fold(right, f64::max);
+        [left, reach]
+    });
     // The row's own box, with no column to align in, is no width for new text to wrap at: edited,
     // the row keeps the width it would have had without the alignment.
     match frame {

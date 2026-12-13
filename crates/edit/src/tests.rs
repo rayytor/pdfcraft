@@ -11485,6 +11485,27 @@ fn a_column_is_measured_by_its_whole_rows_not_its_first_runs() {
     assert!((title[2] - column_right).abs() < 1.0, "right: on the whole row's right edge, {title:?} vs {column_right}");
 }
 
+/// A title aligned right goes to the text column's right edge. The narrowest paragraph beside it
+/// is only as wide as its longest row (a ragged one ends early), so the edge is taken from the
+/// paragraphs that start at the same left edge and reach a little farther: a lone row made by Enter
+/// under tests/09's heading ended ten points short of the body's edge.
+#[test]
+fn a_right_aligned_row_ends_where_the_wider_paragraph_of_its_column_ends() {
+    let page = "BT /F1 18 Tf 1 0 0 1 200 700 Tm (Title) Tj ET \
+        BT /F1 10 Tf 12 TL 72 650 Td (A ragged paragraph of the column ends early) Tj T* (here.) Tj ET \
+        BT /F1 10 Tf 12 TL 72 600 Td (A second paragraph of the column that runs on) Tj T* (than the first one, then ends.) Tj ET";
+    let blocks = text::text_blocks(&text_page(page), 0).unwrap();
+    let wide = blocks.iter().find(|b| b.text.starts_with("A second")).unwrap().rect[2];
+    let narrow = blocks.iter().find(|b| b.text.starts_with("A ragged")).unwrap().rect[2];
+    assert!(narrow + 5.0 < wide, "the test needs a ragged paragraph: {narrow} vs {wide}");
+    let index = blocks.iter().position(|b| b.text == "Title").unwrap();
+    let mut doc = text_page(page);
+    let style = text::BlockStyle { align: Some(added::Align::Right), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, index, Some("Title"), &style).unwrap();
+    let title = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text == "Title").unwrap().rect;
+    assert!((title[2] - wide).abs() < 1.0, "the title ends at {} not at the column's edge {wide}", title[2]);
+}
+
 /// A row with no column of its own is aligned in its own box, but that box is not the width its new
 /// text wraps at: changing the text together with an alignment keeps a single row on one row, as
 /// it does without the alignment (CodeRabbit on b9940d7d).
