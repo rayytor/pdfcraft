@@ -266,3 +266,34 @@ fn a_letter_typed_at_the_end_of_a_listings_longest_line_does_not_wrap() {
     assert_eq!(blocks[after].rows.len(), rows, "{:?}", blocks[after].reflow_text);
     assert!(blocks[after].reflow_text.contains("k += i)XY\n5"), "{:?}", blocks[after].reflow_text);
 }
+
+/// A paragraph joined onto the heading above it (Backspace at its start) wraps over the body's width,
+/// not the narrow right edge of the larger title over the heading: its rows overprinted the next
+/// paragraph.
+#[test]
+fn a_paragraph_joined_onto_a_heading_wraps_over_the_bodys_width() {
+    let mut doc = page(
+        "BT /F1 18 Tf 72 790 Td (Title) Tj 0 -22 Td (Second row) Tj ET \
+         BT /F1 14 Tf 72 690 Td (Abstract) Tj ET \
+         BT /F1 10 Tf 12 TL 72 660 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj T* \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj ET \
+         BT /F1 10 Tf 12 TL 72 620 Td (The next paragraph follows, with its own words to fill a row so that it counts as a paragraph, and) Tj T* \
+         (a second row of words to end it, which makes two rows in all.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+    let heading = blocks.iter().position(|b| b.editor_text.trim() == "Abstract").unwrap_or_else(|| panic!("{texts:?}"));
+    let body = blocks.iter().position(|b| b.editor_text.starts_with("The quick")).unwrap();
+    let right = blocks[body].rect[2];
+    let joined = format!("Abstract{}", blocks[body].editor_text);
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, body, Some(""), &style).unwrap();
+    rewrite_block(&mut doc, 0, heading, Some(&joined), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let heading = blocks.iter().find(|b| b.editor_text.starts_with("Abstract")).unwrap();
+    let widest = heading.lines.iter().map(|i| lines[*i].rect[2]).fold(0.0, f64::max);
+    assert!(widest > right - 40.0, "the joined paragraph's rows end at {widest}, the body's at {right}");
+    let next = blocks.iter().find(|b| b.editor_text.starts_with("The next")).unwrap();
+    assert!(heading.rect[1] >= next.rect[3] - 0.5, "the joined rows ({:?}) overprint the next paragraph ({:?})", heading.rect, next.rect);
+}

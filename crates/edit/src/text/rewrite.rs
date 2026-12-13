@@ -1323,8 +1323,8 @@ fn source_font(
 }
 
 /// The left and right edges of the column paragraph `at`, of one row, stands in: those of the
-/// nearest paragraph of several rows that holds it (it starts at or right of that one's left edge,
-/// not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
+/// nearest paragraph of several rows, set no larger than it, that holds it (it starts at or right of
+/// that one's left edge, not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
 /// goes on to that edge, and its next rows start at the left one. `None` where no paragraph does.
 fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
     let this = blocks.get(at)?;
@@ -1343,6 +1343,9 @@ fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
                 && b.rect[0] <= this.rect[0] + 1.0
                 && this.rect[0] - b.rect[0] <= size * 8.0
                 && b.rect[2] >= this.rect[2] - 1.0
+                // A title or heading set larger than the row is no column of text it stands in
+                // (the title over the heading "Abstract" gave it the title's narrow right edge).
+                && b.size <= this.size + 0.5
         })
         .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), [b.rect[0], b.rect[2]]))
         .min_by(|a, b| a.0.total_cmp(&b.0))
