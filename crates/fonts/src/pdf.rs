@@ -1423,6 +1423,17 @@ impl Metrics {
                 }
             }
         }
+        // A font that draws small capitals with its capitals may read the capital's code as the
+        // small letter too (`V` and `v` both "v"): the letter is written with its own glyph.
+        if !self.composite {
+            for (ch, code) in &mut reverse {
+                if self.glyph_letter(*code).is_some_and(|glyph| glyph != *ch && glyph.to_lowercase().eq(ch.to_lowercase()))
+                    && let Some(own) = self.named(*ch).filter(|own| self.shows(*own, *ch))
+                {
+                    *code = own;
+                }
+            }
+        }
         // A stand-in is written as the code it stands for, whatever else may show it.
         for (stand_in, code) in &self.stand_ins {
             if wanted.contains(stand_in) {

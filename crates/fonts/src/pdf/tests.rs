@@ -2298,3 +2298,19 @@ fn a_glyph_read_with_white_space_around_still_writes_its_character() {
     assert_eq!((m.encode(".").as_deref(), m.told('.')), (Some(&b"."[..]), None));
     assert_eq!((m.encode(",").as_deref(), m.told(',')), (Some(&b","[..]), Some(',')));
 }
+
+/// A text font that also draws a few small capitals reads those capitals' codes as the small
+/// letters too (Dokuman: a report's `OptimaLTStd` reads both `V` and `v` as "v", both `Y` and
+/// `y` as "y"; text pasted into its paragraphs showed "emploYment" and "reView"). A letter is
+/// written with the glyph the encoding names for it, not with the lowest code that reads as it.
+#[test]
+fn a_small_letter_is_written_with_its_own_glyph_where_a_capital_reads_as_it_too() {
+    let mut doc = Document::new_empty();
+    let f = simple_with(&mut doc, "ABCDEF+Optima", b"VYvya", "5 beginbfchar <56> <0076> <59> <0079> <76> <0076> <79> <0079> <61> <0061> endbfchar");
+    let m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.encode("vya").as_deref(), Some(&b"vya"[..]));
+    // Only the capital has a glyph: it is all there is to write the letter with.
+    let f = simple_with(&mut doc, "ABCDEF+Optima", b"Va", "2 beginbfchar <56> <0076> <61> <0061> endbfchar");
+    let m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.encode("v").as_deref(), Some(&b"V"[..]));
+}

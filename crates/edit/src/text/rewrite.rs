@@ -62,7 +62,14 @@ impl SubstituteKind {
 }
 
 /// Adds `ch`, drawn in `used` for `requested`, to `list`: one entry per pair of fonts.
+///
+/// Not a space of any width: it draws nothing, so nothing looks different (Dokuman: a running
+/// head's em space, which its font has no code for, raised the warning that letters were drawn
+/// in another font).
 pub(crate) fn note_substitute(list: &mut Vec<FontSubstitute>, requested: &str, used: &str, kind: SubstituteKind, ch: char) {
+    if ch.is_whitespace() {
+        return;
+    }
     let requested = super::strip_subset_tag(requested);
     match list.iter_mut().find(|s| s.requested == requested && s.used == used) {
         Some(s) => {
