@@ -203,3 +203,30 @@ fn a_paragraph_that_overflows_is_split_where_the_page_ends() {
     assert_eq!(there[1], (names[5].to_owned(), 688.0), "{there:?}");
     assert_eq!(there[2].0, "Second page first.");
 }
+
+/// Whether `page` draws anything dark in the user-space box `r` (pages 600 × 800 at scale 1).
+fn inks(doc: &Document, page: usize, r: [f64; 4]) -> bool {
+    let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let shown =
+        renderer.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Pixels, scale: 1.0, ..Default::default() });
+    assert_eq!((shown.width, shown.height), (600, 800));
+    (800 - r[3] as u32..800 - r[1] as u32).any(|y| (r[0] as u32..r[2] as u32).any(|x| shown.rgba[((y * 600 + x) * 4) as usize] < 128))
+}
+
+#[test]
+fn what_overflows_a_page_clipped_to_its_text_area_shows_on_the_next() {
+    // Each page clipped to its text area, as a browser prints one: the last line went below it.
+    let area = |body: String| format!("q 60 72 480 660 re W* n {body} Q");
+    let first = area([line(700.0, "First page text."), line(100.0, "First page last."), line(60.0, "First page over.")].join(" "));
+    let next = |n: &str| area([line(700.0, n), line(100.0, "Its last line.")].join(" "));
+    let mut doc = book(&[&first, &next("Second page first."), &next("Third page first.")]);
+    assert!(!inks(&doc, 0, [72.0, 58.0, 200.0, 70.0]), "the line under the text area is hidden");
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rows(&doc, 1)[0], ("First page over.".to_owned(), 700.0));
+    assert!(inks(&doc, 1, [72.0, 698.0, 200.0, 710.0]), "at the top of the next page it shows");
+    let own = rows(&doc, 1)[1].clone();
+    assert_eq!(own.0, "Second page first.");
+    assert!(inks(&doc, 1, [72.0, own.1 - 1.0, 200.0, own.1 + 6.0]), "and that page's own first line, moved down, still does: {own:?}");
+}

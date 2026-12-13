@@ -151,7 +151,15 @@ fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, 
     let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
-    let drawn = if keep.is_empty() && !shapes.is_empty() { Vec::new() } else { replay(&ops, &keep, &shows, spans)? };
+    // Content flowing to another page leaves the page's text area behind.
+    let within = objects
+        .iter()
+        .map(|o| o.rect)
+        .chain(paths.iter().map(|(_, r)| *r))
+        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+    let crop = p.crop(doc);
+    let text_area = within.filter(|_| spans).map(|within| TextArea { within, page: crop[3] - crop[1] });
+    let drawn = if keep.is_empty() && !shapes.is_empty() { Vec::new() } else { replay(&ops, &keep, &shows, spans, text_area)? };
     let view = p.view_matrix(doc);
     let first = keep.first().and_then(|i| ops.get(*i)).map(|op| pieces.pieces_of(op).0);
     let shapes = shapes
@@ -179,11 +187,21 @@ fn paints(op: &Op) -> bool {
 /// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]). With `spans`,
 /// an `/ActualText` span with an inline property list is kept around the copied text it holds; the
 /// marks of underlines and superscripts ([`crate::text::marks_rule`]) always are.
-fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i64)>, spans: bool) -> Result<Vec<Op>, EditError> {
+///
+/// With `text_area`, for content flowing to another page, the page's text area is left out
+/// ([`TextArea`]).
+fn replay(
+    ops: &[Op],
+    keep: &BTreeSet<usize>,
+    shows: &HashMap<usize, (Matrix, i64)>,
+    spans: bool,
+    text_area: Option<TextArea>,
+) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
     let mut out = Vec::new();
     let (mut depth, mut in_text) = (0usize, false);
     let (mut path, mut clips) = (Vec::new(), false);
+    let (mut ctm, mut saved) = (Matrix::IDENTITY, Vec::new());
     // The marked-content sequences open now: an `/ActualText` span's operator, and whether the
     // copy has opened it (it does when the first copied text in it is shown).
     let mut marked: Vec<Option<(&Op, bool)>> = Vec::new();
@@ -209,11 +227,19 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 depth += 1;
+                saved.push(ctm);
                 out.push(op.clone());
             }
             // An unmatched `Q` restores nothing; the renderer ignores it too.
             b"Q" if depth > 0 => {
                 depth -= 1;
+                ctm = saved.pop().unwrap_or(ctm);
+                out.push(op.clone());
+            }
+            b"cm" => {
+                if let Some(m) = Matrix::from_operands(&op.operands) {
+                    ctm = m.then(&ctm);
+                }
                 out.push(op.clone());
             }
             b"BT" if !in_text => {
@@ -236,7 +262,7 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
                 if kept {
                     open_spans(&mut marked, &mut out, &crate::text::marks_rule);
                 }
-                if kept || clips {
+                if kept || (clips && !text_area.is_some_and(|u| u.leaves_out(&path, &ctm))) {
                     out.append(&mut path);
                     out.push(if kept { op.clone() } else { Op::new("n", Vec::new()) });
                 }
@@ -301,6 +327,36 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
     }
     out.extend(std::iter::repeat_with(|| Op::new("Q", Vec::new())).take(depth));
     Ok(out)
+}
+
+/// A page's text area, as a clip that content flowing to another page (pulled back or pushed on)
+/// leaves behind: a browser's PDF clips each page to it. What overflowed lies under it already,
+/// and carried along with the content it went on hiding it on the other page.
+#[derive(Clone, Copy)]
+struct TextArea {
+    /// The copied objects' boxes together (user space).
+    within: [f64; 4],
+    /// The page's height.
+    page: f64,
+}
+
+impl TextArea {
+    /// Whether the clipping path `path` (its construction operators and `W`, `ctm` mapping it to
+    /// user space) is the text area: one rectangle as wide as the content and over half the page
+    /// tall. A picture's crop is smaller.
+    fn leaves_out(&self, path: &[Op], ctm: &Matrix) -> bool {
+        let [rect, clip] = path else { return false };
+        let (Some([x, y, w, h]), true) = (rect.nums::<4>().filter(|_| rect.is("re")), clip.is("W") || clip.is("W*")) else { return false };
+        let m = ctm.0;
+        if m[1].abs() > 1e-9 || m[2].abs() > 1e-9 {
+            return false;
+        }
+        let (a, b) = (ctm.apply(x, y), ctm.apply(x + w, y + h));
+        let r = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+        // But for a point: a row of justified text reaches its column's edge.
+        let wide = r[0] <= self.within[0] + 1.0 && r[2] >= self.within[2] - 1.0;
+        r.iter().all(|v| v.is_finite()) && wide && r[3] - r[1] >= self.page * 0.5
+    }
 }
 
 /// The entries of the page's resources `res` that `ops` name, and the default colour spaces,
