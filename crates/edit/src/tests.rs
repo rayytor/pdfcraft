@@ -3777,6 +3777,27 @@ fn a_repeated_step_without_tl_is_the_paragraph_leading() {
     assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
 }
 
+/// A size chosen for the letters of a paragraph (a range, not the block's size) grows the step
+/// between its rows with it: rows 14 apart at 12 pt are 28 apart at 24 pt, and the paragraph
+/// below moves down.
+#[test]
+fn rows_of_letters_made_larger_by_a_range_are_a_larger_step_apart() {
+    let body = "BT /F1 12 Tf 72 700 Td 14 TL (One two) Tj T* (Three four) Tj T* (Five six) Tj ET";
+    let mut doc = text_page(body);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let len = block.editor_text.len();
+    let before = text::text_lines(&doc, 0).unwrap();
+    let step = before[0].origin_baseline() - before[1].origin_baseline();
+    let style = text::BlockStyle { ranges: vec![text::RangeStyle { range: 0..len, size: Some(24.0), ..Default::default() }], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.editor_text), &style).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.len() >= 3, "{lines:?}");
+    for pair in lines.windows(2) {
+        let gap = pair[0].origin_baseline() - pair[1].origin_baseline();
+        assert!((gap - 2.0 * step).abs() < 0.1, "rows {gap} apart, expected {}", 2.0 * step);
+    }
+}
+
 /// The first row is unchanged, so the rewrite leaves it in the source stream and skips the
 /// paragraph marker. The added row then sits one leading above the neighbour.
 #[test]

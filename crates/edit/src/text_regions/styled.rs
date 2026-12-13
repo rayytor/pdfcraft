@@ -1161,12 +1161,33 @@ fn paragraph_geometry(
 
 /// How far below a row of `size` the next one is written: the source's leading unless a size
 /// or line spacing is chosen.
-fn row_step(style: &BlockStyle, size: f64, source_leading: f64) -> f64 {
+///
+/// `grown` is how many times larger than the source the row's letters are made by ranges (a size
+/// chosen for some letters): the step between rows grows with them, in the paragraph's own
+/// proportion of its leading to its size, as a word processor's rows do.
+fn row_step(style: &BlockStyle, size: f64, source_leading: f64, grown: f64) -> f64 {
     if style.line_spacing.is_none() && style.size.is_none() {
-        source_leading
+        source_leading * grown
     } else {
-        style.line_spacing.unwrap_or(1.5).clamp(0.5, 5.0) * style.size.unwrap_or(size)
+        style.line_spacing.unwrap_or(1.5).clamp(0.5, 5.0) * style.size.unwrap_or(size * grown)
     }
+}
+
+/// How much larger than the source the letters of the whole paragraph are made by ranges that
+/// give a size: the least over its rows, so that a word made larger in one row leaves the others
+/// where they are, and every row of text made larger is a larger step apart.
+fn paragraph_growth(rows: &StyledRows, lines: &[TextLine], parents: &HashMap<usize, usize>, overrides: &HashMap<usize, &RangeStyle>) -> f64 {
+    let grown_of = |index: usize| {
+        // A range's letters are a clone of their source line with the size the range asks for.
+        let parent = parents.get(&index).copied().filter(|_| overrides.get(&index).is_some_and(|r| r.size.is_some()));
+        match (lines.get(index), parent.and_then(|p| lines.get(p))) {
+            (Some(clone), Some(source)) if source.size > 0.1 => (clone.size / source.size).clamp(0.1, 10.0),
+            _ => 1.0,
+        }
+    };
+    let least =
+        rows.iter().map(|row| row.iter().map(|c| grown_of(c.1)).fold(f64::NAN, f64::max)).filter(|g| g.is_finite()).fold(f64::INFINITY, f64::min);
+    if least.is_finite() { least } else { 1.0 }
 }
 
 type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>);
@@ -2936,7 +2957,7 @@ fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, wid
         ascent,
         descent,
         baselines,
-        step: if style.line_spacing.is_some() || style.size.is_some() { row_step(style, first.size, leading) } else { leading },
+        step: if style.line_spacing.is_some() || style.size.is_some() { row_step(style, first.size, leading, 1.0) } else { leading },
     };
     Flow::new(shape, around)
 }
@@ -3440,7 +3461,9 @@ pub(crate) fn rewrite_styled_block(
         block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
     const LINE_EM: f64 = 1.2;
-    let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
+    let all_grown = paragraph_growth(&rows, lines, &parents, &overrides);
+    let resized = (all_grown - 1.0).abs() > 0.01;
+    let pitch = (source_leading * all_grown).max(row_step(style, largest, source_leading, all_grown)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
     // This path lays rows out along user-space baselines, so the paragraph is upright here.
     let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
@@ -3458,6 +3481,7 @@ pub(crate) fn rewrite_styled_block(
         if style.line_spacing.is_none()
             && style.size.is_none()
             && style.space_after.is_none()
+            && !resized
             && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
             baseline = main.origin.baseline;
@@ -3640,7 +3664,7 @@ pub(crate) fn rewrite_styled_block(
             pos = end;
         }
         let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
-        baseline -= row_step(style, anchor.size, source_leading) + extra_after;
+        baseline -= row_step(style, anchor.size, source_leading, all_grown) + extra_after;
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
