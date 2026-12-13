@@ -16013,3 +16013,22 @@ fn a_space_the_number_before_it_takes_back_is_not_a_space_of_the_text() {
     let block = text::text_blocks(&doc, 0).unwrap().remove(0);
     assert_eq!(block.text, "condence intervals");
 }
+
+/// Right alignment of a one-row paragraph goes to the right edge of the column of body text, not
+/// to the edge of a centred title above it or of a short one-row paragraph beside the body.
+#[test]
+fn right_aligning_a_row_under_a_centred_title_goes_to_the_edge_of_the_body() {
+    let src = "BT /F1 12 Tf 1 0 0 1 220 740 Tm (CENTRED TITLE HERE) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 250 700 Tm (New text) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 640 Tm (Body text below the heading starts here and runs on for a long way to the) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 625.6 Tm (right edge of the column of text and so makes a second row of ordinary) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 72 611.2 Tm (words that reach it as well.) Tj ET\n\
+               BT /F1 12 Tf 1 0 0 1 90 560 Tm (A short paragraph.) Tj ET";
+    let mut doc = text_page(src);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let new = blocks.iter().position(|b| b.text == "New text").expect("the new row is a paragraph");
+    let edge = blocks.iter().filter(|b| b.rows.len() > 1).map(|b| b.rect[2]).fold(0.0, f64::max);
+    text::rewrite_block(&mut doc, 0, new, None, &text::BlockStyle { align: Some(added::Align::Right), ..Default::default() }).unwrap();
+    let line = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text.contains("New text")).unwrap();
+    assert!((line.rect[2] - edge).abs() < 1.5, "the row ends at {} not at the body's edge {edge}", line.rect[2]);
+}

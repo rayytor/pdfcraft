@@ -1328,7 +1328,11 @@ pub(crate) fn rewrite_block_from(
         let centred = is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, b.size);
         super::alignment_column(doc, &found, b.rect, b.rows.len(), style, centred)
     });
-    let style = match between.or_else(|| alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text))) {
+    let page_centre = pdfcraft_model::page(doc, page).map_or(f64::NAN, |found| {
+        let crop = found.crop(doc);
+        (crop[0] + crop[2]) / 2.0
+    });
+    let style = match between.or_else(|| alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text), page_centre)) {
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
