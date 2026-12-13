@@ -146,3 +146,32 @@ fn a_line_break_at_the_end_is_an_empty_row_of_the_paragraph() {
         assert!(blocks[0].reflow_text.ends_with("stove.\n"), "{:?}", blocks[0].reflow_text);
     }
 }
+
+/// A line break typed before a space (Dokuman's Shift+Enter in front of " slowly"): the row after
+/// it starts at the paragraph's left edge with that space, not a space to the left of the edge.
+/// A letter then typed at that row's start stands at the edge, and the space after it.
+#[test]
+fn a_row_that_opens_with_a_space_after_a_line_break_starts_at_the_left_edge() {
+    let mut doc = paragraph();
+    let style = BlockStyle { push_below: true, list_item: true, ..Default::default() };
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    let at = text.find(" slowly").unwrap();
+    rewrite_block(&mut doc, 0, 0, Some(&format!("{}\u{2028}{}", &text[..at], &text[at..])), &style).unwrap();
+    // Times-Roman's space is a quarter of an em: 2.5 pt at this size.
+    let (x, _) = word_at(&doc, "slowly");
+    assert!((x - 74.5).abs() < 0.05, "after its space the word starts at {x}");
+
+    // As Dokuman goes on: the paragraph's text as the page gives it back, a letter typed at the
+    // start of the row.
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    let at = text.find(" slowly").unwrap();
+    assert!(text[..at].ends_with("sets\n"), "{text:?}");
+    rewrite_block(&mut doc, 0, 0, Some(&format!("{}X{}", &text[..at], &text[at..])), &style).unwrap();
+    let (x, _) = word_at(&doc, "X slowly");
+    assert!((x - 72.0).abs() < 0.05, "the letter typed at the row's start is at {x}");
+    // Taken away again, with the space: the word is at the edge.
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    rewrite_block(&mut doc, 0, 0, Some(&text.replace("X slowly", "slowly")), &style).unwrap();
+    let (x, _) = word_at(&doc, "slowly");
+    assert!((x - 72.0).abs() < 0.05, "without its space the word starts at {x}");
+}

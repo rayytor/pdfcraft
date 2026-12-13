@@ -2103,6 +2103,49 @@ fn ends_row(text: &[char], at: usize) -> bool {
     text.get(at..).unwrap_or_default().iter().take_while(|c| **c != '\n').all(|c| *c == ' ')
 }
 
+/// For each of the paragraph's rows, how many of the spaces it opens with are text: the
+/// paragraph's reflow text has them (typed after a line break), unlike an indent drawn with spaces,
+/// which it leaves out.
+fn typed_openings(block: &TextBlock) -> Vec<usize> {
+    let Some(rows) = source_rows(block) else { return Vec::new() };
+    let old: Vec<char> = block.editor_text.chars().collect();
+    let (map, _, _) = draft_origins(block, &block.reflow_text);
+    let told: std::collections::HashSet<usize> = map.into_iter().flatten().collect();
+    // The paragraph's first row opens it: its spaces are an indent, or a gap with something in it.
+    rows.iter()
+        .enumerate()
+        .map(|(r, row)| if r == 0 { 0 } else { row.clone().take_while(|i| old.get(*i) == Some(&' ') && told.contains(i)).count() })
+        .collect()
+}
+
+/// How source row `row` opens: how many spaces it opens with, and, when they are text (`typed`,
+/// see [`typed_openings`]) drawn as spaces, where the first of them was drawn.
+fn source_opening(block: &TextBlock, lines: &[TextLine], row: &[usize], typed: &[usize]) -> (usize, Option<f64>) {
+    let text: String = row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect();
+    let spaces = text.chars().take_while(|c| *c == ' ').count();
+    let index = block.rows.iter().position(|r| std::ptr::eq(r.as_slice(), row));
+    let is_text = index.and_then(|i| typed.get(i)).is_some_and(|n| *n > 0);
+    let first = row.iter().filter_map(|i| lines.get(*i)).min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+    // Not spaces drawn as a wide gap (more than an em each): something may stand in it.
+    let narrow = |l: &&TextLine| match (l.char_x.first(), l.char_x.get(spaces)) {
+        (Some(from), Some(to)) => to - from <= spaces as f64 * l.size.abs(),
+        _ => false,
+    };
+    let start = first.filter(|l| is_text && l.text.starts_with(' ') && l.upright()).filter(narrow).and_then(|l| l.char_x.first().copied());
+    (spaces, start)
+}
+
+/// Where a rewritten row starts that takes source row `source`'s place and opens with
+/// `opening.0` spaces, `opening.1` wide: where the source row's typed spaces start; else where its
+/// letters start, less as many of the new row's opening spaces as the source row had.
+fn row_start(block: &TextBlock, lines: &[TextLine], source: &[usize], typed: &[usize], opening: (usize, f64)) -> Option<f64> {
+    let (lead, width) = opening;
+    match source_opening(block, lines, source, typed) {
+        (_, Some(start)) => Some(start),
+        (spaces, None) => row_visible_left(source, lines).map(|x| x - width * (spaces.min(lead) as f64 / lead.max(1) as f64)),
+    }
+}
+
 /// The source's rows as ranges of the paragraph's editor text, if they are the block's rows.
 fn source_rows(block: &TextBlock) -> Option<Vec<std::ops::Range<usize>>> {
     // Not the empty rows it ends with (typed ones, read back): the block has no row of letters there.
@@ -3797,6 +3840,7 @@ pub(crate) fn rewrite_styled_block(
         .map(|row| measure(row.get(..row.iter().take_while(|c| c.0 == ' ').count()).unwrap_or_default()))
         .collect::<Result<Vec<_>, _>>()?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, |line| rides(line).is_some())).collect();
+    let typed_openings = typed_openings(block);
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
@@ -3941,8 +3985,13 @@ pub(crate) fn rewrite_styled_block(
         // Where the source row's letters start, past an indent drawn with spaces; a row that still
         // opens with spaces starts as far before that as they are now wide (a space the source
         // drew as a wide gap, with the item's first word in it, is a space wide again).
-        let opening = openings.get(row_index).copied().unwrap_or(0.0);
-        let letters = source_row(row_index).and_then(|row| row_visible_left(row, lines)).map(|x| x - opening);
+        // Spaces the source row opens with that are text (typed after a line break, and in the
+        // paragraph's text) are where that row starts: what is typed before them, or one of them
+        // taken away, moves the letters after them. A row the source did not open with spaces
+        // starts where its letters did, whatever spaces now open it.
+        let lead = row.iter().take_while(|c| c.0 == ' ').count();
+        let opening = (lead, openings.get(row_index).copied().unwrap_or(0.0));
+        let letters = source_row(row_index).and_then(|source| row_start(block, lines, source, &typed_openings, opening));
         let left = if style.indent.is_some() {
             block.rect[0] + effective_indent
         } else if style.width.is_none() && asked.is_none() {
