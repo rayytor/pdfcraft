@@ -3777,6 +3777,32 @@ fn a_repeated_step_without_tl_is_the_paragraph_leading() {
     assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
 }
 
+/// A word wider than the room between the page's margins breaks at the margin onto the next
+/// rows, whatever its letters, and keeps all of them.
+#[test]
+fn a_word_wider_than_the_page_breaks_at_the_margin() {
+    let word = "W".repeat(60);
+    let coloured = text::BlockStyle {
+        ranges: vec![text::RangeStyle { range: 0..2, color: Some([1.0, 0.0, 0.0]), size: Some(14.0), ..Default::default() }],
+        ..Default::default()
+    };
+    for (content, style) in [
+        ("BT /F1 12 Tf 72 700 Td (Short row) Tj ET", text::BlockStyle::default()),
+        // Set in two fonts, or with letters of another size: the other rewrite path.
+        ("BT /F1 12 Tf 72 700 Td (Short ) Tj /F2 12 Tf (row) Tj ET", text::BlockStyle::default()),
+        ("BT /F1 12 Tf 72 700 Td (Short row) Tj ET", coloured),
+    ] {
+        let mut doc = text_page(content);
+        text::set_page_margins(&mut doc, &[0], [72.0, 72.0, 72.0, 72.0]).unwrap();
+        let draft = format!("Short row {word}");
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert!(block.rect[2] <= 540.5, "the paragraph is {:?}: {content}", block.rect);
+        assert_eq!(block.editor_text.replace('\n', "").matches('W').count(), 60, "{:?}", block.editor_text);
+        assert!(text::text_lines(&doc, 0).unwrap().len() >= 2);
+    }
+}
+
 /// A size chosen for the letters of a paragraph (a range, not the block's size) grows the step
 /// between its rows with it: rows 14 apart at 12 pt are 28 apart at 24 pt, and the paragraph
 /// below moves down.

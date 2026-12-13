@@ -1,4 +1,4 @@
-use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap};
+use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap_breaking};
 use super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
@@ -1452,6 +1452,8 @@ pub(crate) fn rewrite_block_from(
         anchored_right,
         centred,
     };
+    // The room between the page's margins, where it has them: a word wider than that breaks.
+    let margin_room = geometry.column.map(|[_, edge]| (edge - (b.rect[0] + move_dx)).max(size * k));
     let width = geometry.width(style.width)?;
     let width = if style.indent.is_some() { (width - effective_indent).clamp((size * k).min(14_400.0), 14_400.0) } else { width };
     // A justified paragraph keeps its justification and wraps to the edge its rows were stretched
@@ -1511,7 +1513,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
-    let wrapped = wrap(&text, width + 0.5, |s| advance.of(s));
+    let wrapped = wrap_breaking(&text, width + 0.5, margin_room.map_or(f64::INFINITY, |room| room + 0.5), |s| advance.of(s));
     let font = choose_font(
         doc,
         &FontInputs {

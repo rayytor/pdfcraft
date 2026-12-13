@@ -107,6 +107,7 @@ thread_local! {
 mod structure;
 
 #[cfg(test)]
+#[cfg(test)]
 use blocks::wrap;
 pub use blocks::{
     BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, Unflow, block_overlapping, clear_block,

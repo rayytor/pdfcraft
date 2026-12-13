@@ -1262,6 +1262,8 @@ fn wrap_flowing(
 struct WrapGlyphs<H, R> {
     hyphen: H,
     rides: R,
+    /// The room between the page's margins: a word wider than that breaks at the margin.
+    limit: f64,
 }
 
 /// Where the word that holds `chars[end - 1]` goes on to when a mark over its last letter
@@ -1279,7 +1281,8 @@ fn wrap_styled_rows(
     source: &SourceWraps,
     glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
-    let WrapGlyphs { hyphen, rides } = glyphs;
+    let WrapGlyphs { hyphen, rides, limit } = glyphs;
+    let limit = *limit;
     let break_before = styled_break_before(chars);
     // The last source row start before the edit: until there, rows break only where the source's did.
     // Also one at the edit when the draft adds nothing there (it left out only the line break
@@ -1378,6 +1381,40 @@ fn wrap_styled_rows(
             row_width = 0.0;
             row_start = at;
             following |= row_start >= source.after && source.starts.contains_key(&row_start);
+        }
+        // A word wider than a whole row, which no other row would hold either, breaks at the
+        // margin: as many of its letters as fit stay, and the rest go on to the next row.
+        if row.is_empty()
+            && !item.0.is_whitespace()
+            && word.len() > 1
+            && at >= locked
+            && end > source.before
+            && !following
+            && word_width > limit + 0.5
+        {
+            let room = width(rows.len()).min(limit);
+            let (mut fit, mut over) = (1, word.len());
+            while fit + 1 < over {
+                let middle = fit + (over - fit) / 2;
+                if measure(word.get(..middle).unwrap_or(word))? <= room + 0.5 {
+                    fit = middle;
+                } else {
+                    over = middle;
+                }
+            }
+            row.extend_from_slice(word.get(..fit).unwrap_or(word));
+            row_soft.push(next_soft);
+            next_soft = true;
+            row_gap.push(next_gap);
+            next_gap = 0;
+            row_ranges.push(row_start..row_start + row.len());
+            row_lines.push(draft_line);
+            rows.push(std::mem::take(&mut row));
+            row_width = 0.0;
+            at += fit;
+            row_start = at;
+            following |= row_start >= source.after && source.starts.contains_key(&row_start);
+            continue;
         }
         row.extend_from_slice(word);
         row_width += word_width;
@@ -3196,6 +3233,10 @@ pub(crate) fn rewrite_styled_block(
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, centered)?;
+    // The room between the page's margins, where it has them: a word wider than that breaks.
+    let margin_room = crate::text::column(doc, &p, block.rect, block.rows.len())
+        .filter(|_| !centered)
+        .map_or(f64::INFINITY, |[_, edge]| (edge - (block.rect[0] + dx)).max(1.0));
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
     let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
     let prepared = CharacterPreparation {
@@ -3381,7 +3422,7 @@ pub(crate) fn rewrite_styled_block(
         unflowed_width,
         measure,
         &source_wraps,
-        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some() },
+        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some(), limit: margin_room },
     )?;
     // How wide the spaces each row opens with are drawn.
     let openings = rows
