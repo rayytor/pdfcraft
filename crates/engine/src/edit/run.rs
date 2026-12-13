@@ -139,6 +139,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::DeleteObjects { .. }
         | Edit::DeleteDrawing { .. }
         | Edit::PullFromNextPage { .. }
+        | Edit::PullFromNextPageUntil { .. }
         | Edit::PushToNextPage { .. }
         | Edit::SetPageMargins { .. }
         | Edit::DeleteContent { .. }
@@ -1077,16 +1078,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetPageMargins { pages, margins } => pdfcraft_edit::text::set_page_margins(doc, pages, *margins)?,
         Edit::PushToNextPageAuto { page } => run_push_to_next_page_auto(doc, *page)?,
-        Edit::PullFromNextPage { page } => {
-            // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.
-            let mut pulls = 0;
-            while pulls < 8 && pdfcraft_edit::text::pull_from_next_page(doc, *page)? {
-                pulls += 1;
-            }
-            if pulls == 0 {
-                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing of the next page fits at the foot of this page".into())));
-            }
-        }
+        Edit::PullFromNextPage { page } => pull_back(doc, *page, None)?,
+        Edit::PullFromNextPageUntil { page, until } => pull_back(doc, *page, Some(until))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {
             let edit = pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
@@ -1431,6 +1424,24 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             }
             js.refresh_after_batch_edit(doc, e);
         }
+    }
+    Ok(())
+}
+
+/// [`Edit::PullFromNextPage`] (stopping at the paragraph that opens with `until`, when given).
+fn pull_back(doc: &mut pdfcraft_cos::Document, page: usize, until: Option<&str>) -> Result<(), EditError> {
+    // What did not fit behind a wide gap can fit once the rest has moved up: again, a few times.
+    let mut pulls = 0;
+    while pulls < 8 && {
+        match until {
+            Some(until) => pdfcraft_edit::text::pull_from_next_page_until(doc, page, until)?,
+            None => pdfcraft_edit::text::pull_from_next_page(doc, page)?,
+        }
+    } {
+        pulls += 1;
+    }
+    if pulls == 0 {
+        return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing of the next page fits at the foot of this page".into())));
     }
     Ok(())
 }

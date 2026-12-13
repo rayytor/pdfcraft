@@ -394,6 +394,12 @@ impl Document {
         pdfcraft_edit::text::page_layout(&editor.cos, page).map_err(|e| e.to_string())
     }
 
+    /// The start of the first paragraph of the page that is no header or footer, for
+    /// [`Edit::PullFromNextPageUntil`] (see [`pdfcraft_edit::text::first_band_start`]).
+    pub fn first_band_start(&self, page: usize) -> Option<String> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::first_band_start(&e.cos, page).ok().flatten())
+    }
+
     /// Whether the page ends well above the pages around it, as a chapter's last page does: see
     /// [`pdfcraft_edit::text::page_ends_short`]. `true` too when the page can't be read.
     pub fn page_ends_short(&self, page: usize) -> bool {

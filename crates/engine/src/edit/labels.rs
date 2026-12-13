@@ -360,7 +360,7 @@ impl Edit {
             Edit::UpdateContent { .. } => Label::of("Edit content"),
             Edit::DeleteContent { .. } | Edit::DeleteObjects { .. } => Label::of("Delete content"),
             Edit::DeleteDrawing { .. } => Label::of("Delete drawing"),
-            Edit::PullFromNextPage { .. } => Label::of("Pull text back"),
+            Edit::PullFromNextPage { .. } | Edit::PullFromNextPageUntil { .. } => Label::of("Pull text back"),
             Edit::PushToNextPage { .. } | Edit::PushToNextPageAuto { .. } => Label::of("Move text on"),
             Edit::SetPageMargins { .. } => Label::of("Set margins"),
             Edit::ReplaceImage { .. } => Label::of("Replace image"),

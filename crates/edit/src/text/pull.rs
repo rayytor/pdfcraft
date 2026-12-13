@@ -401,8 +401,36 @@ pub fn page_ends_short(doc: &Document, page: usize) -> Result<bool, EditError> {
 /// the rest of that page up. Gives whether anything moved; `false` changes nothing: no room for
 /// the next page's first band, no next page, or pages of another size or turned.
 pub fn pull_from_next_page(doc: &mut Document, page: usize) -> Result<bool, EditError> {
-    pull(doc, page, None)
+    pull(doc, page, None, None)
 }
+
+/// [`pull_from_next_page`] that stops at the paragraph that opens with `until` (what
+/// [`first_band_start`] gave for the next page before text was pushed on to it): only what lies
+/// above it on the next page comes back, never it or what follows it. When no paragraph opens
+/// with `until` on the next page, as much as fits comes back.
+pub fn pull_from_next_page_until(doc: &mut Document, page: usize, until: &str) -> Result<bool, EditError> {
+    pull(doc, page, None, Some(until))
+}
+
+/// The start of the first paragraph of `page` that is not a header or a footer (its first 40
+/// letters), what a push to this page moves other text above ([`pull_from_next_page_until`]).
+pub fn first_band_start(doc: &Document, page: usize) -> Result<Option<String>, EditError> {
+    let Some(media) = upright_box(doc, page)? else {
+        return Ok(None);
+    };
+    let here = body(doc, page, media)?;
+    let rows = bands(&here.things);
+    let Some((members, ..)) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(members.iter().find_map(|i| match here.things.get(*i)?.0 {
+        Thing::Paragraph(p) => here.blocks.get(p).map(|b| b.editor_text.trim_start().chars().take(UNTIL_LEN).collect()),
+        _ => None,
+    }))
+}
+
+/// How many letters [`first_band_start`] gives.
+const UNTIL_LEN: usize = 40;
 
 /// Default bottom margin (points) when no neighbouring page with content establishes a floor
 /// (for instance, a single-page document created from scratch).
@@ -586,7 +614,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
     paste_objects(&mut work, next, &copied, [dx, land - top])?;
     remove(&mut work, page, &here, &moved)?;
     // The rows of the first band that fit above the limit come back.
-    pull(&mut work, page, Some((limit - media[1], gap)))?;
+    pull(&mut work, page, Some((limit - media[1], gap)), None)?;
     *doc = work;
     Ok(true)
 }
@@ -594,7 +622,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
 /// [`pull_from_next_page`]; with `fixed`, the room ends that high above the page's lower edge
 /// instead of where the pages around end, and the first band lands that far under the page's
 /// last thing (what an overflow just moved away comes back to where it was).
-fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bool, EditError> {
+fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Option<&str>) -> Result<bool, EditError> {
     let next = page + 1;
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
@@ -611,6 +639,19 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
     };
+    // The bands above the paragraph the pull stops at, when there is one on the next page.
+    let allowed = until.and_then(|until| {
+        let until: String = until.chars().take(UNTIL_LEN).collect();
+        rows.iter().position(|(members, ..)| {
+            members.iter().any(|i| match there.things.get(*i).map(|t| t.0) {
+                Some(Thing::Paragraph(p)) => there.blocks.get(p).is_some_and(|b| b.editor_text.trim_start().starts_with(&until)),
+                _ => false,
+            })
+        })
+    });
+    if allowed == Some(0) {
+        return Ok(false);
+    }
     let [least, most] = gap_range(doc, page);
     let gap = match fixed {
         Some((_, gap)) => gap,
@@ -649,9 +690,10 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     };
     let limit = (media[1] + lowest).max(here.foot.map_or(f64::NEG_INFINITY, |f| f + FOOT_GAP));
     let room = end - limit;
-    let count = rows.iter().take_while(|(_, _, bottom)| first_top - bottom + gap <= room + 0.5).count();
-    // The band after those, when it is a paragraph alone, gives its first rows.
-    let split = match rows.get(count) {
+    let count = rows.iter().take_while(|(_, _, bottom)| first_top - bottom + gap <= room + 0.5).count().min(allowed.unwrap_or(usize::MAX));
+    // The band after those, when it is a paragraph alone, gives its first rows (not the one the
+    // pull stops at).
+    let split = match rows.get(count).filter(|_| allowed != Some(count)) {
         Some((band, ..)) => rows_to_split(doc, next, &there, band)?.and_then(|para| {
             let fit = para.iter().take_while(|r| first_top - r.bottom + gap <= room + 0.5).count().min(para.len() - MIN_ROWS);
             (fit >= MIN_ROWS).then_some((there.things[band[0]].0, para, fit))

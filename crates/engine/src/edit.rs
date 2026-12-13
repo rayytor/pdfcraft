@@ -562,6 +562,13 @@ pub enum Edit {
     PullFromNextPage {
         page: usize,
     },
+    /// [`Edit::PullFromNextPage`] that stops at the paragraph of the next page that opens with
+    /// `until` ([`Session::first_band_start`]'s answer from before text was pushed on to that
+    /// page): only what lies above it comes back.
+    PullFromNextPageUntil {
+        page: usize,
+        until: String,
+    },
     /// Move what overflows `page` (content that ends lower than the pages around it go, after
     /// text was typed above it) to the top of the page after it, whose content moves down: what
     /// a word processor does when text is typed. A paragraph is split where the page ends.

@@ -304,3 +304,23 @@ fn delete_blocks_takes_paragraphs_off_in_one_pass_and_leaves_the_others() {
     let doc = reopen(&doc);
     assert_eq!(rows(&doc, 0), vec![before[1].clone(), before[3].clone()]);
 }
+
+#[test]
+fn a_pull_that_stops_at_a_paragraph_leaves_it_and_what_follows_where_they_are() {
+    // The second page opens with "Second page first." (what was there before text was pushed on
+    // to it); only what lies above that paragraph may come back.
+    let mut doc = short_first_page();
+    assert_eq!(text::first_band_start(&doc, 1).unwrap().as_deref(), Some("Second page first."));
+    assert!(!text::pull_from_next_page_until(&mut doc, 0, "Second page first.").unwrap());
+    assert_eq!(rows(&reopen(&doc), 0).len(), 1);
+    // A paragraph that stops the pull one band later lets the first band come over.
+    let mut doc = short_first_page();
+    assert!(text::pull_from_next_page_until(&mut doc, 0, "Second page second.").unwrap());
+    let doc = reopen(&doc);
+    let first: Vec<String> = rows(&doc, 0).into_iter().map(|(t, _)| t).collect();
+    assert!(first.iter().any(|t| t == "Second page first."), "{first:?}");
+    assert!(!first.iter().any(|t| t == "Second page second."), "{first:?}");
+    // Without such a paragraph the pull is the ordinary one.
+    let mut doc = short_first_page();
+    assert!(text::pull_from_next_page_until(&mut doc, 0, "Nothing opens so").unwrap());
+}
