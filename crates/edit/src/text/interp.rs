@@ -627,6 +627,24 @@ fn unmarked_word_gap(text: &mut String, tracking: f64, em: f64) -> bool {
     true
 }
 
+/// Whether a space glyph (`blank`, `width` wide) is cancelled by the TJ number before it, which
+/// took the pen back `back` (`em`: the size): within two hundredths of an em.
+fn cancelled_space(blank: bool, width: f64, back: f64, em: f64) -> bool {
+    blank && back > 0.0 && (width - back).abs() <= 0.02 * em
+}
+
+/// The text of one glyph: without its leading space when `no_space` (it was a gap's or a cancelled one), and a glyph a
+/// font's map reads as a space and a mark (" .") as the mark alone.
+fn glyph_text(shown: &str, blank: bool, no_space: bool) -> &str {
+    if no_space {
+        shown.strip_prefix(' ').unwrap_or(shown)
+    } else if !blank && shown.len() > 1 && shown.starts_with(' ') && shown.trim_start().chars().all(|c| c.is_ascii_punctuation()) {
+        shown.trim_start()
+    } else {
+        shown
+    }
+}
+
 /// The state a run is drawn with. A run whose TJ numbers take back its character spacing is drawn
 /// with only what is left: rewriting it with the full `Tc` would letter-space it.
 fn drawn_state(ts: &Ts, tracking: f64) -> Ts {
@@ -958,6 +976,8 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // gap of several of them is that many spaces: the listing's indentation survives a rewrite.
     let typewriter = is_typewriter(&m.base_font);
     let mut last_advance = 0.0_f64;
+    // How far the last TJ number took the pen back (text space), for the space glyph right after it.
+    let mut backup = 0.0_f64;
     for p in &pieces {
         match p {
             Object::String(s) => {
@@ -968,6 +988,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    let back = std::mem::take(&mut backup);
+                    // A space glyph the TJ number before it takes back exactly (a ligature's width
+                    // given back and a space drawn over it) is no gap: it is not a space of the text.
+                    let cancelled = vertical.is_none()
+                        && cancelled_space(m.is_space(code, len), (m.width(code) * ts.size * ts.scale).abs(), back, (ts.size * ts.scale).abs());
                     let after_number = std::mem::take(&mut numbered);
                     if vertical.is_none() && !blank && in_word && !after_number && unmarked_word_gap(&mut text, tracking, ts.size * ts.scale) {
                         in_word = false;
@@ -975,7 +1000,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     sync(&text, &mut xs, &mut codes, x_text, NO_CODE);
                     match shown {
                         Some(shown) => {
-                            let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
+                            let t: &str = glyph_text(&shown, blank, after_gap || cancelled);
                             carry.text_left = carry
                                 .text_left
                                 .checked_sub(t.len())
@@ -1034,6 +1059,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
+                    backup = if dx < 0.0 { -dx } else { 0.0 };
                     // A large gap inside TJ reads as a space: TeX shrinks a word gap to 0.17 em,
                     // and its kerns stay under a tenth of one.
                     if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP && !text.ends_with(' ') {

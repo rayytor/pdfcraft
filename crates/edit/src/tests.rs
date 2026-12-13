@@ -16003,3 +16003,13 @@ fn a_listing_line_without_a_space_glyph_keeps_its_indent_width() {
     let line = text::text_lines(&doc, 0).unwrap().into_iter().next().unwrap();
     assert!((line.ink[1][0] - line.ink[0][0] - 5.25 * 5.0).abs() < 0.6, "b starts {} after a", line.ink[1][0] - line.ink[0][0]);
 }
+
+/// A TJ number that takes the pen back exactly a space's width, and a space drawn right after it
+/// (how a ligature's width is given back in some books), is no gap: the word stays one word
+/// ("confi dence" was read, and written back with its space).
+#[test]
+fn a_space_the_number_before_it_takes_back_is_not_a_space_of_the_text() {
+    let doc = text_page("BT /F1 12 Tf 72 700 Td [(con)278 ( dence intervals)] TJ ET");
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.text, "condence intervals");
+}
