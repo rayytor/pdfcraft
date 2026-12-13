@@ -80,7 +80,15 @@ impl TextBlock {
                 let script = edit_script(&old_words, &new_words, MAX_CHANGED_WORDS);
                 (old, original, old_words, script)
             })
-            .min_by_key(|(_, _, _, script)| script.as_deref().map_or(usize::MAX, changes));
+            // Past the limit both texts count as one change: the one the draft shares most of its
+            // beginning and end with then keeps the styles of the letters around the change (the
+            // editor text, row breaks and all, shared little with a draft of rejoined rows, and
+            // every word took the style of the first one).
+            .min_by_key(|(old, _, _, script)| {
+                let prefix = old.iter().zip(&chars).take_while(|(a, b)| a == b).count();
+                let suffix = old.iter().rev().zip(chars.iter().rev()).take(old.len().min(chars.len()) - prefix).take_while(|(a, b)| a == b).count();
+                (script.as_deref().map_or(usize::MAX, changes), std::cmp::Reverse(prefix + suffix))
+            });
         let Some((old, original, old_words, script)) = best else { return Vec::new() };
         let mut sources = Vec::with_capacity(new.len());
         match script {

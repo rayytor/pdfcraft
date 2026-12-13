@@ -15956,3 +15956,27 @@ fn a_listing_line_without_a_space_glyph_keeps_its_indent_width() {
     let line = text::text_lines(&doc, 0).unwrap().into_iter().next().unwrap();
     assert!((line.ink[1][0] - line.ink[0][0] - 5.25 * 5.0).abs() < 0.6, "b starts {} after a", line.ink[1][0] - line.ink[0][0]);
 }
+
+/// Dokuman: a long paragraph of rejoined rows, with a long text typed after it (more changed words
+/// than the alignment of words follows). The words the typing did not touch keep their own
+/// styles; they all took the first run's, so an italic word came out upright, once the draft
+/// differed from the editor text (row breaks and all) by more than the limit.
+#[test]
+fn a_long_insertion_keeps_the_styles_of_the_words_around_it() {
+    let src =
+        "BT /F1 12 Tf 14 TL 72 700 Td (The quick brown fox jumps over the) Tj T* (lazy dog and) Tj /F2 12 Tf ( slowly) Tj /F1 12 Tf ( goes on) Tj ET";
+    let doc = styles_page(src, &["Helvetica-Oblique"]);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_ne!(block.editor_text, block.reflow_text, "the rows break the editor text");
+    let typed = " word".repeat(90);
+    let draft = format!("{}{typed}", block.reflow_text);
+    let mut italic = String::new();
+    for (range, source) in block.edited_spans(&draft) {
+        if lines[source].italic {
+            italic.push_str(draft.get(range).unwrap());
+        }
+    }
+    assert!(italic.contains("slowly"), "the italic word lost its style: {italic:?}");
+    assert!(!italic.contains("word word"), "the typed words took the italic style: {italic:?}");
+}
