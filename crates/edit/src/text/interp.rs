@@ -877,6 +877,18 @@ fn user_char_x(xs: &[f64], text: &str, vertical: bool, trm: &Matrix, rise: f64) 
     if upright && xs.len() == text.chars().count() { xs.iter().map(|x| trm.apply(*x, rise).0).collect() } else { Vec::new() }
 }
 
+/// Whether a font's name says every glyph is as wide as the others (a code listing's font).
+fn is_typewriter(base_font: &str) -> bool {
+    let name = base_font.to_ascii_lowercase();
+    ["mono", "courier", "typewriter", "cmtt", "consol", "lucidacon"].iter().any(|n| name.contains(n))
+}
+
+/// How many spaces a gap of `gap` stands for: one, except in a typewriter font, where it is as
+/// many glyphs of `advance` as it holds.
+fn gap_spaces(typewriter: bool, gap: f64, advance: f64) -> usize {
+    if typewriter && advance > 0.0 { (gap / advance).round().clamp(1.0, 200.0) as usize } else { 1 }
+}
+
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
     let ts = &mut *state.ts;
     let tm = &mut *state.tm;
@@ -944,10 +956,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     let mut natural = 0.0;
     // In a typewriter font (a code listing) every glyph is as wide as the last one shown, and a
     // gap of several of them is that many spaces: the listing's indentation survives a rewrite.
-    let typewriter = {
-        let name = m.base_font.to_ascii_lowercase();
-        ["mono", "courier", "typewriter", "cmtt", "consol", "lucidacon"].iter().any(|n| name.contains(n))
-    };
+    let typewriter = is_typewriter(&m.base_font);
     let mut last_advance = 0.0_f64;
     for p in &pieces {
         match p {
@@ -1028,8 +1037,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A large gap inside TJ reads as a space: TeX shrinks a word gap to 0.17 em,
                     // and its kerns stay under a tenth of one.
                     if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP && !text.ends_with(' ') {
-                        let spaces =
-                            if typewriter && last_advance > 0.0 { ((dx - tracking) / last_advance).round().clamp(1.0, 200.0) as usize } else { 1 };
+                        let spaces = gap_spaces(typewriter, dx - tracking, last_advance);
                         text.extend(std::iter::repeat_n(' ', spaces));
                         sync(&text, &mut xs, &mut codes, x_text, NO_CODE);
                         gap_space = true;
