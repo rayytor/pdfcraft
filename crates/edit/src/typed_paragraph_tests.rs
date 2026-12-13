@@ -232,3 +232,101 @@ fn a_tj_that_jumps_back_reads_in_page_order_with_the_runs_between_its_parts() {
     let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
     assert_eq!(texts, ["Note it (see [CACHING])."]);
 }
+
+/// A page whose paragraphs touch (no gap, only the first row's indent, as a two-column paper
+/// sets them) gives a paragraph split by a line end no gap either, though a paragraph farther
+/// down is set apart.
+#[test]
+fn a_split_paragraph_on_a_page_without_gaps_gets_none() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 90 724 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET \
+         BT /F1 10 Tf 12 TL 90 688 Td (A second paragraph begins with an indent, as the first one did, and goes on until it must) Tj -18 -12 Td \
+         (break into another row, and then another one, so that it has a few rows of its own to be split in two) Tj T* (Its last row.) Tj ET \
+         BT /F1 10 Tf 12 TL 72 628 Td (A third paragraph, set apart from the second by a gap of twelve points.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    let text = blocks[1].reflow_text.clone();
+    let (one, two) = text.split_at(text.find(" break").unwrap());
+    let split = format!("{one}\n{}", two.trim_start());
+    let style = BlockStyle { paragraphs: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some(&split), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let rows: Vec<String> = blocks.iter().map(|b| b.reflow_text.clone()).collect();
+    assert_eq!(blocks.len(), 4, "{rows:?}");
+    let base = |b: &TextBlock, row: usize| lines[b.rows[row][0]].baseline()[1];
+    let step = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
+    assert!((step - 12.0).abs() < 0.5, "the split paragraph starts {step} pt under the row above it, not 12");
+}
+
+/// A row that opens with an indent drawn as `TJ` skips of numbers only, inside a marked-content
+/// span with the spaces as `/ActualText` (LaTeX listings), is moved with its paragraph: the skips
+/// show nothing, and moving used to refuse them as "a selected text operation cannot be moved".
+#[test]
+fn a_row_indented_by_number_only_skips_moves_with_its_paragraph() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 72 700 Td (Item.) Tj ET \
+         BT /F1 10 Tf 12 TL 72 676 Td (5) Tj /Span << /ActualText (     ) >> BDC [-525] TJ [-525] TJ [-525] TJ EMC (primes[k] = false;) Tj ET",
+    );
+    let y = |doc: &Document| text_lines(doc, 0).unwrap().iter().find(|l| l.text.contains("primes")).map(|l| l.baseline()[1]).unwrap();
+    let start = y(&doc);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let below = blocks.iter().position(|b| b.reflow_text.contains("primes")).unwrap();
+    text::translate_blocks(&mut doc, 0, &[below], [0.0, -12.0]).unwrap();
+    assert!((start - y(&doc) - 12.0).abs() < 0.1, "moved by {}", start - y(&doc));
+}
+
+/// A numbered listing is as wide as the column it stands in, not as its longest line: a letter
+/// typed at the end of that line does not wrap it (the caption under it shows the column).
+#[test]
+fn a_letter_typed_at_the_end_of_a_listings_longest_line_does_not_wrap() {
+    let mut doc = page(
+        "BT /F1 10 Tf 1 0 0 1 72 712 Tm (2) Tj 1 0 0 1 82 712 Tm (if \\(!primes[i]\\)) Tj 1 0 0 1 72 700 Tm (3) Tj 1 0 0 1 90 700 Tm (continue;) Tj \
+         1 0 0 1 72 688 Tm (4) Tj 1 0 0 1 82 688 Tm (for \\(var k = i + i; i < 100; k += i\\)) Tj \
+         1 0 0 1 72 676 Tm (5) Tj 1 0 0 1 90 676 Tm (primes[k] = false;) Tj 1 0 0 1 72 664 Tm (6) Tj 1 0 0 1 82 664 Tm (}) Tj ET \
+         BT /F1 10 Tf 12 TL 72 630 Td (Figure 1. Sample program: sieve of Eratosthenes. primes is initialized to an array of) Tj T* \
+         (100 false values on entry to this code snippet, which is the caption of the listing above it.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let listing = blocks.iter().position(|b| b.reflow_text.contains("primes[k]")).unwrap();
+    let rows = blocks[listing].rows.len();
+    let text = blocks[listing].editor_text.replacen("k += i)", "k += i)XY", 1);
+    rewrite_block(&mut doc, 0, listing, Some(&text), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let after = blocks.iter().position(|b| b.reflow_text.contains("primes[k]")).unwrap();
+    assert_eq!(blocks[after].rows.len(), rows, "{:?}", blocks[after].reflow_text);
+    assert!(blocks[after].reflow_text.contains("k += i)XY\n5"), "{:?}", blocks[after].reflow_text);
+}
+
+/// A paragraph joined onto the heading above it (Backspace at its start) wraps over the body's width,
+/// not the narrow right edge of the larger title over the heading: its rows overprinted the next
+/// paragraph.
+#[test]
+fn a_paragraph_joined_onto_a_heading_wraps_over_the_bodys_width() {
+    let mut doc = page(
+        "BT /F1 18 Tf 72 790 Td (Title) Tj 0 -22 Td (Second row) Tj ET \
+         BT /F1 14 Tf 72 690 Td (Abstract) Tj ET \
+         BT /F1 10 Tf 12 TL 72 660 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj T* \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj ET \
+         BT /F1 10 Tf 12 TL 72 620 Td (The next paragraph follows, with its own words to fill a row so that it counts as a paragraph, and) Tj T* \
+         (a second row of words to end it, which makes two rows in all.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+    let heading = blocks.iter().position(|b| b.editor_text.trim() == "Abstract").unwrap_or_else(|| panic!("{texts:?}"));
+    let body = blocks.iter().position(|b| b.editor_text.starts_with("The quick")).unwrap();
+    let right = blocks[body].rect[2];
+    let joined = format!("Abstract{}", blocks[body].editor_text);
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, body, Some(""), &style).unwrap();
+    rewrite_block(&mut doc, 0, heading, Some(&joined), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let heading = blocks.iter().find(|b| b.editor_text.starts_with("Abstract")).unwrap();
+    let widest = heading.lines.iter().map(|i| lines[*i].rect[2]).fold(0.0, f64::max);
+    assert!(widest > right - 40.0, "the joined paragraph's rows end at {widest}, the body's at {right}");
+    let next = blocks.iter().find(|b| b.editor_text.starts_with("The next")).unwrap();
+    assert!(heading.rect[1] >= next.rect[3] - 0.5, "the joined rows ({:?}) overprint the next paragraph ({:?})", heading.rect, next.rect);
+}

@@ -1366,8 +1366,8 @@ fn source_font(
 }
 
 /// The left and right edges of the column paragraph `at`, of one row, stands in: those of the
-/// nearest paragraph of several rows that holds it (it starts at or right of that one's left edge,
-/// not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
+/// nearest paragraph of several rows, set no larger than it, that holds it (it starts at or right of
+/// that one's left edge, not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
 /// goes on to that edge, and its next rows start at the left one. `None` where no paragraph does.
 fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
     let this = blocks.get(at)?;
@@ -1386,10 +1386,44 @@ fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
                 && b.rect[0] <= this.rect[0] + 1.0
                 && this.rect[0] - b.rect[0] <= size * 8.0
                 && b.rect[2] >= this.rect[2] - 1.0
+                // A title or heading set larger than the row is no column of text it stands in
+                // (the title over the heading "Abstract" gave it the title's narrow right edge).
+                && b.size <= this.size + 0.5
         })
         .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), [b.rect[0], b.rect[2]]))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, edges)| edges)
+}
+
+/// The width a numbered listing (paragraph `at`: rows that open with 1, 2, 3 ...) has to type on in:
+/// from its left edge to the right edge of the nearest paragraph of several rows that holds it
+/// (the caption under a figure), where there is one.
+fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
+    let this = blocks.get(at)?;
+    if this.rows.len() < 3 || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let numbers: Vec<u64> = this.reflow_text.lines().filter_map(|row| row.split_whitespace().next()?.parse().ok()).collect();
+    let counted = numbers.len() >= 3 && numbers.windows(2).all(|w| w[1] == w[0] + 1) && numbers.len() * 2 >= this.rows.len();
+    if !counted {
+        return None;
+    }
+    let size = this.size.max(1.0);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != at
+                && b.rows.len() >= 2
+                && !b.invisible
+                && b.rotation.abs() < 0.01
+                && b.rect[0] <= this.rect[0] + 1.0
+                && this.rect[0] - b.rect[0] <= size * 8.0
+                && b.rect[2] >= this.rect[2] + 1.0
+        })
+        .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), b.rect[2] - this.rect[0]))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, width)| width)
 }
 
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
@@ -1411,30 +1445,31 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
         let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
         room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
     };
-    // The nearest neighbour on each side: (its distance, its gap).
-    let mut above: Option<(f64, f64)> = None;
-    let mut below: Option<(f64, f64)> = None;
+    // The gap to the nearest paragraph above and to the nearest below.
+    let (mut above, mut below): (Option<f64>, Option<f64>) = (None, None);
     for (i, b) in blocks.iter().enumerate() {
         if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
         // Above: its last row to this one's first; below: this one's last row to its first.
-        let (distance, nearest) = if b_last > first {
-            (b_last - first, &mut above)
+        let (gap, side) = if b_last > first {
+            (b_last - first - leading, &mut above)
         } else if b_first < last {
-            (last - b_first, &mut below)
+            (last - b_first - leading, &mut below)
         } else {
             continue;
         };
-        if nearest.is_none_or(|(d, _)| distance < d) {
-            *nearest = Some((distance, distance - leading));
+        if side.is_none_or(|nearest| gap < nearest) {
+            *side = Some(gap);
         }
     }
-    // The nearer neighbour on each side counts, and a gap too small or too large is no
-    // paragraph gap (a list's tight rows, a figure between two paragraphs): not the rows farther
-    // on, which a list's items between would show as one.
-    [above, below].into_iter().flatten().map(|(_, gap)| gap).filter(|gap| *gap >= 1.0 && *gap <= size * 4.0).reduce(f64::min)
+    // The nearer neighbour on each side counts, and a gap too large is no paragraph gap (a figure
+    // between two paragraphs). A page whose paragraphs touch (a TeX two-column paper) has no gap:
+    // a farther paragraph's gap, a heading's, is not what is between the paragraphs here.
+    let gaps: Vec<f64> = [above, below].into_iter().flatten().filter(|gap| *gap <= size * 4.0).collect();
+    let tightest = gaps.iter().copied().reduce(f64::min)?;
+    (tightest >= 1.0).then_some(tightest)
 }
 
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
@@ -1508,6 +1543,22 @@ pub(crate) fn rewrite_block_from(
         Some(edges) => {
             edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
             &edged
+        }
+        None => style,
+    };
+    // A numbered listing has no right edge of its own but its longest line: a letter typed at the
+    // end of that line would wrap it. It has the room of the column it stands in.
+    let listed;
+    let style = match listing_width(&blocks, block).filter(|_| {
+        style.width.is_none()
+            && style.offset.is_none()
+            && style.indent.is_none()
+            && style.align.is_none()
+            && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
+    }) {
+        Some(width) => {
+            listed = BlockStyle { width: Some(width), ..style.clone() };
+            &listed
         }
         None => style,
     };
@@ -2064,7 +2115,10 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     }
     // A line's operators also hold the marked-content operators around its glyphs (an
     // `/ActualText` span); they show nothing and stay as they are.
-    let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)))).count();
+    // A `TJ` of numbers only (the shift an earlier move wrote around a row) shows nothing either.
+    let shows_glyphs =
+        |o: &Op| !o.is("TJ") || o.operands.iter().any(|a| matches!(a, Object::Array(items) if items.iter().any(|i| matches!(i, Object::String(_)))));
+    let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)) && shows_glyphs(o))).count();
     if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
