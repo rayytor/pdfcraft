@@ -81,7 +81,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
-    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, ..style.clone() } == BlockStyle::default();
+    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, ..style.clone() } == BlockStyle::default();
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');

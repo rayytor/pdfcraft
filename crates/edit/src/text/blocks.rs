@@ -684,6 +684,11 @@ pub struct BlockStyle {
     /// it is written as one, and read back as one, so that it can be aligned or moved by itself
     /// from then on. Not a change of formatting. Without it the lines stay one paragraph.
     pub paragraphs: bool,
+    /// The paragraph is a list item (Dokuman): where a line of its text opens with a bullet or a
+    /// number and a point, then a space, and the source's rows do not hang already, the line's
+    /// first row starts at the paragraph's left edge and its other rows under the text after the
+    /// marker. Not a change of formatting.
+    pub list_item: bool,
     /// Empty rows typed at the paragraph's end that already have their room under it: typed
     /// before what lay under it moved between pages, and typed again after (Dokuman). Its growth
     /// is measured past them. Not a change of formatting.

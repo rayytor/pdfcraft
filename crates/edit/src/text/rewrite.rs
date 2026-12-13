@@ -534,7 +534,8 @@ fn choose_rewrite_path(
         || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || indented
-        || beside;
+        || beside
+        || (style.list_item && text.is_some_and(|draft| draft.split('\n').any(opens_with_marker)));
     let source_requires_styled_path = other_reasons || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
@@ -547,6 +548,16 @@ fn choose_rewrite_path(
                 || mixed_marks
                 || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
     })
+}
+
+/// Whether `line` opens with a list marker: a bullet, or up to four digits and a point, then a space.
+fn opens_with_marker(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    match digits {
+        0 => line.starts_with("\u{2022} "),
+        1..=4 => line[digits..].starts_with(". "),
+        _ => false,
+    }
 }
 
 /// For each row of an upright, multi-row `block`, the right edge a rewrite of it may reach when
