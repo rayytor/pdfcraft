@@ -176,3 +176,26 @@ fn text_is_not_pulled_up_into_a_page_of_two_columns() {
     let mut doc = two_pages(&single, next);
     assert!(text::pull_from_next_page(&mut doc, 0).unwrap());
 }
+
+/// A one-row paragraph grown by a row pushes down a row of two columns under it, and what stands
+/// under that row's right part (a signature block) with it: the two were pushed apart before, and
+/// their lines ran into each other.
+#[test]
+fn what_stands_under_a_pushed_row_is_pushed_with_it() {
+    let content = "BT /F1 10 Tf 12 TL 72 700 Td (Item.) Tj ET \
+BT /F1 10 Tf 12 TL 72 676 Td [(February 25, 2023) -30000 (Warren E. Buffett)] TJ ET \
+BT /F1 10 Tf 12 TL 372 654 Td (Chairman of the Board) Tj ET";
+    let mut doc = page(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let baseline = |doc: &Document, word: &str| {
+        let lines = text_lines(doc, 0).unwrap();
+        lines.iter().find(|l| l.text.contains(word)).map(|l| l.baseline()[1]).unwrap()
+    };
+    let (warren, chairman) = (baseline(&doc, "Warren"), baseline(&doc, "Chairman"));
+    let item = blocks.iter().position(|b| b.reflow_text == "Item.").unwrap();
+    let style = BlockStyle { paragraphs: true, push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, item, Some("Item.\nSecond."), &style).unwrap();
+    let (moved_warren, moved_chairman) = (warren - baseline(&doc, "Warren"), chairman - baseline(&doc, "Chairman"));
+    assert!(moved_warren > 11.0, "the row moved by {moved_warren}");
+    assert!((moved_warren - moved_chairman).abs() < 0.1, "the row moved by {moved_warren}, what is under it by {moved_chairman}");
+}
