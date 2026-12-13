@@ -1359,6 +1359,31 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
 }
 
 /// Apply an edit batch while keeping reset deferral scoped to adjacent script writeback.
+/// The page and the number of leading `edits` that between them empty every paragraph of one page
+/// (plain edits of no text, each paragraph once), or `None` when they are not that.
+fn emptied_page(doc: &pdfcraft_cos::Document, edits: &[Edit]) -> Option<(usize, usize)> {
+    let Some(Edit::EditTextBlock { page, text, .. }) = edits.first() else { return None };
+    if !text.is_empty() {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let count = edits
+        .iter()
+        .take_while(|e| matches!(e, Edit::EditTextBlock { page: p, text, style, .. } if p == page && text.is_empty() && style.flow_around.is_empty()))
+        .filter(|e| matches!(e, Edit::EditTextBlock { block, .. } if seen.insert(*block)))
+        .count();
+    let taken = edits
+        .iter()
+        .take_while(|e| matches!(e, Edit::EditTextBlock { page: p, text, style, .. } if p == page && text.is_empty() && style.flow_around.is_empty()))
+        .count();
+    // Each paragraph once, and all of them but the page's furniture (page numbers, running
+    // heads), which stays where it is when the paragraphs around it go.
+    let all = pdfcraft_edit::text_blocks(doc, *page).ok()?.len();
+    let furniture = pdfcraft_edit::text::page_furniture(doc, *page).ok()?;
+    let rest = (0..all).filter(|b| !seen.contains(b)).all(|b| furniture.contains(&b));
+    (count == taken && count > 1 && seen.iter().all(|b| *b < all) && rest).then_some((*page, count))
+}
+
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
     // value edits run afterwards (change, exit) would interleave, an exit running twice.
@@ -1377,7 +1402,25 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
+    let mut skip_until = 0;
     for (index, e) in edits.iter().enumerate() {
+        // All the paragraphs of a page emptied one after the other (Select All, then Delete) are
+        // taken off in one pass over the page: emptied one by one, each reads the page again.
+        if index < skip_until {
+            continue;
+        }
+        if let Some((page, count)) = emptied_page(doc, &edits[index..]) {
+            let blocks: Vec<usize> = edits[index..index + count]
+                .iter()
+                .filter_map(|e| if let Edit::EditTextBlock { block, .. } = e { Some(*block) } else { None })
+                .collect();
+            pdfcraft_edit::text::delete_blocks(doc, page, &blocks)?;
+            skip_until = index + count;
+            if let Some(js) = cx.js.as_mut() {
+                js.refresh_after_batch_edit(doc, e);
+            }
+            continue;
+        }
         cx.defer_reset_callbacks = script_writeback[index];
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;

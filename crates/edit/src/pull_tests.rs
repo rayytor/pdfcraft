@@ -285,3 +285,22 @@ fn the_foot_of_the_last_column_flows_to_a_blank_page() {
     assert!(!there.is_empty() && there.iter().all(|(t, _)| t.starts_with('R')), "{there:?}");
     assert!((there[0].1 - 700.0).abs() < 1.0 && !text::page_overflows(&doc, 0).unwrap(), "{there:?}");
 }
+
+/// Several paragraphs taken off a page in one pass leave the others where they stand, as emptying
+/// each of them one after the other does (what lies under them does not move up).
+#[test]
+fn delete_blocks_takes_paragraphs_off_in_one_pass_and_leaves_the_others() {
+    let content =
+        [line(700.0, "First paragraph."), line(600.0, "Second paragraph."), line(500.0, "Third paragraph."), line(400.0, "Fourth paragraph.")]
+            .join(" ");
+    let mut doc = book(&[&content]);
+    let before = rows(&doc, 0);
+    assert_eq!(before.len(), 4, "{before:?}");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let wanted: Vec<usize> =
+        blocks.iter().enumerate().filter(|(_, b)| b.text.starts_with("First") || b.text.starts_with("Third")).map(|(i, _)| i).collect();
+    assert_eq!(wanted.len(), 2);
+    text::delete_blocks(&mut doc, 0, &wanted).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rows(&doc, 0), vec![before[1].clone(), before[3].clone()]);
+}

@@ -144,6 +144,40 @@ pub(super) fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collection
     Ok(())
 }
 
+/// Takes all the text of the paragraphs `blocks` (indexes into [`text_blocks`]) off `page`, with
+/// their underlines, in one pass over the page's content: the same as emptying them one by one
+/// with [`rewrite_block`] (text after them in a text object keeps its place), without reading the
+/// page again for each. What lies under them does not move up. On an error nothing changes.
+pub fn delete_blocks(doc: &mut Document, page: usize, blocks: &[usize]) -> Result<(), EditError> {
+    let lines = text_lines(doc, page)?;
+    let all = page_blocks(doc, page, &lines);
+    let mut targets: Vec<&TextLine> = Vec::new();
+    for index in blocks {
+        let block = all.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, index + 1)))?;
+        targets.extend(block.lines.iter().filter_map(|i| lines.get(*i)));
+    }
+    targets.iter().try_for_each(|line| line.ensure_editable())?;
+    let mut dropped = coincident_ops(&lines, &targets);
+    dropped.extend(targets.iter().flat_map(|l| l.ops.iter().copied()));
+    dropped.extend(super::decor::rules_with(&lines, &dropped));
+    refuse_clipping_text(&lines, &dropped)?;
+    let p = page_dict(doc, page)?;
+    let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let mut advances = dropped_advances(doc, &ops, &res, &dropped);
+    let new_data = splice(&pieces, &ops, |i| {
+        let keep = !dropped.contains(&i);
+        let mut insert = dropped_side_effects(&ops, i, keep, None);
+        insert.extend(advances.remove(&i));
+        (insert, keep)
+    });
+    let contents = rewritten_contents(doc, &streams, new_data)?;
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
 /// [`replace_line`] with the most unique characters one generated font may hold (tests lower it).
 pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
     let text = text.replace(row_break, " ");
