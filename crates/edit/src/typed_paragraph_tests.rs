@@ -218,3 +218,17 @@ fn a_line_end_typed_in_a_tight_list_makes_a_tight_row_and_pushes_the_items_below
     assert!((two - x - 12.0).abs() < 0.1, "the new row is {} below Two", two - x);
     assert!((x - three - 12.0).abs() < 0.1, "Three is {} below the new row", x - three);
 }
+
+/// A `TJ` that jumps forward and back along its line (a link's words, drawn by operators of their
+/// own, go between its words) reads in the order the words stand on the page, not the order they
+/// were drawn in: "(see [CACHING])." and not "(see ).[CACHING]".
+#[test]
+fn a_tj_that_jumps_back_reads_in_page_order_with_the_runs_between_its_parts() {
+    let content = "BT /F1 10 Tf 1 0 0 1 50 700 Tm [(Note it \\(see ) -5220 (\\).) 5800 ([)] TJ ET \
+         BT /F1 10 Tf 1 0 0 1 101.93 700 Tm (CACHING) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 147.5 700 Tm (]) Tj ET";
+    let doc = page(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+    assert_eq!(texts, ["Note it (see [CACHING])."]);
+}

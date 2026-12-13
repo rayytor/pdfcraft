@@ -140,7 +140,7 @@ pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, text_lines};
 use lines::{page_dict, word_lines};
 #[cfg(test)]
 pub(crate) use rewrite::TEST_INSTALLED_FONTS;
-pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, replace_line, rewrite_block, with_fallback_font};
+pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, delete_blocks, replace_line, rewrite_block, with_fallback_font};
 #[cfg(test)]
 pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
 use rewrite::{coincident_ops, rewrite_block_from, rewrite_block_unchecked};

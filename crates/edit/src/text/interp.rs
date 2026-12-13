@@ -457,6 +457,8 @@ impl GsSelection {
 /// The text-showing operators of one stream with their text, font, box and baseline.
 pub(super) struct Shown {
     pub(super) op: usize,
+    /// One of the parts a `TJ` that jumps back along its line was split into ([`jump_parts`]).
+    pub(super) jumped: bool,
     pub(super) extra_ops: Vec<usize>,
     /// Encoded glyphs, not bytes or Unicode characters (a ligature can represent several).
     pub(super) glyph_count: usize,
@@ -907,6 +909,61 @@ fn gap_spaces(typewriter: bool, gap: f64, advance: f64) -> usize {
     if typewriter && advance > 0.0 { (gap / advance).round().clamp(1.0, 200.0) as usize } else { 1 }
 }
 
+/// Puts the parts of a `TJ` that jumped back along its line (see [`jump_parts`]) and the runs of
+/// other operators that stand among them on the line (a link's words, drawn between the parts) in
+/// the order they read: by where they start along the baseline.
+fn reading_order(out: &mut [Shown]) {
+    let mut i = 0;
+    while i < out.len() {
+        if !out[i].jumped {
+            i += 1;
+            continue;
+        }
+        let first = i;
+        let (dir, _, _, across) = out[first].span();
+        let size = out[first].size.abs().max(1.0);
+        let (mut least, mut most) = (f64::MAX, f64::MIN);
+        let mut end = first;
+        while end < out.len() {
+            let (d, start, stop, a) = out[end].span();
+            let part = out[end].jumped && out[end].op == out[first].op;
+            let among = (d.0 - dir.0).abs() < 1e-3 && (d.1 - dir.1).abs() < 1e-3 && (a - across).abs() < size * 0.3 && start <= most + size * 0.5;
+            if !(part || (end > first && among && out[end].state.vertical.is_none())) {
+                break;
+            }
+            least = least.min(start.min(stop));
+            most = most.max(start.max(stop));
+            end += 1;
+        }
+        out[first..end].sort_by(|a, b| a.span().1.total_cmp(&b.span().1));
+        i = end;
+    }
+}
+
+/// A TJ number this large (thousandths of an em) is a jump, not kerning or a word gap.
+const JUMP: f64 = 500.0;
+
+/// The parts of a `TJ` that takes the pen back by a jump (a number above [`JUMP`]: the text
+/// that goes into the gap is drawn by another operator), split at every jump, each with the
+/// number that came before it (the first has none). `None` for a `TJ` that does not jump back.
+fn jump_parts(op: &Op) -> Option<Vec<(Op, Option<f64>)>> {
+    if !op.is("TJ") {
+        return None;
+    }
+    let pieces = op.operands.last().and_then(Object::as_array)?;
+    if !pieces.iter().any(|p| p.as_f64().is_some_and(|n| n > JUMP)) {
+        return None;
+    }
+    let mut parts: Vec<(Vec<Object>, Option<f64>)> = vec![(Vec::new(), None)];
+    for p in pieces {
+        match p.as_f64() {
+            Some(n) if n.abs() > JUMP => parts.push((Vec::new(), Some(n))),
+            _ => parts.last_mut()?.0.push(p.clone()),
+        }
+    }
+    Some(parts.into_iter().map(|(items, n)| (Op::new("TJ", vec![Object::Array(items)]), n)).collect())
+}
+
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
     let ts = &mut *state.ts;
     let tm = &mut *state.tm;
@@ -1123,6 +1180,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     }
     out.push(Shown {
         op: i,
+        jumped: false,
         extra_ops: Vec::new(),
         glyph_count,
         // Vertical text: the TJ adjustment that undoes the run is n = -1000 y / size; the
@@ -1426,7 +1484,22 @@ pub(super) fn interpret(
                     hard_break,
                     soft_gap,
                 };
-                show_text(op, i, &mut state)?;
+                // A TJ that jumps back along its line (a link's text drawn by another operator
+                // goes between its words) shows its parts one by one, each where it stands.
+                match jump_parts(op).filter(|_| state.ts.vertical.is_none()) {
+                    Some(parts) => {
+                        let first = state.out.len();
+                        for (part, n) in &parts {
+                            if let Some(n) = n {
+                                let dx = -n / 1000.0 * state.ts.size * state.ts.scale;
+                                *state.tm = Matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0]).then(state.tm);
+                            }
+                            show_text(part, i, &mut state)?;
+                        }
+                        state.out[first..].iter_mut().for_each(|s| s.jumped = true);
+                    }
+                    None => show_text(op, i, &mut state)?,
+                }
                 // A numeric-only TJ adjustment shows no glyphs and pushes nothing: the break
                 // belongs to whichever text-showing operator comes next.
                 if out.len() > before {
@@ -1446,5 +1519,6 @@ pub(super) fn interpret(
     positioned_tracking(&mut out);
     rules.settle(&mut out);
     highlights.settle(&mut out);
+    reading_order(&mut out);
     Ok(out)
 }

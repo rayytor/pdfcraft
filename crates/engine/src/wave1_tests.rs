@@ -332,3 +332,33 @@ fn rich_authoring_showcase_saves_valid_pdf_for_pdfium_and_poppler() {
     assert!(blocks.iter().any(|b| b.text.contains("Rotated 15 degrees") && (b.rotation - 15.0).abs() < 0.5));
     assert!(!blocks.iter().any(|b| b.text.contains("Vector Outlines")));
 }
+
+/// Select All then Delete empties every paragraph of a page, one edit each, in a batch: the page's
+/// paragraphs go in one pass, the same result as emptying them one at a time, and one undo step
+/// brings them all back.
+#[test]
+fn a_batch_that_empties_every_paragraph_of_a_page_leaves_the_page_without_text() {
+    let mut s = Session::default();
+    let blank = s.create_blank(595.0, 842.0, 1).unwrap();
+    let id = s.open("empty_all.pdf", None, blank, None).unwrap();
+    for (i, y) in [700.0, 600.0, 500.0, 400.0].into_iter().enumerate() {
+        s.apply(
+            id,
+            Edit::CreateTextBlock {
+                page: 0,
+                rect: [72.0, y, 520.0, y + 40.0],
+                text: format!("Paragraph number {i} of the page."),
+                style: BlockStyle { size: Some(12.0), ..Default::default() },
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().text_block_count(0), 4);
+    let empty = |block| Edit::EditTextBlock { page: 0, block, text: String::new(), style: BlockStyle { push_below: true, ..Default::default() } };
+    s.apply(id, Edit::Batch { label: "Delete text".into(), edits: vec![empty(3), empty(2), empty(1), empty(0)] }).unwrap();
+    assert_eq!(s.get(id).unwrap().text_block_count(0), 0);
+    s.undo(id).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.text_block_count(0), 4);
+    assert_eq!(doc.text_blocks(0)[0].text, "Paragraph number 0 of the page.");
+}

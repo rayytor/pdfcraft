@@ -230,3 +230,77 @@ fn what_overflows_a_page_clipped_to_its_text_area_shows_on_the_next() {
     assert_eq!(own.0, "Second page first.");
     assert!(inks(&doc, 1, [72.0, own.1 - 1.0, 200.0, own.1 + 6.0]), "and that page's own first line, moved down, still does: {own:?}");
 }
+
+/// A column of `count` rows from y = 700 down, 12 apart, at `x`; each row says which it is.
+fn column(x: u32, name: &str, count: usize) -> String {
+    let mut out = format!("BT /T1 10 Tf 12 TL {x} 700 Td ");
+    for i in 0..count {
+        out.push_str(&format!("({name} r{i:02}) Tj T* "));
+    }
+    out + "ET"
+}
+
+fn every_row(doc: &Document, pages: usize) -> Vec<String> {
+    let mut all: Vec<String> = (0..pages).flat_map(|p| rows(doc, p).into_iter().map(|(t, _)| t)).collect();
+    all.sort();
+    all
+}
+
+/// Text that no longer fits at the foot of a column flows to the top of the next column, and
+/// what no longer fits at the foot of the right column to the top of the next page's left
+/// column, page after page, until it fits; nothing is lost and nothing stays below the others.
+#[test]
+fn the_foot_of_a_column_flows_to_the_next_column_and_the_next_page() {
+    let full = |p: usize| format!("{} {}", column(50, &format!("L{p}"), 51), column(320, &format!("R{p}"), 51));
+    let first = format!("{} {}", column(50, "L0", 56), column(320, "R0", 51));
+    let last = format!("{} {}", column(50, "L3", 8), column(320, "R3", 8));
+    let mut doc = book(&[&first, &full(1), &full(2), &last]);
+    let before = every_row(&doc, 4);
+    assert!(text::page_overflows(&doc, 0).unwrap());
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(every_row(&doc, 4), before, "text was lost or made up");
+    for page in 0..3 {
+        assert!(!text::page_overflows(&doc, page).unwrap(), "page {page} still overflows");
+        for (t, y) in rows(&doc, page) {
+            assert!(y > 90.0, "{t} is at {y} on page {page}");
+        }
+    }
+    // The foot of page 1's left column is now the top of its right column.
+    let top_right: Vec<String> = rows(&doc, 0).into_iter().filter(|(t, _)| t.starts_with('L')).map(|(t, _)| t).collect();
+    assert!(top_right.len() > 51, "{top_right:?}");
+}
+
+/// A last page whose columns overflow flows on to a blank page made for it (the first column of
+/// the page, from where this page's first column begins).
+#[test]
+fn the_foot_of_the_last_column_flows_to_a_blank_page() {
+    let first = format!("{} {}", column(50, "L0", 62), column(320, "R0", 51));
+    let mut doc = book(&[&first, ""]);
+    let before = every_row(&doc, 2);
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(every_row(&doc, 2), before);
+    let there = rows(&doc, 1);
+    assert!(!there.is_empty() && there.iter().all(|(t, _)| t.starts_with('R')), "{there:?}");
+    assert!((there[0].1 - 700.0).abs() < 1.0 && !text::page_overflows(&doc, 0).unwrap(), "{there:?}");
+}
+
+/// Several paragraphs taken off a page in one pass leave the others where they stand, as emptying
+/// each of them one after the other does (what lies under them does not move up).
+#[test]
+fn delete_blocks_takes_paragraphs_off_in_one_pass_and_leaves_the_others() {
+    let content =
+        [line(700.0, "First paragraph."), line(600.0, "Second paragraph."), line(500.0, "Third paragraph."), line(400.0, "Fourth paragraph.")]
+            .join(" ");
+    let mut doc = book(&[&content]);
+    let before = rows(&doc, 0);
+    assert_eq!(before.len(), 4, "{before:?}");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let wanted: Vec<usize> =
+        blocks.iter().enumerate().filter(|(_, b)| b.text.starts_with("First") || b.text.starts_with("Third")).map(|(i, _)| i).collect();
+    assert_eq!(wanted.len(), 2);
+    text::delete_blocks(&mut doc, 0, &wanted).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rows(&doc, 0), vec![before[1].clone(), before[3].clone()]);
+}
