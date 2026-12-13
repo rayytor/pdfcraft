@@ -143,7 +143,7 @@ pub(crate) use rewrite::TEST_INSTALLED_FONTS;
 pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, delete_blocks, replace_line, rewrite_block, with_fallback_font};
 #[cfg(test)]
 pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
-use rewrite::{blank_marker_ops, coincident_ops, rewrite_block_from, rewrite_block_unchecked};
+use rewrite::{blank_marker, blank_marker_ops, coincident_ops, rewrite_block_from, rewrite_block_unchecked};
 pub(crate) use rewrite::{installed_fonts, note_substitute, preferred_fallback_font, set_standard_font};
 pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks, translate_shows};
 
@@ -226,6 +226,9 @@ pub struct TextLine {
     /// typed on purpose, which the paragraph's text ends with when it is read back. Never
     /// guessed from the gap to the next paragraph.
     blank_after: usize,
+    /// The last of those empty rows hangs: its caret stands where the item's text starts (the
+    /// marker of an item with no bullet or number any more, Dokuman).
+    blank_hang: bool,
     /// Its width in user space as its glyphs and text state lay it out, without its TJ kerning
     /// (the sum of its runs' [`interp::Shown::natural`] and the gaps between them). `None` when
     /// a run's can't be told.
@@ -346,6 +349,7 @@ mod tests {
 
     fn block(text: &str, rect: [f64; 4]) -> TextBlock {
         TextBlock {
+            blank_hang: false,
             text: text.into(),
             rect,
             base_font: String::new(),

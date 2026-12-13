@@ -98,11 +98,14 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
-    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, ..style.clone() } == BlockStyle::default();
+    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, ..style.clone() }
+        == BlockStyle::default();
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');
-    let ends_differ = |t: &str| super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_unseen(&source) > 0;
+    let hang_differs = |t: &str| style.blank_hang.is_some_and(|hang| (hang && super::editor::end_rows(t) > 0.5) != source.blank_hang);
+    let ends_differ =
+        |t: &str| super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_unseen(&source) > 0 || hang_differs(t);
     if let Some(t) = text.filter(|t| upright && same && unchanged(t))
         && breaks_only(t)
         && breaks_only(&source.editor_text)
@@ -117,7 +120,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         // The rows are the paragraph's own from now on: the page says so when it is read again.
         let now = text_blocks(doc, page)?;
         if let Some(moved) = BlockKey::of(&source).find(&now, block) {
-            super::rewrite::set_blank_rows(doc, page, &now[moved], super::editor::end_rows(t) as usize)?;
+            super::rewrite::set_blank_rows(doc, page, &now[moved], super::editor::end_rows(t) as usize, style.blank_hang)?;
         }
         return Ok(LineEdit::default());
     }

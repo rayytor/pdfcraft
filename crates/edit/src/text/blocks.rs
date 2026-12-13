@@ -34,6 +34,10 @@ pub struct TextBlock {
     /// pixels show the words. A rewrite draws the new text visibly, on top of the page when
     /// the scan is drawn after it (see [`BlockStyle::cover`]).
     pub invisible: bool,
+    /// Its last empty row (its text ends with line ends) hangs: it stands where the text of a list
+    /// item does, a bullet or number's width in from the paragraph's left edge, as an item whose
+    /// marker was taken away (Dokuman). See [`BlockStyle::blank_hang`].
+    pub blank_hang: bool,
 }
 
 impl BlockStyle {
@@ -758,6 +762,11 @@ pub struct BlockStyle {
     /// ends with (it is read with the empty rows a rewrite wrote after it) are not counted again:
     /// see [`BlockStyle::rows_unseen`].
     pub rows_made: usize,
+    /// The last of the empty rows the paragraph's text ends with hangs, or no longer does (Dokuman;
+    /// `None`: as the page has it): a list item whose bullet or number was taken away, its text
+    /// to be typed in line with the other items' text. Written with the empty row (`/PCBlank`),
+    /// read back as [`TextBlock::blank_hang`]. Not a change of formatting.
+    pub blank_hang: Option<bool>,
     /// The gap that goes between the paragraphs a line end typed into the paragraph makes of it,
     /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so
     /// that every step of one edit uses the same). Not a change of formatting.

@@ -641,6 +641,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
             l.blank_after = l.blank_after.saturating_add(s.blank_after);
+            l.blank_hang |= s.blank_hang;
             l.clips |= s.state.render_mode >= 4;
             if l.unreadable_mode.is_none() {
                 l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
@@ -675,6 +676,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
                 blank_after: s.blank_after,
+                blank_hang: s.blank_hang,
                 natural: s.natural,
                 mixed_fonts: false,
                 rules: s.rules.clone(),
@@ -795,6 +797,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.visual_order |= s.visual_order;
         l.actual_text |= s.actual_text;
         l.blank_after = l.blank_after.saturating_add(s.blank_after);
+        l.blank_hang |= s.blank_hang;
         l.clips |= s.state.render_mode >= 4;
         if l.unreadable_mode.is_none() {
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
@@ -828,6 +831,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
             blank_after: s.blank_after,
+            blank_hang: s.blank_hang,
             natural: s.natural,
             mixed_fonts: false,
             rules: s.rules.clone(),

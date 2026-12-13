@@ -133,3 +133,61 @@ fn a_wrapped_paragraph_that_ends_with_an_empty_row_keeps_its_wraps_when_edited()
     assert!(after[0].rect[2] <= first.rect[2] + 1.0, "wrapped as before: {:?} against {:?}", after[0].rect, first.rect);
     assert!(after[0].rows.len() >= 4, "{} rows", after[0].rows.len());
 }
+
+fn hangs(doc: &Document) -> Vec<bool> {
+    text::text_blocks(doc, 0).unwrap().iter().map(|b| b.blank_hang).collect()
+}
+
+/// An empty row can hang: the row an item's bullet was taken from, which its text is typed in line
+/// with the other items' text on. The page remembers it, a step that says nothing about it keeps
+/// it, and one that says so takes it away without moving anything.
+#[test]
+fn an_empty_row_that_hangs_is_read_back_as_hanging_until_it_is_told_not_to() {
+    let mut doc = written();
+    let third = baseline(&doc, "Third");
+    assert_eq!(hangs(&doc), [false, false]);
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    // Only the hang changes: the text is the same, and nothing moves.
+    let hung = BlockStyle { blank_hang: Some(true), ..push.clone() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &hung).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n", "Third"]);
+    assert_eq!(hangs(&doc), [true, false]);
+    assert!((baseline(&doc, "Third") - third).abs() < 0.05);
+    // A step that says nothing keeps it, however it is written again.
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &push).unwrap();
+    assert_eq!(hangs(&doc), [true, false]);
+    let unhung = BlockStyle { blank_hang: Some(false), ..push.clone() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &unhung).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n", "Third"]);
+    assert_eq!(hangs(&doc), [false, false]);
+    assert!((baseline(&doc, "Third") - third).abs() < 0.05);
+    // An empty row made hanging at once, and text typed on it: nothing hangs any more.
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha"), &push).unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &hung).unwrap();
+    assert_eq!(hangs(&doc), [true, false]);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\nMID"), &hung).unwrap();
+    assert_eq!(hangs(&doc), [false, false]);
+}
+
+/// Several empty rows: only the last one hangs, and the rows stay as many as they were.
+#[test]
+fn only_the_last_of_several_empty_rows_hangs() {
+    let mut doc = page(SRC);
+    let hung = BlockStyle { blank_hang: Some(true), ..typed() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n\n"), &hung).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n\n"]);
+    assert_eq!(hangs(&doc), [true]);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n"]);
+}
+
+/// Lines typed as paragraphs of their own, the last followed by an empty row that hangs: the row
+/// belongs to the last paragraph.
+#[test]
+fn an_empty_row_that_hangs_after_typed_paragraphs_belongs_to_the_last_one() {
+    let mut doc = page(SRC);
+    let hung = BlockStyle { blank_hang: Some(true), ..typed() };
+    text::rewrite_block(&mut doc, 0, 0, Some("• One\n• Two\n"), &hung).unwrap();
+    assert_eq!(texts(&doc), ["• One", "• Two\n"]);
+    assert_eq!(hangs(&doc), [false, true]);
+}

@@ -2864,9 +2864,9 @@ fn blank_between(rows: &[Vec<StyledChar>], at: usize) -> bool {
 
 /// `count` empty rows typed after the row just drawn: nothing is drawn, and a marker each says
 /// the room is a row of its own, which reads back as the end of the paragraph above it.
-fn push_blank_rows(block_ops: &mut Vec<Op>, count: usize) {
-    for _ in 0..count {
-        block_ops.extend([Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])]);
+fn push_blank_rows(block_ops: &mut Vec<Op>, count: usize, hang: bool) {
+    for n in 0..count {
+        block_ops.extend(crate::text::blank_marker(hang && n + 1 == count));
     }
 }
 
@@ -3780,7 +3780,7 @@ pub(crate) fn rewrite_styled_block(
         if !row.is_empty() && row_index > 0 {
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index, paragraphs && marked);
         }
-        push_blank_rows(&mut block_ops, usize::from(paragraphs && marked && blank_between(&rows, row_index)));
+        push_blank_rows(&mut block_ops, usize::from(paragraphs && marked && blank_between(&rows, row_index)), false);
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
@@ -3963,7 +3963,7 @@ pub(crate) fn rewrite_styled_block(
         let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
         baseline -= row_step(style, anchor.size, leads[row_index], step_growth(&growths, &sizes, leads[row_index], row_index)) + extra_after;
     }
-    push_blank_rows(&mut block_ops, trailing_blank_rows(&rows, &kept, draft));
+    push_blank_rows(&mut block_ops, trailing_blank_rows(&rows, &kept, draft), style.blank_hang.unwrap_or(block.blank_hang));
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
     let on_top = crate::lift_on_top(over, &mut block_ops);

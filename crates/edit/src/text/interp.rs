@@ -513,6 +513,8 @@ pub(super) struct Shown {
     pub(super) soft_gap: usize,
     /// Empty rows a rewrite wrote after this run (`/PCBlank`).
     pub(super) blank_after: usize,
+    /// One of those marked `/Hang 1`: see [`TextLine::blank_hang`].
+    pub(super) blank_hang: bool,
     /// The operators of the underlines and strikethrough lines that are this run's, and whether it
     /// has each (see [`super::decor`]).
     pub(super) rules: Vec<usize>,
@@ -1229,6 +1231,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,
         blank_after: 0,
+        blank_hang: false,
         rules: Vec::new(),
         highlight: None,
         underline: false,
@@ -1241,10 +1244,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
 
 /// A `/PCBlank` marker: an empty row a rewrite wrote after the text shown before it. Charged to
 /// the page's text budget, as it later becomes a line end in the paragraph.
-fn note_blank_row(carry: &mut Carry, out: &mut [Shown]) -> Result<(), EditError> {
+fn note_blank_row(carry: &mut Carry, out: &mut [Shown], hang: bool) -> Result<(), EditError> {
     carry.text_left = carry.text_left.checked_sub(1).ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
     if let Some(last) = out.iter_mut().rev().find(|s| s.glyph_count > 0 || s.actual_text) {
         last.blank_after = last.blank_after.saturating_add(1);
+        last.blank_hang |= hang;
     }
     Ok(())
 }
@@ -1362,7 +1366,8 @@ pub(super) fn interpret(
                     hard_break = true;
                     soft_break = false;
                 } else if op.name(0) == Some(b"PCBlank") {
-                    note_blank_row(carry, &mut out)?;
+                    let hang = op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"Hang")).and_then(Object::as_int) == Some(1);
+                    note_blank_row(carry, &mut out, hang)?;
                 }
                 marked.begin(doc, op, i, logical_text, out.len());
             }
