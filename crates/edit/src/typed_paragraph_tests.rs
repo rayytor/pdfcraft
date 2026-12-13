@@ -244,3 +244,25 @@ fn a_row_indented_by_number_only_skips_moves_with_its_paragraph() {
     text::translate_blocks(&mut doc, 0, &[below], [0.0, -12.0]).unwrap();
     assert!((start - y(&doc) - 12.0).abs() < 0.1, "moved by {}", start - y(&doc));
 }
+
+/// A numbered listing is as wide as the column it stands in, not as its longest line: a letter
+/// typed at the end of that line does not wrap it (the caption under it shows the column).
+#[test]
+fn a_letter_typed_at_the_end_of_a_listings_longest_line_does_not_wrap() {
+    let mut doc = page(
+        "BT /F1 10 Tf 1 0 0 1 72 712 Tm (2) Tj 1 0 0 1 82 712 Tm (if \\(!primes[i]\\)) Tj 1 0 0 1 72 700 Tm (3) Tj 1 0 0 1 90 700 Tm (continue;) Tj \
+         1 0 0 1 72 688 Tm (4) Tj 1 0 0 1 82 688 Tm (for \\(var k = i + i; i < 100; k += i\\)) Tj \
+         1 0 0 1 72 676 Tm (5) Tj 1 0 0 1 90 676 Tm (primes[k] = false;) Tj 1 0 0 1 72 664 Tm (6) Tj 1 0 0 1 82 664 Tm (}) Tj ET \
+         BT /F1 10 Tf 12 TL 72 630 Td (Figure 1. Sample program: sieve of Eratosthenes. primes is initialized to an array of) Tj T* \
+         (100 false values on entry to this code snippet, which is the caption of the listing above it.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let listing = blocks.iter().position(|b| b.reflow_text.contains("primes[k]")).unwrap();
+    let rows = blocks[listing].rows.len();
+    let text = blocks[listing].editor_text.replacen("k += i)", "k += i)XY", 1);
+    rewrite_block(&mut doc, 0, listing, Some(&text), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let after = blocks.iter().position(|b| b.reflow_text.contains("primes[k]")).unwrap();
+    assert_eq!(blocks[after].rows.len(), rows, "{:?}", blocks[after].reflow_text);
+    assert!(blocks[after].reflow_text.contains("k += i)XY\n5"), "{:?}", blocks[after].reflow_text);
+}

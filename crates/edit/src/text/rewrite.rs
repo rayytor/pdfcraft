@@ -1349,6 +1349,37 @@ fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
         .map(|(_, edges)| edges)
 }
 
+/// The width a numbered listing (paragraph `at`: rows that open with 1, 2, 3 ...) has to type on in:
+/// from its left edge to the right edge of the nearest paragraph of several rows that holds it
+/// (the caption under a figure), where there is one.
+fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
+    let this = blocks.get(at)?;
+    if this.rows.len() < 3 || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let numbers: Vec<u64> = this.reflow_text.lines().filter_map(|row| row.split_whitespace().next()?.parse().ok()).collect();
+    let counted = numbers.len() >= 3 && numbers.windows(2).all(|w| w[1] == w[0] + 1) && numbers.len() * 2 >= this.rows.len();
+    if !counted {
+        return None;
+    }
+    let size = this.size.max(1.0);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != at
+                && b.rows.len() >= 2
+                && !b.invisible
+                && b.rotation.abs() < 0.01
+                && b.rect[0] <= this.rect[0] + 1.0
+                && this.rect[0] - b.rect[0] <= size * 8.0
+                && b.rect[2] >= this.rect[2] + 1.0
+        })
+        .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), b.rect[2] - this.rect[0]))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, width)| width)
+}
+
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
 /// (user space): the one the page has between its paragraphs of the same size, above or below
 /// this one (the least of them). `None` when no line end was added, a gap was asked for, or the
@@ -1466,6 +1497,22 @@ pub(crate) fn rewrite_block_from(
         Some(edges) => {
             edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
             &edged
+        }
+        None => style,
+    };
+    // A numbered listing has no right edge of its own but its longest line: a letter typed at the
+    // end of that line would wrap it. It has the room of the column it stands in.
+    let listed;
+    let style = match listing_width(&blocks, block).filter(|_| {
+        style.width.is_none()
+            && style.offset.is_none()
+            && style.indent.is_none()
+            && style.align.is_none()
+            && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
+    }) {
+        Some(width) => {
+            listed = BlockStyle { width: Some(width), ..style.clone() };
+            &listed
         }
         None => style,
     };
