@@ -2846,6 +2846,29 @@ fn push_whole_paragraph_marker(block_ops: &mut Vec<Op>, marked: bool, op: &str) 
     block_ops.push(Op::new(op, operands));
 }
 
+/// How many empty rows the draft ends with after a row with letters that is rewritten (not
+/// kept as the source had it). The last empty row has no row of its own in `rows`: it is the
+/// draft's last line end.
+fn trailing_blank_rows(rows: &[Vec<StyledChar>], kept: &[bool], draft: &str) -> usize {
+    match rows.iter().rposition(|r| !r.is_empty()) {
+        Some(last) if !kept.get(last).copied().unwrap_or(false) => draft[draft.trim_end().len()..].matches('\n').count(),
+        _ => 0,
+    }
+}
+
+/// Whether the empty row `at` of `rows` has a row with letters before it and after it.
+fn blank_between(rows: &[Vec<StyledChar>], at: usize) -> bool {
+    rows.get(at).is_some_and(Vec::is_empty) && at > 0 && rows.iter().take(at).any(|r| !r.is_empty()) && rows.iter().skip(at).any(|r| !r.is_empty())
+}
+
+/// `count` empty rows typed after the row just drawn: nothing is drawn, and a marker each says
+/// the room is a row of its own, which reads back as the end of the paragraph above it.
+fn push_blank_rows(block_ops: &mut Vec<Op>, count: usize) {
+    for _ in 0..count {
+        block_ops.extend([Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])]);
+    }
+}
+
 /// An empty marker between two rows of one rewrite. `/PCHard` is a newline that was already in
 /// the text. `/PCSoft` is a wrap and rejoins when the box widens, with `/N` the exact number of
 /// separator characters it consumed (0 for a Chinese, Japanese or Thai word split), so a rejoin restores
@@ -3650,7 +3673,10 @@ pub(crate) fn rewrite_styled_block(
     // A list item's rows are set in where the marker puts them, not where the source had them.
     exact.iter_mut().skip(rows_set_by_marker(hung)).for_each(|e| *e = None);
     let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
-    let RewriteAnchor { lead, drop, start, split } = anchor;
+    let RewriteAnchor { lead, mut drop, start, split } = anchor;
+    // The empty rows a rewrite wrote after the paragraph go with it: the new text says which stay.
+    let markers = crate::text::blank_marker_ops(&ops, &drop);
+    drop.extend(markers);
     let o = &lead.origin;
     // What is in force where the rewrite is drawn, and what the text after it expects.
     let after = if split { &o.state } else { &o.bt_state };
@@ -3727,6 +3753,7 @@ pub(crate) fn rewrite_styled_block(
         if !row.is_empty() && row_index > 0 {
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index, paragraphs && marked);
         }
+        push_blank_rows(&mut block_ops, usize::from(paragraphs && marked && blank_between(&rows, row_index)));
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
@@ -3904,6 +3931,7 @@ pub(crate) fn rewrite_styled_block(
         let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
         baseline -= row_step(style, anchor.size, leads[row_index], step_growth(&growths, &sizes, leads[row_index], row_index)) + extra_after;
     }
+    push_blank_rows(&mut block_ops, trailing_blank_rows(&rows, &kept, draft));
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
     let on_top = crate::lift_on_top(over, &mut block_ops);

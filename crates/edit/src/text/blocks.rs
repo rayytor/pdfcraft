@@ -36,6 +36,14 @@ pub struct TextBlock {
     pub invisible: bool,
 }
 
+impl BlockStyle {
+    /// How many of [`BlockStyle::rows_made`] the page does not show as empty rows at the end of
+    /// `source`: the rest are in its text already, and its own room.
+    pub(crate) fn rows_unseen(&self, source: &TextBlock) -> usize {
+        self.rows_made.saturating_sub(source.editor_text[source.editor_text.trim_end().len()..].matches('\n').count())
+    }
+}
+
 impl TextBlock {
     /// The one size a rewrite and the editor set an OCR phrase in, in place of each word's own
     /// (#3313): the block's size, which for invisible text is its words' median. `None` for
@@ -746,7 +754,9 @@ pub struct BlockStyle {
     pub list_item: bool,
     /// Empty rows typed at the paragraph's end that already have their room under it: typed
     /// before what lay under it moved between pages, and typed again after (Dokuman). Its growth
-    /// is measured past them. Not a change of formatting.
+    /// is measured past them. Not a change of formatting. Rows the paragraph's own text already
+    /// ends with (it is read with the empty rows a rewrite wrote after it) are not counted again:
+    /// see [`BlockStyle::rows_unseen`].
     pub rows_made: usize,
     /// The gap that goes between the paragraphs a line end typed into the paragraph makes of it,
     /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so

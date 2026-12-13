@@ -319,6 +319,57 @@ fn font_size_before(ops: &[Op], at: usize) -> Option<f64> {
 /// (within the tolerance that joins showing operators onto one line). A neighbouring line can
 /// share box area when the leading is tighter than the font's ascent plus descent; its baseline
 /// is farther away, so it stays.
+/// The operators of the `/PCBlank` markers (empty rows a rewrite wrote) that stand right after
+/// each of the operators `of`: they belong to the text shown there.
+pub(crate) fn blank_marker_ops(ops: &[Op], of: &std::collections::HashSet<usize>) -> Vec<usize> {
+    let mut found = Vec::new();
+    for &op in of {
+        let mut at = op.saturating_add(1);
+        // Past what closes the text object, the graphics state and the paragraph's own marker.
+        while let Some(o) = ops.get(at) {
+            if o.is("BMC") && o.name(0) == Some(b"PCBlank") && ops.get(at.saturating_add(1)).is_some_and(|n| n.is("EMC")) {
+                found.extend([at, at.saturating_add(1)]);
+                at = at.saturating_add(2);
+            } else if matches!(o.op.as_slice(), b"ET" | b"Q" | b"EMC") {
+                at = at.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Gives paragraph `block` of `page` exactly `rows` empty rows after its last row, as markers
+/// in its text object (nothing is drawn): the page's text is read back with them
+/// ([`TextLine::blank_after`]). For an edit that only added or took away line ends at the
+/// paragraph's end and so leaves its letters as they are.
+pub(crate) fn set_blank_rows(doc: &mut Document, page: usize, source: &TextBlock, rows: usize) -> Result<(), EditError> {
+    let lines = text_lines(doc, page)?;
+    let Some(last) = source.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).max() else {
+        return Ok(());
+    };
+    let p = page_dict(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let old = blank_marker_ops(&ops, &std::iter::once(last).collect());
+    let after = last.saturating_add(1);
+    if old.len() == rows.saturating_mul(2) || ops.get(after).is_none() {
+        return Ok(());
+    }
+    let marker = || [Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])];
+    let new_data = splice(&pieces, &ops, |i| {
+        let insert = if i == after { (0..rows).flat_map(|_| marker()).collect() } else { Vec::new() };
+        (insert, !old.contains(&i))
+    });
+    let contents = rewritten_contents(doc, &streams, new_data)?;
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    Ok(())
+}
+
 pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::collections::HashSet<usize> {
     let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
     let mut drop = std::collections::HashSet::new();
@@ -384,11 +435,21 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
         style
     };
     let mut work = doc.clone();
+    let was = text.and_then(|_| super::text_blocks(doc, page).ok()?.get(block).map(|b| b.rect));
     let edit = if style.push_below {
         super::push::rewrite_pushing(&mut work, page, block, text, style)?
     } else {
         rewrite_block_unchecked(&mut work, page, block, text, style)?
     };
+    // The empty rows the paragraph now ends with are the ones the text ends with (a row kept as
+    // it was keeps its old markers).
+    if let (Some(t), Some(rect)) = (text, was) {
+        let now = super::text_blocks(&work, page)?;
+        let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        if let Some(found) = super::block_overlapping(&now, rect).and_then(|i| now.get(i)).filter(|b| letters(&b.editor_text) == letters(t)) {
+            set_blank_rows(&mut work, page, found, t[t.trim_end().len()..].matches('\n').count())?;
+        }
+    }
     if let Some(check) = check {
         check.after(&work, page)?;
     }
@@ -1000,6 +1061,10 @@ struct LineCursor {
     y: f64,
     tw_set: f64,
     shown_font: String,
+    /// Whether a row with letters was written before: an empty row after one is marked.
+    drawn: bool,
+    /// The last line with letters: the empty rows after it are marked once, at the end.
+    text_until: usize,
 }
 
 impl LineWriter<'_> {
@@ -1069,6 +1134,12 @@ impl LineWriter<'_> {
             cursor.y -= step_y;
             cursor.x = dx;
             if body.is_empty() {
+                // An empty row, as typed (Dokuman): nothing is drawn, and a marker says the room
+                // is a row of its own, which reads back as the end of the paragraph above it.
+                // Not after nothing: there is no paragraph for it to end.
+                if cursor.drawn && index < cursor.text_until {
+                    ops.extend([Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])]);
+                }
                 return Ok((dx, dx, cursor.y));
             }
             ops.extend([Op::new("ET", vec![]), Op::new("EMC", vec![]), Op::new("BMC", vec![Object::name("P")]), Op::new("BT", vec![])]);
@@ -1123,6 +1194,7 @@ impl LineWriter<'_> {
             }
         }
         mark_script(ops, shows, self.script);
+        cursor.drawn = true;
         // Underlined/struck to the line's last word, over its stretched gaps.
         let w = (visible + justify_tw * interior as f64 * self.scale * self.k) / self.k;
         Ok((dx, dx + w, cursor.y))
@@ -1162,7 +1234,9 @@ impl LineWriter<'_> {
     /// Writes every wrapped line, returning their underlines.
     fn write_all(&self, wrapped: &[(String, bool, usize)], cursor: &mut LineCursor, ops: &mut Vec<Op>) -> Result<Vec<(f64, f64, f64)>, EditError> {
         let mut row = 0usize;
-        wrapped
+        let text_until = wrapped.iter().rposition(|(line, ..)| !line.trim().is_empty());
+        cursor.text_until = text_until.unwrap_or(0);
+        let spans = wrapped
             .iter()
             .enumerate()
             .map(|(i, (line, soft, gap))| {
@@ -1171,7 +1245,15 @@ impl LineWriter<'_> {
                 }
                 self.write_line(i, line, (row, *soft, *gap), i + 1 == wrapped.len(), cursor, ops)
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        // The empty rows typed at the end, as one marker each: drawn as nothing, but rows of the
+        // paragraph when it is read again.
+        if let Some(last) = text_until {
+            for _ in wrapped.iter().skip(last.saturating_add(1)) {
+                ops.extend([Op::new("BMC", vec![Object::name("PCBlank")]), Op::new("EMC", vec![])]);
+            }
+        }
+        Ok(spans)
     }
 }
 
@@ -1224,7 +1306,7 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
     let mut state = plan.state.clone();
     state.word_spacing = 0.0;
     // The font the next run is shown in: the one the BT sets, until a run of another fallback subset.
-    let mut cursor = LineCursor { x: 0.0, y: 0.0, tw_set: 0.0, shown_font: show_font.clone() };
+    let mut cursor = LineCursor { x: 0.0, y: 0.0, tw_set: 0.0, shown_font: show_font.clone(), drawn: false, text_until: 0 };
     state.font = Some((show_font, plan.size));
     if let Some([r, g, bl]) = plan.style.color {
         state.fill = vec![Op::new("rg", vec![n(r), n(g), n(bl)])];
@@ -1638,6 +1720,9 @@ pub(crate) fn rewrite_block_from(
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
+    // The empty rows a rewrite wrote after the paragraph go with it: the new text says which stay.
+    let markers = blank_marker_ops(&ops, &dropped);
+    dropped.extend(markers);
     let text = paragraph_text(text.unwrap_or(&b.text));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");

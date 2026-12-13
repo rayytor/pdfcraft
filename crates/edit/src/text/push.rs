@@ -76,7 +76,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     }
     // The room made for empty rows at its end is the paragraph's own, not a gap below it to give up.
     let mut rect = source.rect;
-    rect[1] -= style.rows_made as f64 * row;
+    rect[1] -= (style.rows_unseen(&source) as f64 + super::editor::end_rows(&source.editor_text)) * row;
     // A centred title belongs to the whole width between the page's margins, not to the narrow
     // box its words fill: all that lies under it, to the left and right of that box too, moves
     // with it (a short row at the left margin was left behind, under the next row).
@@ -98,17 +98,22 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');
-    let ends_differ = |t: &str| super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_made > 0;
+    let ends_differ = |t: &str| super::editor::end_rows(t) != super::editor::end_rows(&source.editor_text) || style.rows_unseen(&source) > 0;
     if let Some(t) = text.filter(|t| upright && same && unchanged(t))
         && breaks_only(t)
         && breaks_only(&source.editor_text)
         && ends_differ(t)
     {
-        let rows = super::editor::end_rows(t) - super::editor::end_rows(&source.editor_text) - style.rows_made as f64;
+        let rows = super::editor::end_rows(t) - super::editor::end_rows(&source.editor_text) - style.rows_unseen(&source) as f64;
         let step = super::editor::source_row_step(&super::text_lines(doc, page)?, &source).unwrap_or(shape.row);
         if rows.abs() > 0.5 {
             let change = if rows > 0.0 { Move::Down(rows * step) } else { Move::Up(-rows * step) };
             move_below(doc, page, &blocks, Some(block), &shape, change)?;
+        }
+        // The rows are the paragraph's own from now on: the page says so when it is read again.
+        let now = text_blocks(doc, page)?;
+        if let Some(moved) = BlockKey::of(&source).find(&now, block) {
+            super::rewrite::set_blank_rows(doc, page, &now[moved], super::editor::end_rows(t) as usize)?;
         }
         return Ok(LineEdit::default());
     }
