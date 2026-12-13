@@ -767,6 +767,9 @@ pub(crate) fn gap_widening(needed: f64, most: f64, em: f64, loose: f64) -> f64 {
 /// How far they may shrink, in ems: a row the source set tighter than its spaces (TeX shrinks
 /// word gaps to fit a row) still reaches no further than the edge.
 const MAX_GAP_SHRINK: f64 = 0.12;
+/// How far a justified row's word gaps may shrink to keep a word in the row that is a little too
+/// wide for it, in ems: a quarter of a usual space.
+const WORD_KEEPING_SHRINK: f64 = 0.0625;
 /// The least a shrunk word gap keeps, in ems: a little over what text extraction reads as a space
 /// (`WORD_GAP`, 0.15 em).
 const MIN_GAP: f64 = 0.17;
@@ -1303,6 +1306,9 @@ struct WrapGlyphs<H, R> {
     rides: R,
     /// The room between the page's margins: a word wider than that breaks at the margin.
     limit: f64,
+    /// How much narrower each word gap of a row may be drawn to keep a word in it that is only a
+    /// little too wide for the row (a justified paragraph; user space). 0 when gaps keep their width.
+    squeeze: f64,
 }
 
 /// Where the word that holds `chars[end - 1]` goes on to when a mark over its last letter
@@ -1320,8 +1326,8 @@ fn wrap_styled_rows(
     source: &SourceWraps,
     glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
-    let WrapGlyphs { hyphen, rides, limit } = glyphs;
-    let limit = *limit;
+    let WrapGlyphs { hyphen, rides, limit, squeeze } = glyphs;
+    let (limit, squeeze) = (*limit, *squeeze);
     let break_before = styled_break_before(chars);
     // The last source row start before the edit: until there, rows break only where the source's did.
     // Also one at the edit when the draft adds nothing there (it left out only the line break
@@ -1398,7 +1404,10 @@ fn wrap_styled_rows(
         let kept_wrap = source_break(at, following);
         // Text before the edit, on the row the edit starts in, is the source's own row: it fit
         // there however its widths measure now (a bullet's symbol font measured wider).
-        let overflows = row_width + word_width > width(rows.len(), !next_soft, draft_line) + 0.5;
+        // A word that is too wide by no more than the row's word gaps can give stays in the row
+        // (as a word processor squeezes the spaces of a justified row a little).
+        let gaps = if squeeze > 0.0 { row.iter().skip_while(|c| c.0 == ' ').filter(|c| c.0 == ' ').count() } else { 0 };
+        let overflows = row_width + word_width > width(rows.len(), !next_soft, draft_line) + 0.5 + squeeze * gaps as f64;
         let too_wide = at >= locked && end > source.before && !following && overflows;
         // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
         let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
@@ -2144,6 +2153,20 @@ fn row_start(block: &TextBlock, lines: &[TextLine], source: &[usize], typed: &[u
         (_, Some(start)) => Some(start),
         (spaces, None) => row_visible_left(source, lines).map(|x| x - width * (spaces.min(lead) as f64 / lead.max(1) as f64)),
     }
+}
+
+/// How much narrower each word gap of a row may be drawn to keep a word in it (user space, for
+/// letters `em` high): up to `shrink` ems, and [`WORD_KEEPING_SHRINK`], in a paragraph that is
+/// justified (`kept`) or asked to be; nothing where a run is shaped, whose spaces keep their places.
+fn word_keeping_squeeze(kept: bool, style: &BlockStyle, draft: &str, em: f64, shrink: f64) -> f64 {
+    let justifies = kept || style.align == Some(crate::added::Align::Justify);
+    if justifies && !pdfcraft_fonts::source_shaping::required(draft) { em * shrink.min(WORD_KEEPING_SHRINK) } else { 0.0 }
+}
+
+/// Whether a row that ends at `end` kept a word by squeezing its gaps (`squeeze`, see
+/// [`word_keeping_squeeze`]) and so reaches past `edge`.
+fn squeezed_past(squeeze: f64, edge: f64, end: f64) -> bool {
+    squeeze > 0.0 && end > edge + 0.5
 }
 
 /// The source's rows as ranges of the paragraph's editor text, if they are the block's rows.
@@ -3822,6 +3845,9 @@ pub(crate) fn rewrite_styled_block(
                 && r.script.is_none()
         });
     let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
+    // A justified row keeps a word that is a little too wide for it by drawing its word gaps
+    // narrower (not where a run is shaped, whose spaces keep their places).
+    let squeeze = word_keeping_squeeze(auto_justified.is_some(), style, draft, first.size.abs(), shrink);
     let hyphen = |c: &StyledChar| metrics.get(&c.2).filter(|m| m.encode("-").is_some()).map(|_| c.2.clone());
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, row_full) = wrap_flowing(
         &chars,
@@ -3830,7 +3856,7 @@ pub(crate) fn rewrite_styled_block(
         unflowed_width,
         measure,
         &source_wraps,
-        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some(), limit: margin_room },
+        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some(), limit: margin_room, squeeze },
     )?;
     // Whether a row starts after a line break inside its paragraph.
     let row_continues = |row: usize| row_soft.get(row) == Some(&false) && row_lines.get(row).copied().is_some_and(continues);
@@ -4027,7 +4053,11 @@ pub(crate) fn rewrite_styled_block(
         let full = row_full.get(row_index).copied().unwrap_or(false);
         let most =
             if asked.is_some() || full || slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
-        let needed = edge.filter(|_| wrapped).map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
+        // A row that kept a word by squeezing its gaps is drawn that much narrower, also when no
+        // wrap ends it (the paragraph's last row).
+        let needed = edge
+            .filter(|edge| wrapped || squeezed_past(squeeze, *edge, x + w))
+            .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         let mut pos = 0;
         while pos < row.len() {

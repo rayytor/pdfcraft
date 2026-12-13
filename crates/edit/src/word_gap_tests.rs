@@ -363,3 +363,38 @@ fn a_word_marked_in_a_justified_paragraph_leaves_its_wraps() {
         assert!(ends(&doc).iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.1), "{:?} {before:?}", ends(&doc));
     }
 }
+
+/// A word that typing makes a little too wide for its justified row stays in the row, whose gaps
+/// are drawn a little narrower (as a word processor squeezes a justified row's spaces), and the
+/// row still ends at the edge. One that is too wide for that goes to the next row.
+#[test]
+fn a_justified_row_squeezes_its_gaps_a_little_to_keep_its_last_word() {
+    const EDGE: f64 = 184.0;
+    let source = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
+    let paragraph = || {
+        let mut content = String::from("BT /T1 10 Tf");
+        for (i, row) in source.iter().enumerate() {
+            let tw = if i + 1 < source.len() { 0.5 } else { 0.0 };
+            content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+        }
+        content.push_str(" ET");
+        page(&content, "/WinAnsiEncoding", 250)
+    };
+    // One letter more: the row is 115 pt for a room of 112, half a point and a bit over a gap's
+    // quarter (0.625 pt) for each of its four gaps.
+    let mut doc = paragraph();
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text.replace("aaaa", "aaaaa")), &text::BlockStyle::default()).unwrap();
+    let rows = row_words(&doc);
+    assert_eq!(rows[0].len(), 5, "the first row keeps its five words: {rows:?}");
+    let end = rows[0].last().unwrap()[1];
+    assert!((end - EDGE).abs() < 0.3, "the first row ends at {end}: {rows:?}");
+    assert!(rows[0].windows(2).all(|w| w[1][0] - w[0][1] > 1.7), "no gap is narrower than a word gap reads: {rows:?}");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+
+    // Two letters more are too much: the last word goes to the next row.
+    let mut doc = paragraph();
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text.replace("aaaa", "aaaaaa")), &text::BlockStyle::default()).unwrap();
+    let rows = row_words(&doc);
+    assert_eq!(rows[0].len(), 4, "{rows:?}");
+}
