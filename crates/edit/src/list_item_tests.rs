@@ -1,0 +1,107 @@
+//! A paragraph made a list item (Dokuman: a bullet or number put at the start of its text) hangs:
+//! the marker starts at the paragraph's left edge, and the rows that wrap are under its text.
+use std::sync::Arc;
+
+use pdfcraft_cos::Document;
+
+use super::*;
+
+fn page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A paragraph of three rows, the first indented by 18 points as a paragraph of a book is.
+const CONTENT: &str = "BT /F1 10 Tf 12 TL 90 700 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET";
+
+/// Where each row of the page's first paragraph starts, top first.
+fn row_lefts(doc: &Document) -> Vec<f64> {
+    let lines = text_lines(doc, 0).unwrap();
+    let blocks = text_blocks(doc, 0).unwrap();
+    blocks[0].rows.iter().map(|row| row.iter().map(|i| lines[*i].visible_left()).fold(f64::MAX, f64::min)).collect()
+}
+
+#[test]
+fn a_bullet_put_at_the_start_hangs_the_rows_that_wrap() {
+    for marker in ["\u{2022} ", "1. ", "12. "] {
+        let mut doc = page(CONTENT);
+        let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+        assert_eq!(row_lefts(&doc), [90.0, 72.0, 72.0]);
+        let style = BlockStyle { list_item: true, ..Default::default() };
+        rewrite_block(&mut doc, 0, 0, Some(&format!("{marker}{text}")), &style).unwrap();
+        let rows = row_lefts(&doc);
+        assert!(rows.len() >= 3, "{rows:?}");
+        // The marker starts at the paragraph's left edge, not at its first row's indent.
+        assert!((rows[0] - 72.0).abs() < 0.1, "{marker:?}: {rows:?}");
+        // The other rows are under the text after the marker: further in by its width, which is
+        // that of the marker and a space.
+        let width = rows[1] - rows[0];
+        assert!(width > 4.0 && width < 20.0, "{marker:?}: {rows:?}");
+        assert!(rows[1..].iter().all(|r| (r - rows[1]).abs() < 0.1), "{marker:?}: {rows:?}");
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].reflow_text, format!("{marker}{text}"));
+    }
+}
+
+#[test]
+fn without_the_list_item_flag_the_marker_hangs_nothing() {
+    let mut doc = page(CONTENT);
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    rewrite_block(&mut doc, 0, 0, Some(&format!("\u{2022} {text}")), &BlockStyle::default()).unwrap();
+    let rows = row_lefts(&doc);
+    assert!((rows[0] - 90.0).abs() < 0.1 && rows[1..].iter().all(|r| (r - 72.0).abs() < 0.1), "{rows:?}");
+}
+
+#[test]
+fn a_list_item_that_hangs_already_keeps_its_rows_when_typed_into() {
+    let mut doc = page(CONTENT);
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    let style = BlockStyle { list_item: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 0, Some(&format!("\u{2022} {text}")), &style).unwrap();
+    let before = row_lefts(&doc);
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    rewrite_block(&mut doc, 0, 0, Some(&text.replacen("quick", "very quick", 1)), &style).unwrap();
+    let after = row_lefts(&doc);
+    assert_eq!(before.len(), after.len(), "{before:?} {after:?}");
+    assert!(before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 0.1), "{before:?} {after:?}");
+}
+
+#[test]
+fn each_marked_line_of_a_draft_hangs_by_itself() {
+    let mut doc = page(CONTENT);
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    let style = BlockStyle { list_item: true, paragraphs: true, ..Default::default() };
+    let draft = format!("\u{2022} {text}\n2. {text}\nPlain line {text}");
+    rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let lefts =
+        |b: &TextBlock| -> Vec<f64> { b.rows.iter().map(|row| row.iter().map(|i| lines[*i].visible_left()).fold(f64::MAX, f64::min)).collect() };
+    assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    for b in &blocks[..2] {
+        let rows = lefts(b);
+        assert!(rows.len() >= 2 && (rows[1] - rows[0]) > 4.0, "{:?}: {rows:?}", b.reflow_text);
+    }
+    // The line without a marker is no list item: its other rows are not set in.
+    let plain = lefts(&blocks[2]);
+    assert!(plain[1..].iter().all(|r| *r <= plain[0] + 0.1), "{plain:?}");
+}

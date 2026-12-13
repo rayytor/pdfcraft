@@ -1081,7 +1081,7 @@ fn same_offsets(a: &str, b: &str) -> bool {
 }
 
 fn has_no_effective_style_change(block: &TextBlock, draft: &str, style: &BlockStyle) -> bool {
-    draft == block.editor_text && BlockStyle { push_below: false, paragraphs: false, ..style.clone() } == BlockStyle::default()
+    draft == block.editor_text && BlockStyle { push_below: false, paragraphs: false, list_item: false, ..style.clone() } == BlockStyle::default()
 }
 
 fn page_font_metrics(
@@ -1150,7 +1150,12 @@ fn paragraph_geometry(
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - crate::text::side_margins(doc, page)[1] - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        // A row among the paragraphs beside it goes to the right edge of their column.
+        let edge = match style.neighbour_edges.filter(|_| !centred) {
+            Some([_, right]) => right,
+            None => page.crop(doc)[2] - crate::text::side_margins(doc, page)[1],
+        };
+        (edge - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         // Its box ends with its widest row: typed on, it has the room up to the page's margin.
         let edge = crate::text::column(doc, page, block.rect, block.rows.len()).filter(|_| !centred).map_or(block.rect[2], |[_, edge]| edge - dx);
@@ -1204,14 +1209,15 @@ fn wrap_flowing(
     chars: &[StyledChar],
     flow: &mut Option<Flow>,
     flowed: impl Fn(&Option<Flow>, usize) -> Option<(Slot, f64)>,
-    unflowed_width: impl Fn(usize) -> f64,
+    unflowed_width: impl Fn(usize, bool, usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
     glyphs: WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
     let mut tries = 0;
     loop {
-        let row_width = |row: usize| flowed(flow, row).map_or_else(|| unflowed_width(row), |(s, start)| s.right - start);
+        let row_width =
+            |row: usize, hard: bool, line: usize| flowed(flow, row).map_or_else(|| unflowed_width(row, hard, line), |(s, start)| s.right - start);
         let wrapped = wrap_styled_rows(chars, row_width, &measure, source, &glyphs)?;
         // A word wider than the room beside a picture: that room takes no text, and the rows are
         // laid out again.
@@ -1253,7 +1259,7 @@ fn past_mark(chars: &[StyledChar], end: usize, rides: impl Fn(&StyledChar) -> bo
 
 fn wrap_styled_rows(
     chars: &[StyledChar],
-    width: impl Fn(usize) -> f64,
+    width: impl Fn(usize, bool, usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
     source: &SourceWraps,
     glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
@@ -1331,7 +1337,7 @@ fn wrap_styled_rows(
         let kept_wrap = source_break(at, following);
         // Text before the edit, on the row the edit starts in, is the source's own row: it fit
         // there however its widths measure now (a bullet's symbol font measured wider).
-        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len()) + 0.5;
+        let too_wide = at >= locked && end > source.before && !following && row_width + word_width > width(rows.len(), !next_soft, draft_line) + 0.5;
         // A source row may open with spaces (an indent drawn with them): its wrap is kept there.
         let kept_wrap = kept_wrap && row.iter().any(|c: &StyledChar| !c.0.is_whitespace());
         if !row.is_empty() && (kept_wrap || (too_wide && !item.0.is_whitespace())) {
@@ -2430,6 +2436,59 @@ fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f6
     Ok((ops, pen - start))
 }
 
+/// The widths of the markers of a list item's lines (see [`hang_widths`]); none when the paragraph
+/// is no list item, flows around pictures, or hangs already.
+fn item_hangs(
+    style: &BlockStyle,
+    free: bool,
+    block: &TextBlock,
+    lines: &[TextLine],
+    chars: &[StyledChar],
+    measure: &impl Fn(&[StyledChar]) -> Result<f64, EditError>,
+) -> Result<Vec<Option<f64>>, EditError> {
+    if style.list_item && free && !hangs_already(block, lines) { hang_widths(chars, measure) } else { Ok(Vec::new()) }
+}
+
+/// How far in a row of a list item's line starts when its first row is at the left edge: not at
+/// all for a row that starts a line, `hang` for one a wrap began. `None` for a line that is no item.
+fn hung_indent(hang: Option<f64>, hard: bool) -> Option<f64> {
+    hang.map(|hang| if hard { 0.0 } else { hang })
+}
+
+/// The first of a paragraph's rows that keeps the places of its source's letters: all of them
+/// unless it is a list item, whose rows are set in where its marker puts them.
+fn rows_set_by_marker(hung: bool) -> usize {
+    if hung { 0 } else { usize::MAX }
+}
+
+/// Where a row of a list item's line starts and how much room it has: at the paragraph's left
+/// `edge` (the first row) or `hang` further in (a row a wrap began), up to `edge + width`.
+fn hung_row(edge: f64, width: f64, hang: f64, soft: bool) -> (f64, f64) {
+    let start = if soft { edge + hang } else { edge };
+    (start, edge + width - start)
+}
+
+/// How many characters open a line as a list marker: a bullet, or a number of up to four digits
+/// and a point, then a space.
+fn marker_chars(line: &[StyledChar]) -> Option<usize> {
+    let digits = line.iter().take_while(|c| c.0.is_ascii_digit()).count();
+    let marker =
+        if digits == 0 { usize::from(line.first()?.0 == '\u{2022}') } else { usize::from(digits <= 4 && line.get(digits)?.0 == '.') * (digits + 1) };
+    (marker > 0 && line.get(marker)?.0 == ' ').then_some(marker + 1)
+}
+
+/// For each line of the draft (up to a line end), how wide its list marker is with the space
+/// after it, when it opens with one.
+fn hang_widths(chars: &[StyledChar], measure: &impl Fn(&[StyledChar]) -> Result<f64, EditError>) -> Result<Vec<Option<f64>>, EditError> {
+    chars.split(|c| c.0 == '\n').map(|line| marker_chars(line).map(|n| measure(line.get(..n).unwrap_or_default())).transpose()).collect()
+}
+
+/// Whether the source's rows hang already: one after the first starts further in than the first.
+fn hangs_already(block: &TextBlock, lines: &[TextLine]) -> bool {
+    let starts: Vec<f64> = block.rows.iter().filter_map(|row| row_visible_left(row, lines)).collect();
+    starts.split_first().is_some_and(|(first, rest)| rest.iter().any(|s| *s > first + 1.0))
+}
+
 /// Whether `style` changes nothing but the text (and alignment of single rows, and pushing below).
 fn plain_text(style: &BlockStyle) -> bool {
     BlockStyle {
@@ -2438,6 +2497,7 @@ fn plain_text(style: &BlockStyle) -> bool {
         aligns: Vec::new(),
         push_below: false,
         paragraphs: false,
+        list_item: false,
         flow_around: Vec::new(),
         unflow: None,
         ..style.clone()
@@ -3339,7 +3399,15 @@ pub(crate) fn rewrite_styled_block(
     // A source row that something beside it kept short (a picture the text flows around) has the
     // room up to that only; the others, and rows the source didn't have, the paragraph's width.
     let beside = kept_beside(beside, &indents, around);
-    let indent_of = |row: usize| indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
+    // A one-row paragraph among others: its next rows start at the left edge of their column.
+    let column_left = style.neighbour_edges.filter(|_| block.rows.len() == 1 && style.indent.is_none()).map(|[left, _]| left.min(block.rect[0]));
+    let indent_of = |row: usize| {
+        let own = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied();
+        match (own, column_left) {
+            (None, Some(left)) if row > 0 => left - block.rect[0],
+            (own, _) => own.unwrap_or(0.0),
+        }
+    };
     // Flowing, a row at the column's left edge has the first row's indent when it is the first,
     // and the least of the others' else (a row the source had beside a picture stood further in).
     let flow_indent = |row: usize| flow_indent(&indents, row);
@@ -3352,8 +3420,17 @@ pub(crate) fn rewrite_styled_block(
         let s = f.slot(row);
         Some((s, slot_start(style, s, row, block.rect[0], flow_indent(row))))
     };
-    let unflowed_width = |row: usize| {
-        let indent = indent_of(row);
+    // Lines typed into the paragraph as paragraphs of their own start as its first row does: with
+    // its indent (a row after a line end is the start of one).
+    let new_paragraphs = style.paragraphs && draft.matches('\n').count() > block.reflow_text.matches('\n').count();
+    // A list item (Dokuman): a line of the draft that opens with a bullet or a number hangs, unless
+    // the source's rows hang already (they keep their own starts): its first row starts at the
+    // paragraph's left edge, its other rows where the text after the marker does.
+    let hangs = item_hangs(style, flow.is_none(), block, lines, &chars, &measure)?;
+    let unflowed_width = |row: usize, hard: bool, line: usize| {
+        let hung = hangs.get(line).copied().flatten();
+        let indent = hung_indent(hung, hard);
+        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 { indents.first().copied().unwrap_or(0.0) } else { indent_of(row) });
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -3409,7 +3486,8 @@ pub(crate) fn rewrite_styled_block(
     // wrap markers between them, and is read again as one however its rows sit.
     // Lines that become paragraphs of their own are each marked as one, so all are drawn anew too.
     let paragraphs = style.paragraphs && draft.contains('\n');
-    kept.iter_mut().for_each(|k| *k &= flow.is_none() && !paragraphs);
+    let hung = hangs.iter().any(Option::is_some);
+    kept.iter_mut().for_each(|k| *k &= flow.is_none() && !paragraphs && !hung);
     // The rewritten rows are drawn together, after the last of them: a kept row between two of
     // them would come before the one above it in reading order, and be read as a paragraph apart.
     let rewritten = kept.iter().position(|k| !*k).zip(kept.iter().rposition(|k| !*k));
@@ -3425,6 +3503,8 @@ pub(crate) fn rewrite_styled_block(
     // source drew it (its kerning and spacing kept), not laid out again from the fonts' widths.
     let mut exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && plain_ranges(style));
     exact.iter_mut().skip(flow.as_ref().map_or(usize::MAX, Flow::leading_free)).for_each(|e| *e = None);
+    // A list item's rows are set in where the marker puts them, not where the source had them.
+    exact.iter_mut().skip(rows_set_by_marker(hung)).for_each(|e| *e = None);
     let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
@@ -3496,7 +3576,11 @@ pub(crate) fn rewrite_styled_block(
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
-        let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
+        let source_row = |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) { 0 } else { row });
+        let beyond = column_left
+            .map_or(block.rect, |left| [left, block.rect[1], block.rect[2].max(style.neighbour_edges.map_or(0.0, |e| e[1])), block.rect[3]]);
+        let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(beyond);
         // Where the source row's letters start, past an indent drawn with spaces; a row that still
         // opens with spaces starts as far before that as they are now wide (a space the source
         // drew as a wide gap, with the item's first word in it, is a space wide again).
@@ -3510,6 +3594,10 @@ pub(crate) fn rewrite_styled_block(
             block.rect[0]
         };
         let available = if style.width.is_none() && style.indent.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
+        // A list item's line hangs: its first row at the left edge, its others under the text.
+        let hang = row_lines.get(row_index).and_then(|line| hangs.get(*line).copied().flatten());
+        let edge = block.rect[0] + effective_indent;
+        let (left, available) = hang.map_or((left, available), |hang| hung_row(edge, width, hang, row_soft.get(row_index) == Some(&true)));
         // Beside a picture: the room the line leaves there.
         let (left, available) = slot.map_or((left, available), |(s, start)| (start, s.right - start));
         let exact_row = exact.get(row_index).and_then(Option::as_ref).filter(|_| asked.is_none());

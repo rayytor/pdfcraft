@@ -1,4 +1,4 @@
-use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap};
+use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap_rows};
 use super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
@@ -325,6 +325,21 @@ fn on_same_baseline(line: &TextLine, target: &TextLine) -> bool {
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
     let check = KeptText::before(doc, page, block, text, style)?;
+    // Measured here, before the edit moves anything: the steps of the edit use this one.
+    let gapped;
+    let style = if style.paragraphs && style.typed_gap.is_none() && text.is_some_and(|t| t.contains('\n')) {
+        let lines = super::text_lines(doc, page)?;
+        let blocks = group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page));
+        match typed_paragraph_gap(&lines, &blocks, block, text, style) {
+            Some(gap) => {
+                gapped = BlockStyle { typed_gap: Some(gap), ..style.clone() };
+                &gapped
+            }
+            None => style,
+        }
+    } else {
+        style
+    };
     let mut work = doc.clone();
     let edit = if style.push_below {
         super::push::rewrite_pushing(&mut work, page, block, text, style)?
@@ -519,7 +534,8 @@ fn choose_rewrite_path(
         || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || indented
-        || beside;
+        || beside
+        || (style.list_item && text.is_some_and(|draft| draft.split('\n').any(opens_with_marker)));
     let source_requires_styled_path = other_reasons || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
@@ -532,6 +548,16 @@ fn choose_rewrite_path(
                 || mixed_marks
                 || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
     })
+}
+
+/// Whether `line` opens with a list marker: a bullet, or up to four digits and a point, then a space.
+fn opens_with_marker(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    match digits {
+        0 => line.starts_with("\u{2022} "),
+        1..=4 => line[digits..].starts_with(". "),
+        _ => false,
+    }
 }
 
 /// For each row of an upright, multi-row `block`, the right edge a rewrite of it may reach when
@@ -915,6 +941,9 @@ struct LineWriter<'a> {
     base_word_spacing: f64,
     lead: f64,
     space_after: f64,
+    /// How far the rows a wrap starts are moved from where the paragraph's first row starts (user
+    /// space, negative: to the left).
+    soft_shift: f64,
     /// What the paragraph is set as, for telling it from the page again.
     script: TextScript,
     /// Where the paragraph's first row starts, when each line is written as a paragraph of its own
@@ -987,6 +1016,8 @@ impl LineWriter<'_> {
         let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
         let (shown, visible) = self.shown(line, body, justify_tw);
         let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        // The rows a wrap starts keep to the column's left edge.
+        let dx = if soft && index > 0 { dx + self.soft_shift / self.k } else { dx };
         let step_y = if index > 0 { self.lead + if !soft { self.space_after } else { 0.0 } } else { 0.0 };
         // A paragraph of its own: a text object of its own in a `/P` of its own, at its place.
         // The text state goes on from one text object to the next (ISO 32000-1 §9.3.1).
@@ -1291,6 +1322,75 @@ fn source_font(
     SourceFont { metrics, reuse, space }
 }
 
+/// The left and right edges of the column paragraph `at`, of one row, stands in: those of the
+/// nearest paragraph of several rows that holds it (it starts at or right of that one's left edge,
+/// not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
+/// goes on to that edge, and its next rows start at the left one. `None` where no paragraph does.
+fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
+    let this = blocks.get(at)?;
+    if this.rows.len() != 1 || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let size = this.size.max(1.0);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != at
+                && b.rows.len() >= 2
+                && !b.invisible
+                && b.rotation.abs() < 0.01
+                && b.rect[0] <= this.rect[0] + 1.0
+                && this.rect[0] - b.rect[0] <= size * 8.0
+                && b.rect[2] >= this.rect[2] - 1.0
+        })
+        .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), [b.rect[0], b.rect[2]]))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, edges)| edges)
+}
+
+/// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
+/// (user space): the one the page has between its paragraphs of the same size, above or below
+/// this one (the least of them). `None` when no line end was added, a gap was asked for, or the
+/// page has no gap to follow.
+fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text: Option<&str>, style: &BlockStyle) -> Option<f64> {
+    let this = blocks.get(at)?;
+    let added = text.is_some_and(|t| t.matches('\n').count() > this.reflow_text.matches('\n').count());
+    if !style.paragraphs || style.space_after.is_some() || !added || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let baseline = |row: Option<&Vec<usize>>| row.and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.baseline()[1]);
+    let first = baseline(this.rows.first())?;
+    let last = baseline(this.rows.last())?;
+    let size = this.size.max(1.0);
+    let leading = super::editor::source_row_step(lines, this).filter(|l| *l > 0.0).unwrap_or(size * 1.2);
+    let column = |b: &TextBlock| {
+        let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
+        room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
+    };
+    let mut gaps = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
+            continue;
+        }
+        let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
+        // Above: its last row to this one's first; below: this one's last row to its first.
+        let gap = if b_last > first {
+            b_last - first
+        } else if b_first < last {
+            last - b_first
+        } else {
+            continue;
+        } - leading;
+        // The nearer neighbour on each side counts, and a gap too small or too large is no
+        // paragraph gap (a list's tight rows, a figure between two paragraphs).
+        if gap >= 1.0 && gap <= size * 4.0 {
+            gaps.push(gap);
+        }
+    }
+    gaps.into_iter().reduce(f64::min)
+}
+
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
 pub(crate) fn rewrite_block_from(
     doc: &mut Document,
@@ -1305,6 +1405,16 @@ pub(crate) fn rewrite_block_from(
     let drawn_boxes = || drawn.get_or_init(|| super::push::drawn_boxes(doc, page)).clone();
     let blocks = group_blocks_around(&lines, &drawn_boxes);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // A line end typed into a paragraph makes a paragraph of its own, set apart from the one it
+    // was split from as paragraphs of the page are (Dokuman, as in Word).
+    let spaced;
+    let style = match style.typed_gap.filter(|_| style.space_after.is_none()).or_else(|| typed_paragraph_gap(&lines, &blocks, block, text, style)) {
+        Some(gap) => {
+            spaced = BlockStyle { space_after: Some(gap), ..style.clone() };
+            &spaced
+        }
+        None => style,
+    };
     // The right edge of each row that something beside it keeps short of the paragraph's (Dokuman:
     // text flowing around a picture); a rewrite gives that row only the room up to it.
     let edges = beside_edges(&b, &lines, &drawn_boxes);
@@ -1332,6 +1442,22 @@ pub(crate) fn rewrite_block_from(
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
+        }
+        None => style,
+    };
+    // A paragraph of one row has the column of the paragraphs beside it, where there are some.
+    let edged;
+    let style = match neighbour_edges(&blocks, block).filter(|_| {
+        style.width.is_none()
+            && style.offset.is_none()
+            && style.indent.is_none()
+            && style.align.is_none()
+            && style.neighbour_edges.is_none()
+            && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
+    }) {
+        Some(edges) => {
+            edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
+            &edged
         }
         None => style,
     };
@@ -1468,6 +1594,11 @@ pub(crate) fn rewrite_block_from(
     .then(|| justified_edge(&b, &lines))
     .flatten();
     let width = auto_justified.map_or(width, |edge| (edge - b.rect[0]).max(1.0));
+    // A paragraph of one row is as wide as the column it stands in, and its next rows start at that
+    // column's left edge, not where the first row's indent does.
+    let edges = style.neighbour_edges.filter(|_| upright && !centred && !anchored_right && !rtl && b.rows.len() == 1);
+    let width = edges.map_or(width, |[_, right]| (right - (b.rect[0] + move_dx)).max(b.rect[2] - b.rect[0]));
+    let soft_shift = edges.map_or(0.0, |[left, _]| -(b.rect[0] - left).max(0.0));
     let align = if centred {
         Some(crate::added::Align::Center)
     } else {
@@ -1511,7 +1642,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
-    let wrapped = wrap(&text, width + 0.5, |s| advance.of(s));
+    let wrapped = wrap_rows(&text, width + 0.5, width - soft_shift + 0.5, |s| advance.of(s));
     let font = choose_font(
         doc,
         &FontInputs {
@@ -1545,6 +1676,7 @@ pub(crate) fn rewrite_block_from(
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
         alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        soft_shift,
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,

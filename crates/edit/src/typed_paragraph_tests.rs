@@ -1,0 +1,201 @@
+//! A line end typed in the middle of a paragraph (Dokuman) makes a paragraph that is set apart
+//! from the one it was split from as the page sets its paragraphs apart.
+use std::sync::Arc;
+
+use pdfcraft_cos::Document;
+
+use super::*;
+
+fn page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Three paragraphs 12 pt apart in leading with a gap of 12 pt between them; the middle one has
+/// an indented first row (18 pt) and three rows.
+const CONTENT: &str = "BT /F1 10 Tf 12 TL 72 700 Td (The first paragraph is a single row of words.) Tj ET \
+BT /F1 10 Tf 12 TL 90 676 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET \
+BT /F1 10 Tf 12 TL 72 628 Td (The last paragraph is a single row of words.) Tj ET";
+
+#[test]
+fn a_split_paragraph_gets_the_gap_and_the_first_rows_indent() {
+    for push_below in [false, true] {
+        let mut doc = page(CONTENT);
+        let blocks = text_blocks(&doc, 0).unwrap();
+        let old_bottom = text_lines(&doc, 0).unwrap()[blocks[1].rows.last().unwrap()[0]].baseline()[1];
+        assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+        let text = blocks[1].reflow_text.clone();
+        let (one, two) = text.split_at(text.find(" while").unwrap());
+        let split = format!("{one}\n{}", two.trim_start());
+        let style = BlockStyle { paragraphs: true, push_below, ..Default::default() };
+        rewrite_block(&mut doc, 0, 1, Some(&split), &style).unwrap();
+        let lines = text_lines(&doc, 0).unwrap();
+        let blocks = text_blocks(&doc, 0).unwrap();
+        let rows: Vec<String> = blocks.iter().map(|b| b.reflow_text.clone()).collect();
+        assert_eq!(blocks.len(), 4, "{rows:?}");
+        let base = |b: &TextBlock, row: usize| lines[b.rows[row][0]].baseline()[1];
+        let left = |b: &TextBlock, row: usize| lines[b.rows[row][0]].rect[0];
+        // 12 pt of leading and 12 pt of gap, as between the page's paragraphs.
+        let first_gap = base(&blocks[0], 0) - base(&blocks[1], 0);
+        let split_gap = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
+        assert!((first_gap - 24.0).abs() < 0.1 && (split_gap - 24.0).abs() < 0.5, "gaps {first_gap} and {split_gap} ({push_below})");
+        assert!((left(&blocks[1], 0) - 90.0).abs() < 0.1, "first paragraph starts at {}", left(&blocks[1], 0));
+        assert!((left(&blocks[2], 0) - 90.0).abs() < 0.5, "second paragraph starts at {} ({push_below})", left(&blocks[2], 0));
+        // The rows after the first start at the margin.
+        assert!((left(&blocks[2], 1) - 72.0).abs() < 0.5, "its next row starts at {}", left(&blocks[2], 1));
+        // What lies under is moved by what was added when asked to.
+        let grown = old_bottom - base(&blocks[2], blocks[2].rows.len() - 1);
+        let last = base(&blocks[3], 0);
+        assert!(
+            (last - if push_below { 628.0 - grown } else { 628.0 }).abs() < 1.0,
+            "the last paragraph is at {last}, the one above grew by {grown}"
+        );
+        assert!(grown >= 11.9, "the paragraph grew by {grown}");
+    }
+}
+
+/// A single row whose text object's leading was set by the `TD` that moved to it, to the gap
+/// between paragraphs (pdfTeX), is no paragraph with the indented row that follows: taking away
+/// what stood between two such paragraphs used to make them one, and the edit of the first lost
+/// the second.
+#[test]
+fn a_single_row_and_the_indented_paragraph_after_it_stay_two_paragraphs() {
+    let doc = page(
+        "BT /F1 10 Tf 90 724 Td 0 -24 TD (A single row paragraph, with an indent.) Tj 0 -24 TD \
+         (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 TD \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* \
+         (Third row ends it.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let rows: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(blocks.len(), 2, "{rows:?}");
+}
+
+/// What is joined onto, or typed on into, a row that stands alone among paragraphs of several
+/// rows goes on to the right edge of their column, and its next rows start at the column's left
+/// edge, not at the row's own indent: in both ways a paragraph may be written.
+#[test]
+fn a_row_among_paragraphs_grows_to_their_column() {
+    let long = "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then \
+                everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night, \
+                and nobody minds at all.";
+    for styled in [false, true] {
+        let mut doc = page(
+            "BT /F1 10 Tf 12 TL 72 724 Td \
+             (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj T* \
+             (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* \
+             (and nobody minds at all, which is why it is so quiet in the house after eight o'clock sharp.) Tj ET \
+             BT /F1 10 Tf 90 676 Td (A short indented row.) Tj ET",
+        );
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+        let right = blocks[0].rect[2];
+        let ranges = if styled { vec![RangeStyle { range: 0..3, bold: Some(true), ..Default::default() }] } else { Vec::new() };
+        rewrite_block(&mut doc, 0, 1, Some(long), &BlockStyle { ranges, ..Default::default() }).unwrap();
+        let lines = text_lines(&doc, 0).unwrap();
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{styled}");
+        let rows = &blocks[1].rows;
+        assert!(rows.len() >= 3, "{} rows ({styled})", rows.len());
+        let left = |row: usize| rows[row].iter().map(|i| lines[*i].rect[0]).fold(f64::MAX, f64::min);
+        let end = |row: usize| rows[row].iter().map(|i| lines[*i].rect[2]).fold(f64::MIN, f64::max);
+        assert!((left(0) - 90.0).abs() < 0.5, "the first row starts at {} ({styled})", left(0));
+        assert!((left(1) - 72.0).abs() < 0.5, "the next row starts at {} ({styled})", left(1));
+        let widest = (0..rows.len()).map(end).fold(f64::MIN, f64::max);
+        assert!(widest <= right + 0.5, "rows reach {widest}, the paragraphs above {right} ({styled})");
+        assert!(widest > right - 40.0, "rows reach only {widest}, the paragraphs above {right} ({styled})");
+    }
+}
+
+fn two_pages(first: &str, second: &str) -> Document {
+    let stream = |c: &str| format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len());
+    let page = |contents: u32| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {contents} 0 R /Resources << /Font << /F1 7 0 R >> >> >>")
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        page(5),
+        page(6),
+        stream(first),
+        stream(second),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Moving text between pages works in bands across the page, so a page with two columns side by
+/// side is left as it is: what the next page held was lost when it was pulled up.
+#[test]
+fn text_is_not_pulled_up_into_a_page_of_two_columns() {
+    let rows = |x: u32, y: u32, words: &str| {
+        let mut out = format!("BT /F1 10 Tf 12 TL {x} {y} Td ");
+        for i in 0..6 {
+            out.push_str(&format!("({words} number {i} of the column, with enough words in it) Tj T* "));
+        }
+        out + "ET "
+    };
+    let columns = format!("{}{}", rows(50, 700, "Left"), rows(320, 700, "Right"));
+    let next = "BT /F1 10 Tf 12 TL 50 700 Td (The paragraph on the next page, with enough words to fill a row of it.) Tj T* (And a second row of that paragraph, which is just as long as the first.) Tj ET \
+         BT /F1 10 Tf 50 100 Td (The last row of the next page, far down.) Tj ET";
+    let mut doc = two_pages(&columns, next);
+    assert!(!text::pull_from_next_page(&mut doc, 0).unwrap());
+    assert_eq!(text_blocks(&doc, 1).unwrap().len(), 2);
+    // The same page with one column takes the paragraph up, so it is the columns that stop it.
+    let single = rows(50, 700, "Left");
+    let mut doc = two_pages(&single, next);
+    assert!(text::pull_from_next_page(&mut doc, 0).unwrap());
+}
+
+/// A one-row paragraph grown by a row pushes down a row of two columns under it, and what stands
+/// under that row's right part (a signature block) with it: the two were pushed apart before, and
+/// their lines ran into each other.
+#[test]
+fn what_stands_under_a_pushed_row_is_pushed_with_it() {
+    let content = "BT /F1 10 Tf 12 TL 72 700 Td (Item.) Tj ET \
+BT /F1 10 Tf 12 TL 72 676 Td [(February 25, 2023) -30000 (Warren E. Buffett)] TJ ET \
+BT /F1 10 Tf 12 TL 372 654 Td (Chairman of the Board) Tj ET";
+    let mut doc = page(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let baseline = |doc: &Document, word: &str| {
+        let lines = text_lines(doc, 0).unwrap();
+        lines.iter().find(|l| l.text.contains(word)).map(|l| l.baseline()[1]).unwrap()
+    };
+    let (warren, chairman) = (baseline(&doc, "Warren"), baseline(&doc, "Chairman"));
+    let item = blocks.iter().position(|b| b.reflow_text == "Item.").unwrap();
+    let style = BlockStyle { paragraphs: true, push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, item, Some("Item.\nSecond."), &style).unwrap();
+    let (moved_warren, moved_chairman) = (warren - baseline(&doc, "Warren"), chairman - baseline(&doc, "Chairman"));
+    assert!(moved_warren > 11.0, "the row moved by {moved_warren}");
+    assert!((moved_warren - moved_chairman).abs() < 0.1, "the row moved by {moved_warren}, what is under it by {moved_chairman}");
+}

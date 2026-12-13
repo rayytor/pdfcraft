@@ -499,7 +499,13 @@ pub(crate) fn row_break(c: char) -> bool {
 /// one because the next word did not fit, rather than because of a newline; the number is how
 /// many separator characters stood where that wrap fell (0 for a Chinese/Japanese word split,
 /// which has no space of its own; meaningless when the bool is false).
+#[cfg(test)]
 pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
+    wrap_rows(text, width, width, advance)
+}
+
+/// [`wrap`] with `soft_width` for the rows a wrap starts, `width` for the others.
+pub(super) fn wrap_rows(text: &str, width: f64, soft_width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
     let mut out = Vec::new();
     for row in text.split('\n') {
         let mut line = String::new();
@@ -521,7 +527,7 @@ pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec
             for (i, piece) in crate::linebreak::pieces(word).into_iter().enumerate() {
                 let candidate = if i == 0 { format!("{line}{spaces}{piece}") } else { format!("{line}{piece}") };
                 // A row holding only the spaces that indent it doesn't wrap before its first word.
-                if line.chars().any(|c| c != ' ') && advance(&candidate) > width {
+                if line.chars().any(|c| c != ' ') && advance(&candidate) > if soft { soft_width } else { width } {
                     out.push((std::mem::take(&mut line), soft, wrap_gap));
                     soft = true;
                     // A mid-word piece (i > 0) had no separator of its own; the first piece of a
@@ -686,10 +692,24 @@ pub struct BlockStyle {
     /// it is written as one, and read back as one, so that it can be aligned or moved by itself
     /// from then on. Not a change of formatting. Without it the lines stay one paragraph.
     pub paragraphs: bool,
+    /// The paragraph is a list item (Dokuman): where a line of its text opens with a bullet or a
+    /// number and a point, then a space, and the source's rows do not hang already, the line's
+    /// first row starts at the paragraph's left edge and its other rows under the text after the
+    /// marker. Not a change of formatting.
+    pub list_item: bool,
     /// Empty rows typed at the paragraph's end that already have their room under it: typed
     /// before what lay under it moved between pages, and typed again after (Dokuman). Its growth
     /// is measured past them. Not a change of formatting.
     pub rows_made: usize,
+    /// The gap that goes between the paragraphs a line end typed into the paragraph makes of it,
+    /// measured on the page before the edit (Dokuman; the engine sets it where it is not given, so
+    /// that every step of one edit uses the same). Not a change of formatting.
+    pub typed_gap: Option<f64>,
+    /// The left and right edges of the column a one-row paragraph stands in, read off the
+    /// paragraphs beside it (the engine sets it, for a changed text): what is typed on, or joined,
+    /// wraps there, and its rows after the first start at the left edge. Not a change of
+    /// formatting.
+    pub neighbour_edges: Option<[f64; 2]>,
     /// Added pictures (indexes among the page's added items) the paragraph's rows flow around
     /// (Dokuman's Wrap Text Around): a row a picture reaches into takes only the room beside it,
     /// a margin away, and the text goes on below it. Not a change of formatting.

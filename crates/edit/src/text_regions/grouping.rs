@@ -606,7 +606,6 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     _ => None,
                 }
             });
-            let stated = (prev.origin.state.leading > 0.0).then(|| prev.wrap_leading()).filter(|lead| lead.is_finite() && *lead > tol * 0.4);
             // The next row is not in this block yet. Its gap is only a leading when it matches
             // this one: a blank line is a single wider gap and has no matching step after it.
             let repeated = rows.get(row_at.saturating_add(1)).and_then(|next| {
@@ -628,6 +627,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 let ngap = first.frame_origin().1 - nfirst.frame_origin().1;
                 (same_plane(first, nfirst) && ngap > tol * 0.8 && ngap < tol * 2.05).then_some(ngap)
             });
+            // The text object's TL is the leading only if the rows go on at that step: a `TD` that
+            // moved to the next paragraph sets it to that paragraph gap (a pdfTeX letter), and a
+            // single row opened by such a move would join the indented row of the next paragraph.
+            let stated = (prev.origin.state.leading > 0.0)
+                .then(|| prev.wrap_leading())
+                .filter(|lead| lead.is_finite() && *lead > tol * 0.4)
+                .filter(|lead| following.is_none_or(|step| *lead <= step * 1.4));
             let max_gap = own_leading
                 .filter(|lead| *lead > tol * 0.4)
                 .or(stated)

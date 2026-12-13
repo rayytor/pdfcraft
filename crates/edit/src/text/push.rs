@@ -94,7 +94,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
-    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, ..style.clone() } == BlockStyle::default();
+    let same = BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, ..style.clone() } == BlockStyle::default();
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');
@@ -297,7 +297,7 @@ pub(super) fn move_below(
         // below the box's edge (a paragraph of the card that grew a row): it moves with the rest.
         found.retain(|(_, r)| r[1] >= held - 1.0 || r[3] >= held + row * 0.5);
     }
-    let mut things = in_column(found, left, right);
+    let mut things = in_column(found, left, right, row * GAP_ROWS);
     let shifts = match change {
         Move::Down(grown) => band_shifts(&mut things, bottom, grown, row * GAP_ROWS),
         Move::Up(lost) => band_rises(&mut things, bottom, Some(lost), top - bottom, row * GAP_ROWS),
@@ -472,10 +472,18 @@ fn band_rises(things: &mut [(Thing, [f64; 4])], bottom: f64, lost: Option<f64>, 
 /// Of `found` (things under the paragraph), those in its column: under its width, and what
 /// touches those at the same height, however far that reaches (a table's border and the rest of a
 /// row the paragraph is narrower than). Things beside the column that touch nothing in it stay.
-fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64) -> Vec<(Thing, [f64; 4])> {
+fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64) -> Vec<(Thing, [f64; 4])> {
     // Boxes this close (points) touch: a table's rules meet edge to edge.
     const TOUCH: f64 = 1.0;
-    let touch = |a: [f64; 4], b: [f64; 4]| a[0] <= b[2] + TOUCH && b[0] <= a[2] + TOUCH && a[1] <= b[3] + TOUCH && b[1] <= a[3] + TOUCH;
+    // What lies right under a thing that moves, no farther than `reach` below it, moves with it: a
+    // narrow paragraph grown above a row that spans the page's width also carries what stands
+    // under that row's right part.
+    let touch = |a: [f64; 4], b: [f64; 4]| {
+        let under = |upper: [f64; 4], lower: [f64; 4]| {
+            lower[0] < upper[2] && lower[2] > upper[0] && lower[3] <= upper[1] + TOUCH && upper[1] - lower[3] <= reach
+        };
+        (a[0] <= b[2] + TOUCH && b[0] <= a[2] + TOUCH && a[1] <= b[3] + TOUCH && b[1] <= a[3] + TOUCH) || under(a, b)
+    };
     let mut taken: Vec<bool> = found.iter().map(|(_, r)| r[0] < right && r[2] > left).collect();
     let mut queue: Vec<usize> = (0..found.len()).filter(|i| taken[*i]).collect();
     while let Some(i) = queue.pop() {
