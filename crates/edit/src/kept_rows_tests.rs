@@ -152,3 +152,34 @@ BT /F1 9 Tf 1 0 0 1 66.95 600 Tm [(W)80(e)-264(validate)-263(our)-264(tracing)-2
         }
     }
 }
+
+/// A justified paragraph as a word processor draws one: each row one show, its spaces widened with
+/// `Tw`, the rows not all the same distance apart. A space typed in its last row (Dokuman) leaves
+/// the rows above it as they were: every letter in its place, every row on its baseline.
+#[test]
+fn a_space_typed_in_a_row_leaves_the_rows_above_it_as_they_were() {
+    let mut content = String::from("BT /F1 10 Tf ");
+    for (row, (y, tw)) in ROWS.iter().zip([(700.0, 0.4), (686.0, 0.7), (672.5, 0.2), (658.0, 0.0)]) {
+        content.push_str(&format!("{tw} Tw 1 0 0 1 72 {y} Tm ({row}) Tj "));
+    }
+    content.push_str("ET");
+    let mut doc = page(&content);
+    let before = row_places(&doc);
+    assert_eq!(before.len(), 4, "{:?}", text_blocks(&doc, 0).unwrap()[0].editor_text);
+    let text = text_blocks(&doc, 0).unwrap()[0].reflow_text.clone();
+    let at = text.find(" sleeps").unwrap();
+    let spaced = format!("{} {}", &text[..at], &text[at..]);
+    let style = BlockStyle { push_below: true, list_item: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 0, Some(&spaced), &style).unwrap();
+    let after = row_places(&doc);
+    assert_eq!(after.len(), 4);
+    for row in 0..3 {
+        assert_eq!(before[row].len(), after[row].len(), "row {row}");
+        for ((c, x, y), (d, u, v)) in before[row].iter().zip(&after[row]) {
+            assert_eq!(c, d);
+            assert!((x - u).abs() < 1e-4 && (y - v).abs() < 1e-4, "row {row}: {c:?} was at {x}, {y}, is at {u}, {v}");
+        }
+    }
+    // The row typed in stays on its baseline too.
+    assert!((before[3][0].2 - after[3][0].2).abs() < 1e-4, "{} {}", before[3][0].2, after[3][0].2);
+}

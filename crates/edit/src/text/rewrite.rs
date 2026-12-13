@@ -687,7 +687,9 @@ fn choose_rewrite_path(
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || indented
         || beside
-        || (style.list_item && text.is_some_and(|draft| draft.split('\n').any(opens_with_marker)));
+        || (style.list_item && text.is_some_and(|draft| draft.split('\n').any(opens_with_marker)))
+        // Only the styled path leaves the rows a text edit does not reach as the source drew them.
+        || (text.is_some() && block.rows.len() > 1 && only_text(style));
     let source_requires_styled_path = other_reasons || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
@@ -700,6 +702,23 @@ fn choose_rewrite_path(
                 || mixed_marks
                 || (source_requires_styled_path && style.family.is_none() && style.bold.is_none() && style.italic.is_none())),
     })
+}
+
+/// Whether `style` asks for the paragraph's text to be rewritten and nothing else: no formatting,
+/// size, width or place (what typing in Dokuman sends).
+fn only_text(style: &BlockStyle) -> bool {
+    BlockStyle {
+        push_below: false,
+        paragraphs: false,
+        list_item: false,
+        rows_made: 0,
+        blank_hang: None,
+        blank_gap: None,
+        typed_gap: None,
+        next_body: None,
+        neighbour_edges: None,
+        ..style.clone()
+    } == BlockStyle::default()
 }
 
 /// Whether `line` opens with a list marker: a bullet, or up to four digits and a point, then a space.
