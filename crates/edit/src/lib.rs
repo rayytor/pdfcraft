@@ -107,6 +107,8 @@ mod blank_rows_tests;
 #[cfg(test)]
 mod kept_rows_tests;
 #[cfg(test)]
+mod line_break_tests;
+#[cfg(test)]
 mod list_item_tests;
 #[cfg(test)]
 mod marked_isolation_tests;

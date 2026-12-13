@@ -2361,7 +2361,9 @@ fn exact_rows(
     let draft_chars: Vec<char> = draft.chars().collect();
     // A letter kept in its source's own glyph goes by a stand-in ([`keep_source_glyphs`]).
     let plain = |c: &StyledChar| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0));
-    if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| plain(c) != *d) {
+    // Every row break of the draft is a `\n` among `chars`.
+    let same = |c: &StyledChar, d: char| plain(c) == d || (c.0 == '\n' && row_break(d));
+    if !keeps_widths || chars.len() != draft_chars.len() || chars.iter().zip(&draft_chars).any(|(c, d)| !same(c, *d)) {
         return none;
     }
     let editor = &block.editor_text;
@@ -2986,6 +2988,30 @@ fn push_blank_rows(block_ops: &mut Vec<Op>, count: usize, hang: bool, gap: f64) 
 /// what was actually there instead of guessing a single space (#2529). Neither is a paragraph
 /// region, so the lines stay in one scope. With `paragraphs` a newline ends the `/P` the rows are
 /// in and starts another ([`BlockStyle::paragraphs`]).
+/// For each row break of `draft` (a CRLF is one), whether it is a line break inside a paragraph
+/// rather than the end of one: a U+2028, or a newline the paragraph already had where a rewrite
+/// kept a break on purpose (`/PCHard`: a line break typed before is read back so).
+fn line_separated(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<bool> {
+    let (map, _, _) = draft_origins(block, draft);
+    let editor: Vec<char> = block.editor_text.chars().collect();
+    // Whether the row after the editor text's newline at `at` starts after a kept break.
+    let kept = |at: usize| {
+        let row = editor.iter().take(at).filter(|c| **c == '\n').count() + 1;
+        block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).is_some_and(|l| l.hard_break)
+    };
+    let mut chars = draft.chars().enumerate().peekable();
+    let mut breaks = Vec::new();
+    while let Some((j, c)) = chars.next() {
+        if c == '\r' && chars.peek().is_some_and(|(_, n)| *n == '\n') {
+            continue;
+        }
+        if row_break(c) {
+            let had = c == '\n' && map.get(j).copied().flatten().is_some_and(|e| editor.get(e) == Some(&'\n') && kept(e));
+            breaks.push(c == '\u{2028}' || had);
+        }
+    }
+    breaks
+}
 fn push_row_break_marker(block_ops: &mut Vec<Op>, row_soft: &[bool], row_gap: &[usize], row_index: usize, paragraphs: bool) {
     if row_soft.get(row_index).copied().unwrap_or(false) {
         let mut properties = Dict::new();
@@ -3721,6 +3747,12 @@ pub(crate) fn rewrite_styled_block(
     // Lines typed into the paragraph as paragraphs of their own start as its first row does: with
     // its indent (a row after a line end is the start of one).
     let new_paragraphs = style.paragraphs && draft.matches('\n').count() > block.reflow_text.matches('\n').count();
+    // Which draft lines follow a line break inside their paragraph (U+2028, Shift+Enter in a word
+    // processor, or one typed so before) rather than a line end: among paragraphs such a line goes
+    // on the next row at the paragraph's own pitch, without a paragraph's indent, gap or `/P` of
+    // its own.
+    let in_line = line_separated(block, lines, draft);
+    let continues = |line: usize| line.checked_sub(1).and_then(|l| in_line.get(l)).copied().unwrap_or(false);
     // A list item (Dokuman): a line of the draft that opens with a bullet or a number hangs, unless
     // the source's rows hang already (they keep their own starts): its first row starts at the
     // paragraph's left edge, its other rows where the text after the marker does.
@@ -3729,7 +3761,7 @@ pub(crate) fn rewrite_styled_block(
         let hung = hangs.get(line).copied().flatten();
         let indent = hung_indent(hung, hard);
         let first_indent = first_row_indent(style, block, &indents);
-        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 { first_indent } else { indent_of(row) });
+        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 && !continues(line) { first_indent } else { indent_of(row) });
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -3757,6 +3789,8 @@ pub(crate) fn rewrite_styled_block(
         &source_wraps,
         WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some(), limit: margin_room },
     )?;
+    // Whether a row starts after a line break inside its paragraph.
+    let row_continues = |row: usize| row_soft.get(row) == Some(&false) && row_lines.get(row).copied().is_some_and(continues);
     // How wide the spaces each row opens with are drawn.
     let openings = rows
         .iter()
@@ -3888,7 +3922,7 @@ pub(crate) fn rewrite_styled_block(
             continue;
         }
         if !row.is_empty() && row_index > 0 {
-            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index, paragraphs && marked);
+            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index, paragraphs && marked && !row_continues(row_index));
         }
         push_blank_rows(&mut block_ops, usize::from(paragraphs && marked && blank_between(&rows, row_index)), false, 0.0);
         let w = measured.get(row_index).copied().unwrap_or(0.0);
@@ -3899,7 +3933,8 @@ pub(crate) fn rewrite_styled_block(
         let asked = body_alignment(body_after, asked);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
-        let source_row = |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) { 0 } else { row });
+        let source_row =
+            |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) && !row_continues(row) { 0 } else { row });
         let beyond = column_left
             .map_or(block.rect, |left| [left, block.rect[1], block.rect[2].max(style.neighbour_edges.map_or(0.0, |e| e[1])), block.rect[3]]);
         let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(beyond);
@@ -4076,7 +4111,8 @@ pub(crate) fn rewrite_styled_block(
             x += segment_width;
             pos = end;
         }
-        let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
+        let extra_after =
+            if row_soft.get(row_index + 1) == Some(&false) && !row_continues(row_index + 1) { style.space_after.unwrap_or(0.0) } else { 0.0 };
         baseline -= row_step(style, anchor.size, leads[row_index], step_growth(&growths, &sizes, leads[row_index], row_index)) + extra_after;
     }
     push_blank_rows(

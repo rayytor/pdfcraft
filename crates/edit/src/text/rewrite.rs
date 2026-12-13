@@ -443,8 +443,20 @@ fn on_same_baseline(line: &TextLine, target: &TextLine) -> bool {
     same_dir && same_size && offset.is_finite() && offset < size * 0.3
 }
 
+/// `text` with each line or paragraph separator (U+2028, U+2029) after its last letter written as
+/// a `\n`.
+fn trailing_breaks_as_line_ends(text: &str) -> String {
+    let body = text.trim_end();
+    let tail: String = text[body.len()..].chars().map(|c| if matches!(c, '\u{2028}' | '\u{2029}') { '\n' } else { c }).collect();
+    format!("{body}{tail}")
+}
+
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
+    // A line break typed after the paragraph's last letter (U+2028, Shift+Enter) is an empty row
+    // at its end, as a line end there is.
+    let ended = text.map(trailing_breaks_as_line_ends);
+    let text = ended.as_deref().or(text);
     let check = KeptText::before(doc, page, block, text, style)?;
     // Measured here, before the edit moves anything: the steps of the edit use this one.
     let gapped;
