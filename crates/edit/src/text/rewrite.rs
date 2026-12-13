@@ -503,7 +503,8 @@ fn choose_rewrite_path(
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1) || mixed_looks;
     // Nor does the single-style path tell underlined or raised words from the others.
     let marks = |line: &TextLine| (line.underline, line.strikethrough, line.script);
-    let mixed_marks = members.iter().any(|line| marks(line) != marks(first));
+    // Nor does it draw a highlight again behind the words it keeps: only the styled path does.
+    let mixed_marks = members.iter().any(|line| marks(line) != marks(first) || line.highlight.is_some());
     // Rows that start at different places (an indented first row) are each laid out from their own
     // start only by the styled path; the single-style one starts every row where the first does.
     let row_starts: Vec<f64> = block
@@ -1883,20 +1884,25 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
-    // The underlines of the moved text go as far.
-    let drawn: Vec<usize> = moves.keys().copied().filter(|i| ops.get(*i).is_some_and(|o| o.is("m") || o.is("l"))).collect();
+    // The underlines and highlights of the moved text go as far.
+    let drawn: Vec<usize> = moves.keys().copied().filter(|i| ops.get(*i).is_some_and(|o| o.is("m") || o.is("l") || o.is("re"))).collect();
     if !drawn.is_empty() {
         let ctms = super::push::transformations(&ops);
         for i in drawn {
             let (Some(op), Some(ctm), Some(&[dx, dy])) = (ops.get(i), ctms.get(i), moves.get(&i)) else { continue };
             let inverse = ctm.invert().ok_or_else(|| EditError::Invalid("an underline has no area".into()))?;
-            let [x, y] = op.nums::<2>().ok_or_else(|| EditError::Invalid("an underline has an unreadable coordinate".into()))?;
+            // A line's point, or a highlight's corner (its first two numbers of four).
+            let corner = |at: usize| op.operands.get(at).and_then(Object::as_f64);
+            let (x, y) = corner(0).zip(corner(1)).ok_or_else(|| EditError::Invalid("an underline has an unreadable coordinate".into()))?;
             let [a, b, c, d, _, _] = inverse.0;
             let moved = [a.mul_add(dx, c * dy) + x, b.mul_add(dx, d * dy) + y];
             if !moved.iter().all(|v| v.is_finite()) {
                 return Err(EditError::Invalid("the paragraph move is too large".into()));
             }
-            patches.insert(i, vec![Op::new(if op.is("m") { "m" } else { "l" }, moved.map(n).to_vec())]);
+            let mut operands = moved.map(n).to_vec();
+            // A highlight's box keeps its width and height.
+            operands.extend(op.operands.iter().skip(2).cloned());
+            patches.insert(i, vec![Op::new(String::from_utf8_lossy(&op.op).as_ref(), operands)]);
         }
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));

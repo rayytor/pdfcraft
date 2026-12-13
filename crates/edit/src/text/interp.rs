@@ -515,6 +515,8 @@ pub(super) struct Shown {
     pub(super) underline: bool,
     pub(super) strikethrough: bool,
     pub(super) script: TextScript,
+    /// The colour drawn behind it (see [`super::decor::Highlight`]); its box is in `rules`.
+    pub(super) highlight: Option<super::decor::Highlight>,
 }
 
 impl Shown {
@@ -1123,6 +1125,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,
         rules: Vec::new(),
+        highlight: None,
         underline: false,
         strikethrough: false,
         script: marked.scripts.last().copied().filter(|s| *s != TextScript::Normal).unwrap_or_else(|| super::decor::script_of_rise(ts.rise, ts.size)),
@@ -1174,8 +1177,10 @@ pub(super) fn interpret(
     let mut pending_clip: Option<Option<Vec<[f64; 4]>>> = None;
     let mut clip_pending = false;
     let mut rules = super::decor::RuleReader::default();
+    let mut highlights = super::decor::HighlightReader::default();
     for (i, op) in ops.iter().enumerate() {
         rules.read(ops, i, op, &ts);
+        highlights.read(ops, i, op, &ts);
         // A gap's space carries only into a `Tj` or `TJ` right after it.
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
             carry.gap_space = false;
@@ -1396,5 +1401,6 @@ pub(super) fn interpret(
     out.retain(|s| s.glyph_count > 0 || s.actual_text);
     positioned_tracking(&mut out);
     rules.settle(&mut out);
+    highlights.settle(&mut out);
     Ok(out)
 }

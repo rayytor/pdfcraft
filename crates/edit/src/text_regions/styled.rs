@@ -1,5 +1,5 @@
 use super::super::TextScript;
-use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops, rules_with};
+use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_script, rule_ops, rules_with};
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left};
@@ -3040,6 +3040,29 @@ fn apply_run_style_overrides(
     render_mode
 }
 
+/// The highlights ([`Highlight`]) behind a single drawn run segment, each as tall as its source's.
+fn run_highlights(
+    runs: &[(usize, f64, f64)],
+    lines: &[TextLine],
+    first: &TextLine,
+    size_of: &impl Fn(&TextLine, usize) -> f64,
+    back: Matrix,
+    ctm: [f64; 6],
+    run_baseline: f64,
+) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for &(style_index, from, to) in runs {
+        let source = lines.get(style_index).unwrap_or(first);
+        let Some(highlight) = source.highlight.filter(|_| to > from) else { continue };
+        let line_size = size_of(source, style_index) * source.origin.k;
+        let base_y = run_baseline - ctm[5];
+        let (x0, y0) = back.apply(from - ctm[4], base_y + line_size * highlight.bottom);
+        let (x1, y1) = back.apply(to - ctm[4], base_y + line_size * highlight.top);
+        ops.extend(highlight_ops(highlight.color, [x0, y0, x1, y1]));
+    }
+    ops
+}
+
 /// Emit underline and strikethrough rules for a single drawn run segment.
 #[allow(clippy::too_many_arguments)]
 fn emit_run_decorations(
@@ -3581,6 +3604,9 @@ pub(crate) fn rewrite_styled_block(
             let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or(&[]);
             let widths = kept_widths.as_deref().unwrap_or(widths);
             let deco_runs = segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos, &stretched);
+            // The highlight goes behind the letters, before them.
+            let behind = run_highlights(&deco_runs, lines, first, &size_of, back, o.ctm, run_baseline);
+            block_ops.splice(shows..shows, behind);
             emit_run_decorations(
                 &mut block_ops,
                 deco_runs,

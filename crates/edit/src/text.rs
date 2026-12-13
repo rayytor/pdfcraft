@@ -238,6 +238,9 @@ pub struct TextLine {
     /// How the run's glyphs are painted. Invisible text is `Fill` ([`TextBlock::invisible`] tells
     /// it), and so is text used as a clipping path only.
     pub render_mode: TextRenderMode,
+    /// The colour drawn behind its letters, as another program or a rewrite drew it
+    /// ([`decor::Highlight`]). Its box is in `rules`, and goes with the run as its lines do.
+    pub(crate) highlight: Option<decor::Highlight>,
     /// The operators of its underlines and strikethrough lines (see [`decor`]), as `ops`. A line
     /// may run along several runs, and is then in each.
     rules: Vec<usize>,

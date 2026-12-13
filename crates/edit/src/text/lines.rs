@@ -532,6 +532,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                             && s.italic == l.italic
                             && fill_color(&s.state.fill) == l.color
                             && (s.underline, s.strikethrough, s.script) == (l.underline, l.strikethrough, l.script)
+                            && super::decor::Highlight::same(s.highlight, l.highlight)
                             && same_paint(l, &s.state)
                     }))
                 && near
@@ -598,6 +599,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 mixed_fonts: false,
                 rules: s.rules.clone(),
                 underline: s.underline,
+                highlight: s.highlight,
                 strikethrough: s.strikethrough,
                 script: s.script,
                 render_mode: TextRenderMode::of_pdf(s.state.render_mode),
@@ -685,6 +687,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && s.italic == l.italic
                         && fill_color(&s.state.fill) == l.color
                         && (s.underline, s.strikethrough, s.script) == (l.underline, l.strikethrough, l.script)
+                        && super::decor::Highlight::same(s.highlight, l.highlight)
                         && same_paint(l, &s.state)
                 }))
             && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
@@ -747,6 +750,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             mixed_fonts: false,
             rules: s.rules.clone(),
             underline: s.underline,
+            highlight: s.highlight,
             strikethrough: s.strikethrough,
             script: s.script,
             render_mode: TextRenderMode::of_pdf(s.state.render_mode),

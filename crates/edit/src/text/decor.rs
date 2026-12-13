@@ -27,6 +27,8 @@ pub(super) const WEIGHT: f64 = 0.06;
 
 /// The marked content around one line of [`rule_ops`].
 const RULE: &[u8] = b"PCRule";
+/// The marked content around one highlight of [`highlight_ops`].
+const HIGHLIGHT: &[u8] = b"PCHighlight";
 const SUPERSCRIPT: &[u8] = b"PCSup";
 const SUBSCRIPT: &[u8] = b"PCSub";
 
@@ -48,6 +50,47 @@ pub(super) fn rule_ops(from: (f64, f64), to: (f64, f64)) -> [Op; 5] {
         Op::new("m", vec![n(from.0), n(from.1)]),
         Op::new("l", vec![n(to.0), n(to.1)]),
         Op::new("S", vec![]),
+        Op::new("EMC", vec![]),
+    ]
+}
+
+/// A colour drawn behind a run's letters: a filled box another program (a browser's `<mark>`,
+/// a word processor's highlight) or a rewrite ([`highlight_ops`]) painted right before the text.
+/// Nothing in a PDF ties the two, so a box counts only when it is as tall as a row of the text in
+/// it and that text fills it from end to end ([`HighlightReader`]). It then goes with its runs like
+/// an underline: in their `rules`, deleted, moved and drawn again with them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Highlight {
+    pub(crate) color: [f64; 3],
+    /// Its top and bottom edge above the baseline, in sizes of the run (the bottom is below it).
+    pub(crate) top: f64,
+    pub(crate) bottom: f64,
+}
+
+impl Highlight {
+    /// Whether two runs are highlighted alike: the same colour (or both not at all).
+    pub(crate) fn same(a: Option<Self>, b: Option<Self>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.color.iter().zip(b.color).all(|(p, q)| (p - q).abs() < 0.005),
+            _ => false,
+        }
+    }
+}
+
+/// The operators that fill one highlight, the box `[x0, y0, x1, y1]` (in the space drawn in), in
+/// `color`, leaving the colour in force as it was.
+pub(super) fn highlight_ops(color: [f64; 3], [x0, y0, x1, y1]: [f64; 4]) -> [Op; 7] {
+    let n = pdfcraft_content::num;
+    let [r, g, b] = color;
+    let (x, y) = (x0.min(x1), y0.min(y1));
+    [
+        Op::new("BMC", vec![Object::Name(HIGHLIGHT.to_vec())]),
+        Op::new("q", vec![]),
+        Op::new("rg", vec![n(r), n(g), n(b)]),
+        Op::new("re", vec![n(x), n(y), n((x1 - x0).abs()), n((y1 - y0).abs())]),
+        Op::new("f", vec![]),
+        Op::new("Q", vec![]),
         Op::new("EMC", vec![]),
     ]
 }
@@ -76,7 +119,7 @@ pub(super) fn marked_script(tag: Option<&[u8]>) -> Option<TextScript> {
 /// Whether `op` opens marked content of this module around a line or around text: a copy of what
 /// is in it keeps it.
 pub(crate) fn marks_rule(op: &Op) -> bool {
-    op.is("BMC") && op.name(0) == Some(RULE)
+    op.is("BMC") && (op.name(0) == Some(RULE) || op.name(0) == Some(HIGHLIGHT))
 }
 
 pub(crate) fn marks_script(op: &Op) -> bool {
@@ -140,7 +183,7 @@ fn rule_at(ops: &[Op], i: usize, ts: &Ts, after_text: bool) -> Option<Rule> {
     let first = i.checked_sub(2)?;
     let last = pair(first)?;
     if let Some(open) = first.checked_sub(1)
-        && ops.get(open).is_some_and(marks_rule)
+        && ops.get(open).is_some_and(|op| op.is("BMC") && op.name(0) == Some(RULE))
         && ops.get(i + 1).is_some_and(|op| op.is("EMC"))
     {
         return Some(Rule { ops: (open..=i + 1).collect(), segments: vec![last], unmarked: None });
@@ -289,13 +332,137 @@ fn settle_unmarked(rule: &Rule, (weight, colour): (f64, [f64; 3]), shown: &mut [
     }
 }
 
+/// A filled box that may be the highlight of the text drawn after it.
+struct Fill {
+    /// The operators that draw it, its marked content included (indexes among the page's).
+    ops: Vec<usize>,
+    /// Its boxes in user space (a path of several `re`s has one each).
+    rects: Vec<[f64; 4]>,
+    color: [f64; 3],
+}
+
+/// Follows a page's operators for boxes filled in a colour ([`Highlight`]).
+#[derive(Default)]
+pub(super) struct HighlightReader {
+    found: Vec<Fill>,
+}
+
+/// How many text runs after a box are looked at for the text it is behind.
+const MAX_LOOK_AHEAD: usize = 512;
+
+impl HighlightReader {
+    /// Reads operator `i` of `ops`, `ts` being the state there.
+    pub(super) fn read(&mut self, ops: &[Op], i: usize, op: &Op, ts: &Ts) {
+        if !matches!(op.op.as_slice(), b"f" | b"F" | b"f*") || self.found.len() >= MAX_RULES {
+            return;
+        }
+        // Nothing but boxes in the path, and turned only by quarter turns at most.
+        let mut first = i;
+        while first > 0 && ops.get(first - 1).is_some_and(|op| op.is("re")) && i - first < 64 {
+            first -= 1;
+        }
+        if first == i
+            || first
+                .checked_sub(1)
+                .and_then(|at| ops.get(at))
+                .is_some_and(|op| matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re"))
+        {
+            return;
+        }
+        let m = ts.ctm.0;
+        if m[1].abs() > 1e-9 || m[2].abs() > 1e-9 {
+            return;
+        }
+        let mut rects = Vec::new();
+        for at in first..i {
+            let Some([x, y, w, h]) = ops.get(at).and_then(|op| op.nums::<4>()) else { return };
+            let (a, b) = (ts.ctm.apply(x, y), ts.ctm.apply(x + w, y + h));
+            let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+            if !rect.iter().all(|v| v.is_finite()) || rect[2] - rect[0] <= 0.0 || rect[3] - rect[1] <= 0.0 {
+                return;
+            }
+            rects.push(rect);
+        }
+        let color = fill_color(&ts.fill);
+        // A rewrite's own: `/PCHighlight BMC q … rg … re f Q EMC`.
+        let tag = |at: usize, name: &str| ops.get(at).is_some_and(|op| op.is(name));
+        let marked = first >= 3
+            && tag(first - 1, "rg")
+            && tag(first - 2, "q")
+            && ops.get(first - 3).is_some_and(|op| op.is("BMC") && op.name(0) == Some(HIGHLIGHT))
+            && tag(i + 1, "Q")
+            && tag(i + 2, "EMC");
+        // White covers what is under it, rather than marking the text over it.
+        if !marked && color.iter().all(|c| *c > 0.95) {
+            return;
+        }
+        let ops = if marked { (first - 3..=i + 2).collect() } else { (first..=i).collect() };
+        self.found.push(Fill { ops, rects, color });
+    }
+
+    /// Gives each box read to the runs it is behind, when it is behind text only.
+    pub(super) fn settle(self, shown: &mut [Shown]) {
+        for fill in self.found {
+            let Some(&last) = fill.ops.last() else { continue };
+            let from = shown.partition_point(|s| s.op < last);
+            let mut owners: Vec<(usize, Highlight)> = Vec::new();
+            let behind_text = fill.rects.iter().all(|rect| {
+                let mut covered = 0.0;
+                let mut runs = Vec::new();
+                // Where the text in it starts and ends, and how large it is.
+                let (mut left, mut right, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+                for i in from..shown.len().min(from + MAX_LOOK_AHEAD) {
+                    let Some(s) = shown.get(i) else { break };
+                    if s.state.vertical.is_some() || !s.size.is_finite() || s.size <= 0.0 || s.text.trim().is_empty() {
+                        continue;
+                    }
+                    let (dir, start, end, baseline) = s.span();
+                    // Upright text only, sitting in the box as on a row: the box no taller than
+                    // two of its rows, its baseline in the box's lower half.
+                    if dir.0 < 0.999 || end <= start {
+                        continue;
+                    }
+                    let height = rect[3] - rect[1];
+                    let inside = baseline > rect[1] && baseline - rect[1] < s.size * 0.6 && rect[3] - baseline > s.size * 0.5;
+                    let along = end.min(rect[2]) - start.max(rect[0]);
+                    if !inside || height > s.size * 2.0 || height < s.size * 0.8 || along < (end - start) * 0.5 {
+                        continue;
+                    }
+                    covered += along;
+                    (left, right, size) = (left.min(start), right.max(end), size.max(s.size));
+                    runs.push((i, Highlight { color: fill.color, top: (rect[3] - baseline) / s.size, bottom: (rect[1] - baseline) / s.size }));
+                }
+                // The text fills it, from end to end, as a browser or a word processor draws a
+                // highlight: a table cell's shading or a card's band reaches past its words.
+                let hugs = (left - rect[0]).abs() <= size * 0.1 && (right - rect[2]).abs() <= size * 0.1;
+                let filled = hugs && covered >= (rect[2] - rect[0]) * 0.7;
+                if filled {
+                    owners.extend(runs);
+                }
+                filled
+            });
+            if !behind_text {
+                continue;
+            }
+            for (i, highlight) in owners {
+                if let Some(s) = shown.get_mut(i) {
+                    s.highlight = Some(highlight);
+                    s.rules.extend(&fill.ops);
+                }
+            }
+        }
+    }
+}
+
 /// The operators of the underlines and strikethrough lines of every line of `lines` that has an
 /// operator in `dropped`: what goes with the text taken off the page.
 pub(super) fn rules_with(lines: &[TextLine], dropped: &std::collections::HashSet<usize>) -> Vec<usize> {
     lines.iter().filter(|l| l.ops.iter().any(|op| dropped.contains(op))).flat_map(|l| l.rules.iter().copied()).collect()
 }
 
-/// Whether `ops` stroke a lone straight line anywhere: without one no text has a line of its own.
+/// Whether `ops` stroke a lone straight line or fill a box anywhere: without one no text has a
+/// line or a highlight of its own.
 pub(super) fn strokes_lines(ops: &[Op]) -> bool {
     ops.windows(3).any(|w| matches!(w, [m, l, s] if m.is("m") && l.is("l") && s.is("S")))
+        || ops.windows(2).any(|w| matches!(w, [r, f] if r.is("re") && (f.is("f") || f.is("F") || f.is("f*"))))
 }

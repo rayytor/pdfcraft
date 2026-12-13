@@ -9,6 +9,8 @@ mod mark_transactions;
 
 #[path = "headings_tests.rs"]
 mod headings;
+#[path = "highlight_tests.rs"]
+mod highlights;
 #[path = "installed_fonts_tests.rs"]
 mod installed_fonts;
 #[path = "justified_subsets_tests.rs"]
