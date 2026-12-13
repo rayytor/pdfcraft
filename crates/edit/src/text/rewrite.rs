@@ -1368,27 +1368,31 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
         let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
         room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
     };
-    let mut gaps = Vec::new();
+    // The gap to the nearest paragraph above and to the nearest below.
+    let (mut above, mut below): (Option<f64>, Option<f64>) = (None, None);
     for (i, b) in blocks.iter().enumerate() {
         if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
         // Above: its last row to this one's first; below: this one's last row to its first.
-        let gap = if b_last > first {
-            b_last - first
+        let (gap, side) = if b_last > first {
+            (b_last - first - leading, &mut above)
         } else if b_first < last {
-            last - b_first
+            (last - b_first - leading, &mut below)
         } else {
             continue;
-        } - leading;
-        // The nearer neighbour on each side counts, and a gap too small or too large is no
-        // paragraph gap (a list's tight rows, a figure between two paragraphs).
-        if gap >= 1.0 && gap <= size * 4.0 {
-            gaps.push(gap);
+        };
+        if side.is_none_or(|nearest| gap < nearest) {
+            *side = Some(gap);
         }
     }
-    gaps.into_iter().reduce(f64::min)
+    // The nearer neighbour on each side counts, and a gap too large is no paragraph gap (a figure
+    // between two paragraphs). A page whose paragraphs touch (a TeX two-column paper) has no gap:
+    // a farther paragraph's gap, a heading's, is not what is between the paragraphs here.
+    let gaps: Vec<f64> = [above, below].into_iter().flatten().filter(|gap| *gap <= size * 4.0).collect();
+    let tightest = gaps.iter().copied().reduce(f64::min)?;
+    (tightest >= 1.0).then_some(tightest)
 }
 
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.

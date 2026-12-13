@@ -199,3 +199,31 @@ BT /F1 10 Tf 12 TL 372 654 Td (Chairman of the Board) Tj ET";
     assert!(moved_warren > 11.0, "the row moved by {moved_warren}");
     assert!((moved_warren - moved_chairman).abs() < 0.1, "the row moved by {moved_warren}, what is under it by {moved_chairman}");
 }
+
+/// A page whose paragraphs touch (no gap, only the first row's indent, as a two-column paper
+/// sets them) gives a paragraph split by a line end no gap either, though a paragraph farther
+/// down is set apart.
+#[test]
+fn a_split_paragraph_on_a_page_without_gaps_gets_none() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 90 724 Td (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj -18 -12 Td \
+         (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* (Third row ends it.) Tj ET \
+         BT /F1 10 Tf 12 TL 90 688 Td (A second paragraph begins with an indent, as the first one did, and goes on until it must) Tj -18 -12 Td \
+         (break into another row, and then another one, so that it has a few rows of its own to be split in two) Tj T* (Its last row.) Tj ET \
+         BT /F1 10 Tf 12 TL 72 628 Td (A third paragraph, set apart from the second by a gap of twelve points.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    let text = blocks[1].reflow_text.clone();
+    let (one, two) = text.split_at(text.find(" break").unwrap());
+    let split = format!("{one}\n{}", two.trim_start());
+    let style = BlockStyle { paragraphs: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some(&split), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let rows: Vec<String> = blocks.iter().map(|b| b.reflow_text.clone()).collect();
+    assert_eq!(blocks.len(), 4, "{rows:?}");
+    let base = |b: &TextBlock, row: usize| lines[b.rows[row][0]].baseline()[1];
+    let step = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
+    assert!((step - 12.0).abs() < 0.5, "the split paragraph starts {step} pt under the row above it, not 12");
+}
