@@ -105,3 +105,57 @@ fn each_marked_line_of_a_draft_hangs_by_itself() {
     let plain = lefts(&blocks[2]);
     assert!(plain[1..].iter().all(|r| *r <= plain[0] + 0.1), "{plain:?}");
 }
+
+fn page_with_symbol_bullets(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+NimbusRomNo9L-Regu /FirstChar 32 /LastChar 122 /Widths [{}] /Encoding /WinAnsiEncoding >>",
+            vec!["500"; 91].join(" ")
+        ),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbols /FirstChar 149 /LastChar 149 /Widths [350] /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A bullet is drawn in a font of its own (a symbol font, with no letters, in the books this is about). What is typed in a new item, after Enter
+/// at the end of an item, is set in the item's text font (the page's own font here), not in the bullet's.
+#[test]
+fn text_typed_in_a_new_item_is_set_in_the_font_of_the_items_text() {
+    let content = "BT /F2 10 Tf 72 700 Td (\\225) Tj /F1 10 Tf 12 0 Td ( First item of the list, with some words in it.) Tj ET \
+                   BT /F2 10 Tf 72 600 Td (\\225) Tj /F1 10 Tf 12 0 Td ( Second item of the list.) Tj ET";
+    let mut doc = page_with_symbol_bullets(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let first = blocks.iter().position(|b| b.editor_text.contains("First")).unwrap();
+    let text = blocks[first].editor_text.clone();
+    assert!(text.starts_with("\u{2022}"), "{text:?}");
+    let style = BlockStyle { list_item: true, paragraphs: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, first, Some(&format!("{text}\n\u{2022} ")), &style).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let new = blocks.iter().position(|b| b.editor_text.trim() == "\u{2022}").expect("the new item is a paragraph");
+    rewrite_block(&mut doc, 0, new, Some("\u{2022} typed text here"), &style).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let typed = blocks.iter().find(|b| b.editor_text.contains("typed")).expect("the typed item");
+    for i in &typed.lines {
+        let l = &lines[*i];
+        if l.text.chars().any(char::is_alphabetic) {
+            assert!(l.base_font.contains("NimbusRomNo9L"), "{:?} is set in {}", l.text, l.base_font);
+        }
+    }
+}

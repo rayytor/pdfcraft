@@ -2906,6 +2906,55 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// The list marker a text opens with (a bullet, or digits and a point, then a space), in bytes.
+fn marker_prefix(text: &str) -> usize {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    match digits {
+        0 if text.starts_with("\u{2022} ") => "\u{2022} ".len(),
+        1..=4 if text[digits..].starts_with(". ") => digits + 2,
+        _ => 0,
+    }
+}
+
+/// `sources` with the text after a list marker set in the font of the item's text, not the
+/// marker's: a bullet is drawn in a symbol font that has no letters, and what is typed right
+/// behind it (in an item whose text is gone, a new one) took that font, which the page had no
+/// letters of, so Helvetica drew them. The item's text is the first run of the paragraph with
+/// letters in it, or, for a paragraph of a marker alone, that of the item above it (the nearest
+/// paragraph standing at the same left edge that opens with a marker and has text).
+fn body_after_marker(
+    doc: &Document,
+    page: usize,
+    block: &TextBlock,
+    draft: &str,
+    mut sources: Vec<(std::ops::Range<usize>, usize)>,
+    lines: &[TextLine],
+    style: &BlockStyle,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    let prefix = marker_prefix(draft);
+    let Some((range, source)) = sources.first().cloned().filter(|_| prefix > 0 && style.sources.is_empty()) else {
+        return sources;
+    };
+    let lettered = |l: &TextLine| l.text.chars().any(char::is_alphanumeric);
+    // The span's source must be the marker's own run: a symbol or marker alone.
+    if range.end <= prefix || lines.get(source).is_none_or(|l| lettered(l) || marker_prefix(&format!("{} ", l.text.trim())) == 0) {
+        return sources;
+    }
+    let own = block.lines.iter().copied().find(|i| *i != source && lines.get(*i).is_some_and(lettered));
+    let body = own.or_else(|| {
+        let left = block.rect[0];
+        crate::text::page_blocks(doc, page, lines)
+            .iter()
+            .filter(|b| b.rect[1] >= block.rect[3] - 1.0 && (b.rect[0] - left).abs() < 3.0 && marker_prefix(&b.editor_text) > 0)
+            .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+            .and_then(|b| b.lines.iter().copied().find(|i| lines.get(*i).is_some_and(lettered)))
+    });
+    let Some(body) = body else { return sources };
+    sources[0] = (range.start..prefix, source);
+    sources.insert(1, (prefix..range.end, body));
+    sources
+}
+
 /// `sources` with each mark over a letter (`over`, see [`super::grouping::over_marks`]) styling
 /// only itself: what is typed right behind it takes the style of its letter's line, not the
 /// mark's (small, raised and drawn back over the letter).
@@ -3278,6 +3327,7 @@ pub(crate) fn rewrite_styled_block(
     // The marks drawn over a letter: each is drawn again where it was from its letter's end.
     let over = super::grouping::over_marks(&block.rows, lines);
     let sources = draft_sources(block, draft, style)?;
+    let sources = body_after_marker(doc, page, block, draft, sources, lines, style);
     let sources = marks_style_themselves(draft, sources, &over, lines, style);
     let sources = rules_end_at_words(draft, sources, lines, style);
     let mut styled = apply_range_styles(first, lines, sources, &ranges, style);
