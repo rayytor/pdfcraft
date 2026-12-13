@@ -136,6 +136,12 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     })
 }
 
+/// How much (in em) even the narrowest word gap of the one wrapped row of a paragraph must be wider
+/// than the gaps of its last row, to say the row was stretched with no word spacing set: a
+/// left-aligned paragraph's rows differ by a few hundredths of an em at most, and a row with a tab
+/// in it has the tab's wide gap among the natural ones.
+const LONE_ROW_SPREAD: f64 = 0.1;
+
 /// Where the rows of a justified paragraph end (user space, upright text): `None` when the
 /// paragraph is not justified. It is when every row a wrap ends (not the last, nor one before a
 /// kept line break) reaches one right edge, and its word gaps show the stretch: they differ from
@@ -169,6 +175,8 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
     let mut ends = Vec::new();
     let mut gaps = Vec::new();
     let mut spaced = false;
+    // The narrowest word gap of the wrapped rows.
+    let mut least_wrapped_gap: Option<f64> = None;
     for (index, row) in block.rows.iter().enumerate() {
         let w = words(row);
         let wrapped = index + 1 < block.rows.len() && break_gap(block, lines, index + 1, None, true).is_some();
@@ -183,6 +191,8 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
             continue;
         }
         ends.push(w.last().map_or(f64::NAN, |b| b[1]));
+        let least = w.windows(2).map(|p| p[1][0] - p[0][1]).fold(f64::INFINITY, f64::min);
+        least_wrapped_gap = Some(least_wrapped_gap.map_or(least, |l| l.min(least)));
         spaced |= row.iter().filter_map(|i| lines.get(*i)).any(|l| {
             let state = &l.origin.state;
             state.word_spacing * state.scale * across(l) > size * 0.02
@@ -201,8 +211,13 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
     }
     let spread = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gaps.iter().copied().fold(f64::INFINITY, f64::min);
     let stretched = spaced || (gaps.len() >= 2 && spread > size * 0.03);
-    // One wrapped row alone could end anywhere; only its spacing says it was stretched.
-    (stretched && (ends.len() >= 2 || spaced)).then_some(edge)
+    // One wrapped row alone could end anywhere; only its spacing says it was stretched: word
+    // spacing, or gaps much wider (or narrower) than those of the paragraph's last row.
+    let wide = match (ends.len(), least_wrapped_gap, gaps.last()) {
+        (1, Some(least), Some(last)) if gaps.len() >= 2 => least - last > size * LONE_ROW_SPREAD,
+        _ => false,
+    };
+    (stretched && (ends.len() >= 2 || spaced || wide)).then_some(edge)
 }
 
 /// The paragraphs `lines` make, on a page that also draws pictures and shapes: `drawn` gives their boxes in

@@ -15980,3 +15980,25 @@ fn a_long_insertion_keeps_the_styles_of_the_words_around_it() {
     assert!(italic.contains("slowly"), "the italic word lost its style: {italic:?}");
     assert!(!italic.contains("word word"), "the typed words took the italic style: {italic:?}");
 }
+
+/// Dokuman: a paragraph of two rows whose first row is stretched to the right edge by gaps set in
+/// its text (no word spacing) is justified, though only one row ends at the edge: typed into, its
+/// rows still end there, and what wraps on to a row of its own is left-aligned.
+#[test]
+fn a_paragraph_of_two_rows_with_a_stretched_first_row_stays_justified() {
+    let src = "BT /F1 12 Tf 1 0 0 1 72 700 Tm [(alpha) -900 (beta) -900 (gamma) -900 (delta) -900 (epsilon) -900 (zeta)] TJ \
+               1 0 0 1 72 686 Tm (eta theta iota kappa) Tj ET";
+    let mut doc = text_page(src);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 2, "{:?}", block.rows);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let edge = text::justified_edge(&block, &lines).expect("a stretched row says the paragraph is justified");
+    let draft = format!("{} lambda mu nu xi omicron pi rho sigma tau", block.reflow_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default()).unwrap();
+    let rows: Vec<_> = text::text_lines(&doc, 0).unwrap();
+    assert!(rows.len() >= 3, "{:?}", rows.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+    let first = rows.iter().map(|l| l.rect[2]).fold(0.0, f64::max);
+    assert!((first - edge).abs() < 1.0, "the first row ends at {first}, not at the edge {edge}");
+    let last = rows.last().unwrap();
+    assert!((last.rect[0] - 72.0).abs() < 1.0, "the last row starts at {}, not at the left edge", last.rect[0]);
+}
