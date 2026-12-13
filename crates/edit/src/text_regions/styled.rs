@@ -3234,9 +3234,7 @@ pub(crate) fn rewrite_styled_block(
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, centered)?;
     // The room between the page's margins, where it has them: a word wider than that breaks.
-    let margin_room = crate::text::column(doc, &p, block.rect, block.rows.len())
-        .filter(|_| !centered)
-        .map_or(f64::INFINITY, |[_, edge]| (edge - (block.rect[0] + dx)).max(1.0));
+    let margin_room = crate::text::break_room(doc, &p, block.rect, block.rows.len(), dx, centered);
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
     let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
     let prepared = CharacterPreparation {

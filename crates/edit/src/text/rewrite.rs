@@ -1453,7 +1453,7 @@ pub(crate) fn rewrite_block_from(
         centred,
     };
     // The room between the page's margins, where it has them: a word wider than that breaks.
-    let margin_room = geometry.column.map(|[_, edge]| (edge - (b.rect[0] + move_dx)).max(size * k));
+    let margin_room = super::break_room(doc, &p, b.rect, b.rows.len(), move_dx, centred || !upright);
     let width = geometry.width(style.width)?;
     let width = if style.indent.is_some() { (width - effective_indent).clamp((size * k).min(14_400.0), 14_400.0) } else { width };
     // A justified paragraph keeps its justification and wraps to the edge its rows were stretched
@@ -1513,7 +1513,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
-    let wrapped = wrap_breaking(&text, width + 0.5, margin_room.map_or(f64::INFINITY, |room| room + 0.5), |s| advance.of(s));
+    let wrapped = wrap_breaking(&text, width + 0.5, margin_room + 0.5, |s| advance.of(s));
     let font = choose_font(
         doc,
         &FontInputs {

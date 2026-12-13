@@ -57,7 +57,7 @@ mod painted;
 pub(crate) use painted::{PagePaint, page_paint};
 pub use painted::{content_bounds, drop_outside, page_is_blank};
 mod margins;
-pub(crate) use margins::{alignment_column, column, side_margins};
+pub(crate) use margins::{alignment_column, break_room, column, side_margins};
 pub use margins::{page_margins, set_page_margins};
 mod pull;
 pub use pull::{page_ends_short, page_overflows, pull_from_next_page, push_to_next_page};
