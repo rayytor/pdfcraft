@@ -105,6 +105,8 @@ mod find_replace_rows_tests;
 #[cfg(test)]
 mod blank_rows_tests;
 #[cfg(test)]
+mod kept_rows_tests;
+#[cfg(test)]
 mod list_item_tests;
 #[cfg(test)]
 mod marked_isolation_tests;

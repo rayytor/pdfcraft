@@ -2231,7 +2231,7 @@ fn plain_ranges(style: &BlockStyle) -> bool {
         && style.aligns.is_empty()
         && style.line_spacing.is_none()
         && style.word_spacing.is_none()
-        && style.space_after.is_none()
+        && own_space_after(style).is_none()
         && style.indent.is_none()
         && style.rotation.is_none()
         && style.script.is_none()
@@ -2344,7 +2344,7 @@ fn exact_rows(
     row_ranges: &[std::ops::Range<usize>],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     keeps_widths: bool,
-) -> Vec<Option<Vec<(f64, f64)>>> {
+) -> Vec<Option<Vec<KeptPlace>>> {
     let none = vec![None; rows.len()];
     let draft_chars: Vec<char> = draft.chars().collect();
     // A letter kept in its source's own glyph goes by a stand-in ([`keep_source_glyphs`]).
@@ -2357,6 +2357,7 @@ fn exact_rows(
     let (map, _, _) = draft_origins(block, draft);
     let untouched = untouched_rows(block, draft, row_ranges);
     let editor_chars: Vec<char> = editor.chars().collect();
+    let starts: HashMap<usize, Vec<bool>> = block.lines.iter().filter_map(|i| Some((*i, run_starts(lines.get(*i)?)))).collect();
     rows.iter()
         .zip(row_ranges)
         .enumerate()
@@ -2372,21 +2373,36 @@ fn exact_rows(
             if hyphen {
                 at_editor.push(at_editor.last().copied().flatten().map(|e| e + 1).filter(|e| editor_chars.get(*e) == Some(&'-')));
             }
-            at_editor
+            let places = at_editor
                 .iter()
                 .zip(row)
                 .map(|(e, c)| {
-                    let (line, at) = (*e).and_then(|e| origin.get(e).copied().flatten())?;
+                    // A space between two of the row's runs that no glyph drew (the gap after a
+                    // bullet) has no place of its own: it stays a gap.
+                    let Some((line, at)) = (*e).and_then(|e| origin.get(e).copied().flatten()) else {
+                        return c.0.is_whitespace().then_some(None);
+                    };
                     // Every letter must be one its font can show.
                     let m = metrics.get(&c.2)?;
                     if !c.0.is_whitespace() && m.encode(c.0.encode_utf8(&mut [0; 4])).is_none() {
                         return None;
                     }
                     let source = lines.get(line).filter(|_| own.contains(&line))?;
-                    source.char_x.get(at).map(|x| (*x, source.origin.baseline))
+                    let show = if starts.get(&line).and_then(|s| s.get(at)).copied().unwrap_or(false) { Show::Starts } else { Show::Follows };
+                    source.char_x.get(at).map(|x| Some((*x, source.origin.baseline, show)))
                 })
-                .collect::<Option<Vec<_>>>()
-                .filter(|xs| ligatures_encode(row, xs, metrics))
+                .collect::<Option<Vec<_>>>()?;
+            // A gap stands where the letter after it is (or, at the end, the one before it).
+            let placed = |from: &mut dyn Iterator<Item = &Option<KeptPlace>>| from.flatten().next().copied();
+            let places: Option<Vec<KeptPlace>> = (0..places.len())
+                .map(|i| match places.get(i).copied().flatten() {
+                    Some(place) => Some(place),
+                    None => {
+                        placed(&mut places.iter().skip(i + 1)).or_else(|| placed(&mut places.iter().take(i).rev())).map(|(x, y, _)| (x, y, Show::Gap))
+                    }
+                })
+                .collect();
+            places.filter(|xs| ligatures_encode(row, xs, metrics))
         })
         .collect()
 }
@@ -2456,7 +2472,7 @@ fn stretch_edge(kept: Option<f64>, asked: Option<crate::added::Align>, beside: O
 /// Letters that start where the one before them does are one glyph (a ligature 'ti'): drawn
 /// apart they would sit on each other, so a row keeps its positions only where its font has a
 /// glyph for each such group of letters.
-fn ligatures_encode(row: &[StyledChar], xs: &[(f64, f64)], metrics: &std::collections::BTreeMap<String, Metrics>) -> bool {
+fn ligatures_encode(row: &[StyledChar], xs: &[KeptPlace], metrics: &std::collections::BTreeMap<String, Metrics>) -> bool {
     ligatures(row.iter().map(|c| c.0), xs.iter().map(|p| p.0)).iter().all(|group| {
         group.len() < 2
             || row.get(group.clone()).is_some_and(|cs| {
@@ -2482,27 +2498,97 @@ fn ligatures(chars: impl Iterator<Item = char>, xs: impl Iterator<Item = f64>) -
     groups
 }
 
-/// A run drawn with each character at `xs` (user space): its glyphs in one `TJ` whose numbers
-/// take each glyph from where the one before ends to where the source drew it. `k` is how wide a
-/// unit of text space is along x in user space. Its operators and the width it spans.
-fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f64; 6], size: f64, k: f64) -> Result<(Vec<Op>, f64), EditError> {
+/// Where a letter a rewrite keeps where the source drew it goes: its x and baseline (user space),
+/// and how the source drew it there.
+type KeptPlace = (f64, f64, Show);
+
+/// How the source drew a letter a rewrite keeps in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Show {
+    /// Right after the letter before it, in the same show.
+    Follows,
+    /// As the first letter of a show (a `Tj` or `TJ`), placed by a move of its own.
+    Starts,
+    /// Not at all: a space between two of the row's runs that the gap between them stands for.
+    Gap,
+}
+
+/// Which characters of `line`'s text start one of the runs it joins (a show operator of its own,
+/// placed by the move before it). All `false` when its runs don't spell its text.
+fn run_starts(line: &TextLine) -> Vec<bool> {
+    let count = line.text.chars().count();
+    let mut starts = vec![false; count];
+    let mut at = 0;
+    for (text, _, spaced) in line.runs() {
+        at += usize::from(spaced);
+        if let Some(start) = starts.get_mut(at) {
+            *start = true;
+        }
+        at += text.chars().count();
+    }
+    if at != count {
+        return vec![false; count];
+    }
+    starts
+}
+
+/// A run drawn with each character at `xs` (user space), its letters in the shows the source drew
+/// them in (`shows`): each show is moved to where its first letter was with a `Td`, and its
+/// glyphs are in one `TJ` whose numbers take each from where the one before ends to where the
+/// source drew it. A reader that measures glyphs a little differently (PDFium rounds a composite
+/// font's widths down to whole units) then lays them out as it does the source's, and a show that
+/// follows on is not moved by what the ones before it measure. `k` is how wide a unit of text
+/// space is along x in user space. Its operators and the width it spans.
+#[allow(clippy::too_many_arguments)]
+fn exact_run(
+    m: &Metrics,
+    chars: &[char],
+    xs: &[f64],
+    shows: &[Show],
+    state: &TextState,
+    tm: [f64; 6],
+    size: f64,
+    k: f64,
+) -> Result<(Vec<Op>, f64), EditError> {
     let n = pdfcraft_content::num;
+    // The moves to the letters' places to a millionth: as finely as a program writes its own,
+    // so that the letters land where the source's moves put them.
+    let fine = |v: f64| {
+        let v = (v * 1e6).round() / 1e6;
+        if v.fract() == 0.0 && v.abs() < 1e15 { Object::Int(v as i64) } else { Object::Real(v) }
+    };
     let unit = state.scale * k;
-    if unit.abs() < 1e-9 || size.abs() < 1e-9 || chars.len() != xs.len() {
+    if unit.abs() < 1e-9 || k.abs() < 1e-9 || size.abs() < 1e-9 || chars.len() != xs.len() {
         return Err(EditError::Invalid("a run's positions could not be kept".into()));
     }
+    let mut ops = vec![Op::new("BT", vec![])];
+    ops.extend(state.ops());
+    ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
     let mut array = Vec::new();
     let mut pen = xs.first().copied().unwrap_or(0.0);
     let start = pen;
+    // Where the show being written starts: a `Td` goes on from there.
+    let mut show = pen;
     for group in ligatures(chars.iter().copied(), xs.iter().copied()) {
         let (Some(text), Some(x)) = (chars.get(group.clone()).map(|cs| cs.iter().collect::<String>()), xs.get(group.start)) else { continue };
+        if shows.get(group.start) == Some(&Show::Gap) {
+            continue;
+        }
         let Some(bytes) = (if group.len() > 1 { m.encode_ligature(&text) } else { m.encode(&text) }) else { continue };
+        if group.start > 0 && shows.get(group.start) == Some(&Show::Starts) {
+            if !array.is_empty() {
+                ops.push(Op::new("TJ", vec![Object::Array(std::mem::take(&mut array))]));
+            }
+            ops.push(Op::new("Td", vec![fine((x - show) / k), n(0.0)]));
+            show = *x;
+            pen = *x;
+        }
         // Kerning finer than a thousandth of an em is dropped; glyphs that follow on unmoved
         // share one string.
         let number = -(x - pen) / unit * 1000.0 / size;
         let moved = number.abs() >= 0.5;
         if moved {
-            array.push(n(number));
+            array.push(fine(number));
         }
         let advance = m
             .codes(&bytes)
@@ -2516,10 +2602,9 @@ fn exact_run(m: &Metrics, chars: &[char], xs: &[f64], state: &TextState, tm: [f6
         }
         pen = if moved { *x } else { pen } + advance;
     }
-    let mut ops = vec![Op::new("BT", vec![])];
-    ops.extend(state.ops());
-    ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
-    ops.push(Op::new("TJ", vec![Object::Array(array)]));
+    if !array.is_empty() {
+        ops.push(Op::new("TJ", vec![Object::Array(array)]));
+    }
     ops.push(Op::new("ET", vec![]));
     Ok((ops, pen - start))
 }
@@ -2588,8 +2673,20 @@ fn plain_text(style: &BlockStyle) -> bool {
         list_item: false,
         flow_around: Vec::new(),
         unflow: None,
+        space_after: own_space_after(style),
+        typed_gap: None,
+        rows_made: 0,
+        blank_hang: None,
+        blank_gap: None,
         ..style.clone()
     } == BlockStyle::default()
+}
+
+/// The gap after the paragraph's line ends that was asked for as formatting: not the one the
+/// engine sets between the paragraphs a typed line end makes ([`BlockStyle::typed_gap`]), which
+/// goes only between those and moves no row above them.
+fn own_space_after(style: &BlockStyle) -> Option<f64> {
+    style.space_after.filter(|gap| style.typed_gap != Some(*gap))
 }
 
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
@@ -3907,11 +4004,13 @@ pub(crate) fn rewrite_styled_block(
                 };
                 segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
             } else if let Some(xs) = positions {
+                let shows: Vec<Show> = xs.iter().map(|p| p.2).collect();
                 let xs: Vec<f64> = xs.iter().map(|p| p.0).collect();
                 // Along x, text space is as wide as the source's matrices make it (a row squeezed
                 // with a matrix 0.37 % narrower than it is tall drifted by a point and a half).
                 let along = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).0[0];
-                let (ops, width) = exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &state, tm, size_of(source, item.1), along)?;
+                let (ops, width) =
+                    exact_run(m, &segment.iter().map(|c| c.0).collect::<Vec<_>>(), &xs, &shows, &state, tm, size_of(source, item.1), along)?;
                 block_ops.extend(ops);
                 segment_width = width;
                 kept_widths = Some(kept_letter_widths(&xs, x + width));
