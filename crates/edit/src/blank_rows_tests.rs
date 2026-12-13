@@ -1,0 +1,135 @@
+//! Empty rows that Dokuman typed (a line end pressed on an empty row) are rows of the paragraph
+//! above them when the page is read again: its text ends with their line ends, so the caret can
+//! stop on them, text typed on one goes there, and taking one away closes the gap.
+use std::sync::Arc;
+
+use pdfcraft_cos::Document;
+
+use super::*;
+
+fn page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+const SRC: &str = "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Alpha) Tj ET";
+
+fn typed() -> BlockStyle {
+    BlockStyle { push_below: true, paragraphs: true, list_item: true, ..Default::default() }
+}
+
+fn texts(doc: &Document) -> Vec<String> {
+    text::text_blocks(doc, 0).unwrap().iter().map(|b| b.editor_text.clone()).collect()
+}
+
+fn baseline(doc: &Document, word: &str) -> f64 {
+    text::text_lines(doc, 0).unwrap().iter().find(|l| l.text == word).unwrap().origin_baseline()
+}
+
+/// "Alpha", an empty row, "Third", written and read again.
+fn written() -> Document {
+    let mut doc = page(SRC);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n\nThird"), &typed()).unwrap();
+    doc
+}
+
+#[test]
+fn an_empty_row_between_two_paragraphs_is_read_back_as_the_end_of_the_first() {
+    let doc = written();
+    assert_eq!(texts(&doc), ["Alpha\n", "Third"]);
+    let step = baseline(&doc, "Alpha") - baseline(&doc, "Third");
+    assert!(step > 2.0 * 14.4 - 0.1, "the empty row has its room: {step}");
+    // Two empty rows, and a page that never had any.
+    let mut two = page(SRC);
+    text::rewrite_block(&mut two, 0, 0, Some("Alpha\n\n\nThird"), &typed()).unwrap();
+    assert_eq!(texts(&two), ["Alpha\n\n", "Third"]);
+    let plain = page("BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Alpha) Tj ET BT /F1 12 Tf 14.4 TL 1 0 0 1 72 650 Tm (Third) Tj ET");
+    assert_eq!(texts(&plain), ["Alpha", "Third"], "gaps of an ordinary page are not empty rows");
+}
+
+#[test]
+fn text_typed_on_the_empty_row_goes_there() {
+    let mut doc = written();
+    let third = baseline(&doc, "Third");
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\nMID"), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\nMID", "Third"]);
+    assert!((baseline(&doc, "Third") - third).abs() < 0.05, "the row was there: {} vs {third}", baseline(&doc, "Third"));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().find(|l| l.text == "MID").unwrap().origin_baseline() < baseline(&doc, "Alpha"));
+}
+
+#[test]
+fn taking_the_empty_row_away_pulls_the_next_paragraph_up_by_one_row() {
+    let mut doc = written();
+    let third = baseline(&doc, "Third");
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha"), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_eq!(texts(&doc), ["Alpha", "Third"]);
+    let moved = baseline(&doc, "Third") - third;
+    assert!((moved - 14.4).abs() < 1.0, "pulled up by {moved}");
+    // And back: an empty row typed again.
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n", "Third"]);
+    assert!((baseline(&doc, "Third") - third).abs() < 1.0);
+}
+
+#[test]
+fn an_empty_row_at_the_end_of_the_last_paragraph_is_kept() {
+    let mut doc = page(SRC);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &typed()).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n"]);
+}
+
+#[test]
+fn the_paragraph_below_joined_onto_one_that_ends_with_an_empty_row() {
+    let mut doc = written();
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 1, Some(""), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n"]);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\nThird"), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\nThird"]);
+}
+
+/// A paragraph of several rows that ends with an empty row, and the paragraph below joined onto
+/// it (Backspace in Dokuman): it keeps its rows, wrapped where the source wrapped.
+#[test]
+fn a_wrapped_paragraph_that_ends_with_an_empty_row_keeps_its_wraps_when_edited() {
+    let row = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et";
+    let src = format!(
+        "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm ({row}) Tj T* ({row}) Tj T* (the last row.) Tj ET \
+         BT /F1 12 Tf 14.4 TL 1 0 0 1 72 642 Tm (Next paragraph.) Tj ET"
+    );
+    let mut doc = page(&src);
+    let first = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(first.rows.len(), 3);
+    let typed = BlockStyle { push_below: true, paragraphs: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{}\n", first.reflow_text)), &typed).unwrap();
+    let ended = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(ended.len(), 2, "{:?}", ended.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    assert!(ended[0].editor_text.ends_with('\n'));
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 1, Some(""), &style).unwrap();
+    let joined = format!("{}\nNext paragraph.", ended[0].reflow_text.trim_end());
+    text::rewrite_block(&mut doc, 0, 0, Some(&joined), &style).unwrap();
+    let after = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(after[0].rect[2] <= first.rect[2] + 1.0, "wrapped as before: {:?} against {:?}", after[0].rect, first.rect);
+    assert!(after[0].rows.len() >= 4, "{} rows", after[0].rows.len());
+}

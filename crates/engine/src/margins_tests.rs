@@ -194,7 +194,8 @@ fn lines_typed_as_paragraphs_are_paragraphs_of_their_own() {
         let read =
             |s: &Session| -> Vec<(String, [f64; 4])> { s.get(id).unwrap().text_blocks(0).iter().map(|b| (b.reflow_text.clone(), b.rect)).collect() };
         let before = read(&s);
-        assert_eq!(before.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["A title", body, "The end"]);
+        // The empty row typed between the paragraphs is read back as the end of the one above it.
+        assert_eq!(before.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["A title", format!("{body}\n").as_str(), "The end"]);
         let centred = BlockStyle { align: Some(crate::TextAlign::Center), push_below: true, ..Default::default() };
         s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "A title".into(), style: centred }).unwrap();
         let after = read(&s);

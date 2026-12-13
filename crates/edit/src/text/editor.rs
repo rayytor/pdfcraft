@@ -220,7 +220,7 @@ pub(crate) fn layout_draft_kept(
     // Empty rows typed at the end (Enter pressed after the last word) are drawn as nothing, but
     // take their room as empty rows between words do: a row each, at the paragraph's leading.
     // Those the paragraph ended with already are in its own room, and so are those made for it.
-    let empty_rows = end_rows(text) - end_rows(&source.editor_text) - style.rows_made as f64;
+    let empty_rows = end_rows(text) - end_rows(&source.editor_text) - style.rows_unseen(source) as f64;
     if empty_rows != 0.0
         && let Some(low) = lowest
     {

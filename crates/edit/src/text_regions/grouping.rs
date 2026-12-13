@@ -260,8 +260,25 @@ pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f
             }
         }
     }
+    for block in &mut blocks {
+        end_with_blank_rows(block, lines);
+    }
     blocks
 }
+
+/// The empty rows a rewrite wrote after the paragraph's last row (`/PCBlank`, [`TextLine::blank_after`])
+/// are its last rows: its texts end with their line ends, so a caret can stand on each and text
+/// typed there goes there. Only rows written for that count; a gap between two paragraphs of
+/// an ordinary page is no empty row.
+fn end_with_blank_rows(block: &mut TextBlock, lines: &[TextLine]) {
+    let blank: usize = block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).map(|l| l.blank_after).sum();
+    let blank = blank.min(MAX_BLANK_ROWS);
+    block.editor_text.push_str(&"\n".repeat(blank));
+    block.reflow_text.push_str(&"\n".repeat(blank));
+}
+
+/// Most empty rows after a paragraph that a read gives it.
+const MAX_BLANK_ROWS: usize = 1000;
 
 /// How far a thing may stand above or below a row, in the row's size, and still be beside it:
 /// layout programs keep text a little away from what it wraps around (InDesign's text wrap
