@@ -3824,6 +3824,96 @@ fn rows_of_letters_made_larger_by_a_range_are_a_larger_step_apart() {
     }
 }
 
+/// A size chosen for the letters from the second row on (the first row unchanged): each row is as
+/// high as its largest letter, so no row overprints the one above it, and what lies below moves
+/// down. The paragraph stays one paragraph.
+#[test]
+fn rows_made_larger_from_the_second_row_on_do_not_overprint_and_push_the_text_below() {
+    let words = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz ";
+    let body = format!(
+        "BT /F1 12 Tf 72 700 Td 14 TL ({words}) Tj T* ({words}) Tj T* ({words}) Tj ET \
+         BT /F1 12 Tf 72 640 Td (Below the paragraph) Tj ET"
+    );
+    let mut doc = text_page(&body);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    assert_eq!(block.rows.len(), 3, "{:?}", block.editor_text);
+    let from = words.trim_end().len() + 1;
+    let below_before = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text.starts_with("Below")).unwrap().origin_baseline();
+    let style = text::BlockStyle {
+        push_below: true,
+        ranges: vec![text::RangeStyle { range: from..block.reflow_text.len(), size: Some(26.0), ..Default::default() }],
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.reflow_text), &style).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let rows: Vec<_> = lines.iter().filter(|l| !l.text.starts_with("Below")).collect();
+    assert!(rows.len() >= 3, "{rows:?}");
+    // The first row stays; the rows after it are far enough apart for the larger letters.
+    assert!((rows[0].origin_baseline() - 700.0).abs() < 0.1, "{}", rows[0].origin_baseline());
+    for pair in rows.windows(2) {
+        let (above, under) = (pair[0], pair[1]);
+        let gap = above.origin_baseline() - under.origin_baseline();
+        let need = 0.2 * above.size + 0.9 * under.size;
+        assert!(gap >= need - 0.1, "rows {gap} apart, the letters need {need}: {above:?} {under:?}");
+    }
+    let below = lines.iter().find(|l| l.text.starts_with("Below")).unwrap().origin_baseline();
+    assert!(below < below_before - 20.0, "the text below is at {below}, was {below_before}");
+}
+
+/// A paragraph made larger a size at a time wraps at the column's edge each time, not at its own
+/// widest row (rows made larger end ragged, and every step would narrow the paragraph); made
+/// smaller by a small step, the text below comes back up by that step.
+#[test]
+fn a_paragraph_resized_in_steps_keeps_the_width_of_its_column_and_gives_the_room_back() {
+    let words = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz ";
+    let body = format!(
+        "BT /F1 12 Tf 72 700 Td 14 TL ({words}) Tj T* ({words}) Tj T* ({words}) Tj ET \
+         BT /F1 12 Tf 72 600 Td 14 TL ({words}) Tj T* ({words}) Tj T* ({words}) Tj ET \
+         BT /F1 12 Tf 72 500 Td (Last) Tj ET"
+    );
+    let mut doc = text_page(&body);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
+    let edge = blocks[0].rect[2];
+    let resize = |doc: &mut Document, size: f64| {
+        let block = text::text_blocks(doc, 0).unwrap().remove(1);
+        let style = text::BlockStyle {
+            push_below: true,
+            ranges: vec![text::RangeStyle { range: 0..block.reflow_text.len(), size: Some(size), ..Default::default() }],
+            ..Default::default()
+        };
+        text::rewrite_block(doc, 0, 1, Some(&block.reflow_text), &style).unwrap();
+        let blocks = text::text_blocks(doc, 0).unwrap();
+        assert_eq!(blocks.len(), 3, "size {size}: {:?}", blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>());
+    };
+    let last = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text == "Last").unwrap().origin_baseline();
+    for size in 13..=20 {
+        resize(&mut doc, f64::from(size));
+        let right = text::text_blocks(&doc, 0).unwrap()[1].rect[2];
+        assert!(right > edge - 40.0, "size {size}: the paragraph ends at {right}, its column at {edge}");
+    }
+    let grown = last(&doc);
+    resize(&mut doc, 19.0);
+    assert!(last(&doc) > grown + 1.0, "the text below did not come back up: {} then {grown}", last(&doc));
+}
+
+/// A wrap that lands on a dash starts a row with it without starting a list item: the paragraph
+/// stays one.
+#[test]
+fn a_row_that_a_wrap_starts_with_a_dash_is_no_list_item() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td 14 TL (aaaa bbbb cccc dddd) Tj T* (eeee ffff) Tj ET");
+    let draft = "aaab bbbb cccc dddd \u{2013} eeee ffff gggg hhhh";
+    let style = text::BlockStyle { width: Some(118.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let all: Vec<_> = blocks.iter().map(|b| b.editor_text.as_str()).collect();
+    assert!(all.iter().any(|t| t.lines().any(|row| row.starts_with('\u{2013}'))), "{all:?}");
+    assert_eq!(blocks.len(), 1, "{all:?}");
+}
+
 /// The first row is unchanged, so the rewrite leaves it in the source stream and skips the
 /// paragraph marker. The added row then sits one leading above the neighbour.
 #[test]

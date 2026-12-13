@@ -1158,7 +1158,8 @@ fn paragraph_geometry(
         (edge - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         // Its box ends with its widest row: typed on, it has the room up to the page's margin.
-        let edge = crate::text::column(doc, page, block.rect, block.rows.len()).filter(|_| !centred).map_or(block.rect[2], |[_, edge]| edge - dx);
+        let own = style.neighbour_edges.filter(|_| !centred).map_or(block.rect[2], |[_, right]| right - dx);
+        let edge = crate::text::column(doc, page, block.rect, block.rows.len()).filter(|_| !centred).map_or(own, |[_, edge]| edge - dx);
         edge.max(block.rect[2]) - block.rect[0]
     };
     Ok((dx, dy, style.width.unwrap_or(natural).clamp(1.0, 14_400.0)))
@@ -1178,10 +1179,11 @@ fn row_step(style: &BlockStyle, size: f64, source_leading: f64, grown: f64) -> f
     }
 }
 
-/// How much larger than the source the letters of the whole paragraph are made by ranges that
-/// give a size: the least over its rows, so that a word made larger in one row leaves the others
-/// where they are, and every row of text made larger is a larger step apart.
-fn paragraph_growth(rows: &StyledRows, lines: &[TextLine], parents: &HashMap<usize, usize>, overrides: &HashMap<usize, &RangeStyle>) -> f64 {
+/// How much larger than the source the letters of each row are made by ranges that give a size:
+/// the most over the row's letters, 1 for a row with no letter resized. A row's height follows
+/// its largest letter, so a word made larger in one row makes that row a larger step from its
+/// neighbours and leaves the others as they are.
+fn row_growths(rows: &StyledRows, lines: &[TextLine], parents: &HashMap<usize, usize>, overrides: &HashMap<usize, &RangeStyle>) -> Vec<f64> {
     let grown_of = |index: usize| {
         // A range's letters are a clone of their source line with the size the range asks for.
         let parent = parents.get(&index).copied().filter(|_| overrides.get(&index).is_some_and(|r| r.size.is_some()));
@@ -1190,9 +1192,36 @@ fn paragraph_growth(rows: &StyledRows, lines: &[TextLine], parents: &HashMap<usi
             _ => 1.0,
         }
     };
-    let least =
-        rows.iter().map(|row| row.iter().map(|c| grown_of(c.1)).fold(f64::NAN, f64::max)).filter(|g| g.is_finite()).fold(f64::INFINITY, f64::min);
-    if least.is_finite() { least } else { 1.0 }
+    rows.iter()
+        .map(|row| {
+            let most = row.iter().map(|c| grown_of(c.1)).fold(f64::NAN, f64::max);
+            if most.is_finite() { most } else { 1.0 }
+        })
+        .collect()
+}
+
+/// The size of the largest letter of each row.
+fn row_sizes(rows: &StyledRows, lines: &[TextLine]) -> Vec<f64> {
+    rows.iter().map(|row| row.iter().filter_map(|c| lines.get(c.1)).map(|l| l.size).fold(0.0, f64::max)).collect()
+}
+
+/// How many times the source's leading the step from row `row` to the one below is. Between rows
+/// made equally larger it is as many times larger. Between rows of different sizes it is as large
+/// as the larger letters need, the room below the upper row's baseline and above the lower one's,
+/// and no smaller than the rows were (a word made a little larger in a row leaves the rows around
+/// it where they are, while one made much larger moves the rows below it down).
+fn step_growth(growths: &[f64], sizes: &[f64], leading: f64, row: usize) -> f64 {
+    let here = growths.get(row).copied().unwrap_or(1.0);
+    let Some(below) = growths.get(row + 1).copied() else { return here };
+    if (here - below).abs() < 0.01 {
+        return here;
+    }
+    let (upper, lower) = (sizes.get(row).copied().unwrap_or(0.0), sizes.get(row + 1).copied().unwrap_or(0.0));
+    // The depth of a row's descenders and the height of its capitals, in ems.
+    const BELOW: f64 = 0.2;
+    const ABOVE: f64 = 0.9;
+    let needed = if leading > 0.1 { (BELOW * upper + ABOVE * lower) / leading } else { 0.0 };
+    here.min(below).max(needed)
 }
 
 type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>);
@@ -3581,6 +3610,8 @@ pub(crate) fn rewrite_styled_block(
     // glyph widths stay exactly as they were instead of being rebuilt from the text state. A row
     // aligned on its own is reached; the rows around it are not.
     let plain = plain_text(style);
+    let growths = row_growths(&rows, lines, &parents, &overrides);
+    let resized = growths.iter().any(|g| (g - 1.0).abs() > 0.01);
     let mut kept = if plain {
         untouched_rows(block, draft, &row_ranges)
             .into_iter()
@@ -3597,7 +3628,10 @@ pub(crate) fn rewrite_styled_block(
     // Lines that become paragraphs of their own are each marked as one, so all are drawn anew too.
     let paragraphs = style.paragraphs && draft.contains('\n');
     let hung = hangs.iter().any(Option::is_some);
-    kept.iter_mut().for_each(|k| *k &= flow.is_none() && !paragraphs && !hung);
+    // Rows made larger or smaller move the ones below them: all are drawn anew, so that the
+    // paragraph is one marked paragraph again however far apart its rows come to stand (a first
+    // row left in the source and the rest drawn after it were read as two paragraphs).
+    kept.iter_mut().for_each(|k| *k &= flow.is_none() && !paragraphs && !hung && !resized);
     // The rewritten rows are drawn together, after the last of them: a kept row between two of
     // them would come before the one above it in reading order, and be read as a paragraph apart.
     let rewritten = kept.iter().position(|k| !*k).zip(kept.iter().rposition(|k| !*k));
@@ -3649,9 +3683,16 @@ pub(crate) fn rewrite_styled_block(
         block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
     const LINE_EM: f64 = 1.2;
-    let all_grown = paragraph_growth(&rows, lines, &parents, &overrides);
-    let resized = (all_grown - 1.0).abs() > 0.01;
-    let pitch = (source_leading * all_grown).max(row_step(style, largest, source_leading, all_grown)).max(largest * LINE_EM);
+    let sizes = row_sizes(&rows, lines);
+    // The step each row of the source was from the one below, where it had one.
+    let leads: Vec<f64> = (0..rows.len())
+        .map(|r| {
+            let pair = block.rows.get(r).zip(block.rows.get(r + 1)).and_then(|(a, b)| Some((main_line(a, lines)?, main_line(b, lines)?)));
+            pair.map(|(a, b)| (a.origin.baseline - b.origin.baseline).abs()).filter(|v| *v > 0.0).unwrap_or(source_leading)
+        })
+        .collect();
+    let most_grown = growths.iter().copied().fold(1.0, f64::max);
+    let pitch = (source_leading * most_grown).max(row_step(style, largest, source_leading, most_grown)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
     // This path lays rows out along user-space baselines, so the paragraph is upright here.
     let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
@@ -3678,8 +3719,9 @@ pub(crate) fn rewrite_styled_block(
         let slot = flowed(&flow, row_index);
         let anchor = anchor.unwrap_or(first);
         if kept.get(row_index).copied().unwrap_or(false) {
-            // Kept rows only occur without spacing or size changes, so this is the step below.
-            baseline -= source_leading;
+            // Kept rows only occur without spacing or size changes of their own, so this is the
+            // step below (larger where the row below is made larger).
+            baseline -= leads[row_index] * step_growth(&growths, &sizes, leads[row_index], row_index);
             continue;
         }
         if !row.is_empty() && row_index > 0 {
@@ -3860,7 +3902,7 @@ pub(crate) fn rewrite_styled_block(
             pos = end;
         }
         let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
-        baseline -= row_step(style, anchor.size, source_leading, all_grown) + extra_after;
+        baseline -= row_step(style, anchor.size, leads[row_index], step_growth(&growths, &sizes, leads[row_index], row_index)) + extra_after;
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));

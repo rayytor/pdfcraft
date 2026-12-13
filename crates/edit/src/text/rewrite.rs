@@ -1395,6 +1395,32 @@ fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
         .map(|(_, edges)| edges)
 }
 
+/// The right edge of the column paragraph `at`, of several rows, is set in, for a paragraph whose
+/// letters are made larger or smaller: its own rows end ragged, each a word short of the edge, and
+/// rewrapped at the widest of them it would narrow with every step. The edge is the widest right
+/// edge of the other paragraphs of several rows, set no larger than it, that start at its left
+/// edge. `None` where there is none wider than its own.
+fn column_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
+    let this = blocks.get(at)?;
+    if this.rows.len() < 2 || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let right = blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != at
+                && b.rows.len() >= 2
+                && !b.invisible
+                && b.rotation.abs() < 0.01
+                && (b.rect[0] - this.rect[0]).abs() <= 1.5
+                && b.size <= this.size + 0.5
+        })
+        .map(|(_, b)| b.rect[2])
+        .fold(this.rect[2], f64::max);
+    (right > this.rect[2] + 1.0).then_some([this.rect[0], right])
+}
+
 /// The width a numbered listing (paragraph `at`: rows that open with 1, 2, 3 ...) has to type on in:
 /// from its left edge to the right edge of the nearest paragraph of several rows that holds it
 /// (the caption under a figure), where there is one.
@@ -1543,6 +1569,19 @@ pub(crate) fn rewrite_block_from(
         Some(edges) => {
             edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
             &edged
+        }
+        None => style,
+    };
+    // A paragraph made larger or smaller wraps at the edge of the column it stands in, not at its
+    // own widest row (rows made larger end ragged, and each step would narrow it further).
+    let columned;
+    let resizing = style.size.is_some() || style.ranges.iter().any(|r| r.size.is_some());
+    let style = match column_edges(&blocks, block)
+        .filter(|_| resizing && style.width.is_none() && style.offset.is_none() && style.align.is_none() && style.neighbour_edges.is_none())
+    {
+        Some(edges) => {
+            columned = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
+            &columned
         }
         None => style,
     };

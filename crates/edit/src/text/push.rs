@@ -112,11 +112,15 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
         }
         return Ok(LineEdit::default());
     }
+    // A size made smaller gives up the room it made by a little (as a size made larger takes it),
+    // however small the step: a text that grows a row at a time gives it up by rows.
+    let resizing = style.size.is_some() || style.ranges.iter().any(|r| r.size.is_some());
+    let lost_least = if resizing { MIN_GROWTH } else { shape.row * MIN_ROWS_LOST };
     // Emptied, the paragraph gives up all of its room; shorter by a row or more, those rows.
     let emptied = upright && draft.trim().is_empty() && !source.editor_text.trim().is_empty();
     let rise = if emptied {
         Some(Move::Closed)
-    } else if upright && grown.is_finite() && grown < -shape.row * MIN_ROWS_LOST {
+    } else if upright && grown.is_finite() && grown < -lost_least {
         Some(Move::Up(-grown))
     } else {
         None
