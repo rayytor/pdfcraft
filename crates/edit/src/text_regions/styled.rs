@@ -2093,7 +2093,8 @@ fn ends_row(text: &[char], at: usize) -> bool {
 
 /// The source's rows as ranges of the paragraph's editor text, if they are the block's rows.
 fn source_rows(block: &TextBlock) -> Option<Vec<std::ops::Range<usize>>> {
-    let old: Vec<char> = block.editor_text.chars().collect();
+    // Not the empty rows it ends with (typed ones, read back): the block has no row of letters there.
+    let old: Vec<char> = block.editor_text.trim_end_matches('\n').chars().collect();
     let mut source_rows = Vec::new();
     let mut start = 0;
     for (i, ch) in old.iter().enumerate() {

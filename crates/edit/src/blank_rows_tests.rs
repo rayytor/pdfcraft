@@ -96,3 +96,40 @@ fn an_empty_row_at_the_end_of_the_last_paragraph_is_kept() {
     text::rewrite_block(&mut doc, 0, 0, Some("Alpha\n"), &typed()).unwrap();
     assert_eq!(texts(&doc), ["Alpha\n"]);
 }
+
+#[test]
+fn the_paragraph_below_joined_onto_one_that_ends_with_an_empty_row() {
+    let mut doc = written();
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 1, Some(""), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n"]);
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\nThird"), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\nThird"]);
+}
+
+/// A paragraph of several rows that ends with an empty row, and the paragraph below joined onto
+/// it (Backspace in Dokuman): it keeps its rows, wrapped where the source wrapped.
+#[test]
+fn a_wrapped_paragraph_that_ends_with_an_empty_row_keeps_its_wraps_when_edited() {
+    let row = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et";
+    let src = format!(
+        "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm ({row}) Tj T* ({row}) Tj T* (the last row.) Tj ET \
+         BT /F1 12 Tf 14.4 TL 1 0 0 1 72 642 Tm (Next paragraph.) Tj ET"
+    );
+    let mut doc = page(&src);
+    let first = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(first.rows.len(), 3);
+    let typed = BlockStyle { push_below: true, paragraphs: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{}\n", first.reflow_text)), &typed).unwrap();
+    let ended = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(ended.len(), 2, "{:?}", ended.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    assert!(ended[0].editor_text.ends_with('\n'));
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 1, Some(""), &style).unwrap();
+    let joined = format!("{}\nNext paragraph.", ended[0].reflow_text.trim_end());
+    text::rewrite_block(&mut doc, 0, 0, Some(&joined), &style).unwrap();
+    let after = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(after[0].rect[2] <= first.rect[2] + 1.0, "wrapped as before: {:?} against {:?}", after[0].rect, first.rect);
+    assert!(after[0].rows.len() >= 4, "{} rows", after[0].rows.len());
+}
