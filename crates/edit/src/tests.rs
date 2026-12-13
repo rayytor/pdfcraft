@@ -15903,3 +15903,22 @@ fn an_empty_row_typed_and_taken_away_leaves_everything_where_it_was() {
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(content.contains("1 0 0 1 72 685.75 Tm") && content.contains("1 0 0 1 72 644.5 Tm (the last row.) Tj"), "{content}");
 }
+
+/// Backspace at the start of a wrapped row deletes the space the wrap swallowed ("a" and "great"
+/// become "agreat"): the word is whole again and wraps as one, not where the row broke before.
+/// Two fonts make it a styled paragraph, whose rows keep the source's wraps around an edit.
+#[test]
+fn a_word_made_whole_across_a_wrap_wraps_as_one() {
+    let src = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Lorem ipsum dolor sit amet consectetur adipiscing a) Tj ET \
+               BT /F4 12 Tf 1 0 0 1 72 685.6 Tm (great number of items to count.) Tj ET";
+    let mut doc = text_page(src);
+    let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(block.rows.len(), 2, "one paragraph of two rows");
+    let draft = block.reflow_text.replace("a great", "agreat");
+    assert!(draft.contains("agreat"), "{draft}");
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &push).unwrap();
+    let rows: Vec<String> = text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.trim().to_owned()).collect();
+    assert!(rows.iter().all(|r| !r.ends_with(" a") && !r.starts_with("great")), "the word is split again: {rows:?}");
+    assert!(rows.iter().any(|r| r.contains("agreat")), "{rows:?}");
+}

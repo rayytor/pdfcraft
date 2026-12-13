@@ -2014,6 +2014,12 @@ fn source_rows(block: &TextBlock) -> Option<Vec<std::ops::Range<usize>>> {
     (source_rows.len() == block.rows.len()).then_some(source_rows)
 }
 
+/// A letter or digit of a script whose words are set apart by spaces (not Thai, Chinese, Japanese
+/// or Korean, whose rows may break between any two letters).
+fn spaced_letter(c: char) -> bool {
+    c.is_alphanumeric() && (c as u32) < 0x0E00
+}
+
 /// Where the draft must wrap to keep the source's rows: each draft position whose character starts
 /// a source row (and whether the source row before it ends in a hyphen the draft hasn't got, a word
 /// the source split), and the part of the draft before the edit and after it.
@@ -2042,7 +2048,13 @@ impl SourceWraps {
                 if j > 0 && last_row != Some(newline) {
                     last_row = Some(newline);
                     let hyphen = newline >= 1 && old.get(newline - 1) == Some(&'-') && new.get(j - 1) != Some(&'-') && new.get(j - 1) != Some(&'\n');
-                    starts.insert(j, hyphen);
+                    // A row that started a word (after the space the wrap swallowed) no longer does
+                    // when the draft took that space away: the word is whole again and wraps as
+                    // one, not at the old place in the middle of it (Backspace at a row's start).
+                    let glued = !hyphen && matches!((new.get(j - 1), new.get(j)), (Some(a), Some(b)) if spaced_letter(*a) && spaced_letter(*b));
+                    if !glued {
+                        starts.insert(j, hyphen);
+                    }
                 }
             }
         }
