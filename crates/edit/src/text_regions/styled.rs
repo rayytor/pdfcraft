@@ -2898,7 +2898,15 @@ const MAX_FLOW_TRIES: usize = 256;
 /// A paragraph that flows around a picture already has rows on one line (beside the picture on
 /// both sides) and lines without a row (where it had no room beside it): its lines are its rows'
 /// baselines, one each, and the lines a leading apart in the gaps between them.
-fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, width: f64, first: &TextLine, around: &[[f64; 4]]) -> Flow {
+fn paragraph_flow(
+    block: &TextBlock,
+    lines: &[TextLine],
+    style: &BlockStyle,
+    width: f64,
+    centered: bool,
+    first: &TextLine,
+    around: &[[f64; 4]],
+) -> Flow {
     let (mut ascent, mut descent) = (first.size * 0.8, first.size * 0.2);
     let mut rows: Vec<f64> = Vec::new();
     for row in &block.rows {
@@ -2929,9 +2937,12 @@ fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, wid
     if style.line_spacing.is_some() || style.size.is_some() {
         baselines.truncate(1);
     }
+    // A centred line (a title) is laid out in the box it already sits in: the room up to the
+    // page's margin, which a single row is given otherwise, would put it outside the text.
+    let right = if centered { block.rect[2].max(block.rect[0] + first.size) } else { block.rect[0] + width };
     let shape = FlowShape {
         left: block.rect[0],
-        right: block.rect[0] + width,
+        right,
         size: first.size,
         ascent,
         descent,
@@ -2943,10 +2954,18 @@ fn paragraph_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, wid
 
 /// The lines of `block` when its rows don't simply follow the source's: around the pictures
 /// `around`, or without them again ([`BlockStyle::unflow`]).
-fn block_flow(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, width: f64, first: &TextLine, around: &[[f64; 4]]) -> Option<Flow> {
+fn block_flow(
+    block: &TextBlock,
+    lines: &[TextLine],
+    style: &BlockStyle,
+    width: f64,
+    centered: bool,
+    first: &TextLine,
+    around: &[[f64; 4]],
+) -> Option<Flow> {
     match style.unflow {
         Some(to) => Some(unflowed(block, lines, to, first)),
-        None => (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, first, around)),
+        None => (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, centered, first, around)),
     }
 }
 
@@ -3326,7 +3345,7 @@ pub(crate) fn rewrite_styled_block(
     let flow_indent = |row: usize| flow_indent(&indents, row);
     // Rows flowing around pictures (Dokuman's Wrap Text Around) take the room their lines leave
     // beside them, from the first row a picture moves or shortens on.
-    let mut flow = block_flow(block, lines, style, width, first, around);
+    let mut flow = block_flow(block, lines, style, width, centered, first, around);
     // Such a row's room, and where it starts: a row at the column's left edge keeps its indent.
     let flowed = |flow: &Option<Flow>, row: usize| -> Option<(Slot, f64)> {
         let f = flow.as_ref().filter(|f| row >= f.leading_free())?;

@@ -77,6 +77,19 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // The room made for empty rows at its end is the paragraph's own, not a gap below it to give up.
     let mut rect = source.rect;
     rect[1] -= style.rows_made as f64 * row;
+    // A centred title belongs to the whole width between the page's margins, not to the narrow
+    // box its words fill: all that lies under it, to the left and right of that box too, moves
+    // with it (a short row at the left margin was left behind, under the next row).
+    if upright {
+        let p = page_dict(doc, page)?;
+        let crop = p.crop(doc);
+        let lines = super::text_lines(doc, page)?;
+        if super::is_centred(&source, &lines, (crop[0] + crop[2]) / 2.0, source.size) {
+            let [left, right] = super::side_margins(doc, &p);
+            rect[0] = rect[0].min(crop[0] + left);
+            rect[2] = rect[2].max(crop[2] - right);
+        }
+    }
     let shape = Shape { rect, row: row.max(1.0) };
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves

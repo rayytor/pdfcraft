@@ -510,3 +510,35 @@ fn moving_text_below_a_picture_past_the_foot_is_refused_unless_the_caller_may_pu
     assert_eq!(page.words(), words);
     assert!(near(&page.lines(), [60.0, 400.0, 540.0, 640.0], 0.5).is_empty());
 }
+
+/// A centred title a picture stands over is laid out in the box it sits in, not given the room up to
+/// the page's margin: it goes below the picture rather than beside it past the text's right edge,
+/// and everything under it (a short row at the left margin too) moves down with it.
+#[test]
+fn a_centred_title_flowing_around_a_picture_stays_inside_the_text() {
+    let title = "Title of the page and its long subtitle";
+    let x = 300.0 - pdfcraft_fonts::helvetica_width(title, 12.0) / 2.0;
+    assert!(pdfcraft_fonts::helvetica_width(title, 12.0) > 170.0);
+    let (a, end) = paragraph(&words(0, 40), 700.0, 18.0);
+    let (b, _) = paragraph(&words(40, 30), end - LEAD, 18.0);
+    let content = format!("BT /F1 12 Tf 1 0 0 1 {x} 725 Tm ({title}) Tj ET\n{a}{b}");
+    let mut page = Page::open(&content);
+    let before = page.lines();
+    let base = page.base();
+    let rect = [240.0, 722.0, 360.0, 782.0];
+    let index = page.add_picture(rect);
+    page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap();
+    let after = page.lines();
+    assert_eq!(page.words().len(), before.iter().map(|(t, _)| t.split_whitespace().count()).sum::<usize>());
+    assert!(near(&after, rect, 0.5).is_empty(), "text under the picture: {:?}", near(&after, rect, 0.5));
+    for (text, r) in &after {
+        assert!(r[2] <= RIGHT + 0.5 && r[0] >= LEFT - 0.5 - 18.0 || text == title, "{text:?} lies outside the text: {r:?}");
+    }
+    let (_, title_box) = after.iter().find(|(t, _)| t == title).unwrap();
+    assert!(title_box[2] <= RIGHT + 0.5, "the title ends at {}, past the text's edge", title_box[2]);
+    let mut rows: Vec<[f64; 4]> = after.iter().map(|(_, r)| *r).collect();
+    rows.sort_by(|a, b| b[3].total_cmp(&a[3]));
+    for pair in rows.windows(2) {
+        assert!(pair[0][1] >= pair[1][3] - 0.5, "rows overlap: {pair:?}");
+    }
+}
