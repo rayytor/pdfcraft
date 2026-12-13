@@ -501,11 +501,14 @@ pub(crate) fn row_break(c: char) -> bool {
 /// which has no space of its own; meaningless when the bool is false).
 #[cfg(test)]
 pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
-    wrap_rows(text, width, width, advance)
+    wrap_rows(text, width, width, f64::INFINITY, advance)
 }
 
-/// [`wrap`] with `soft_width` for the rows a wrap starts, `width` for the others.
-pub(super) fn wrap_rows(text: &str, width: f64, soft_width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
+/// [`wrap`] with `soft_width` for the rows a wrap starts, `width` for the others, and where a word
+/// wider than `limit` (the room between the page's margins) breaks at it: as many letters as fit
+/// stay on the row, the rest go on to the next. A word that is only wider than `width` stays
+/// whole, on a row of its own.
+pub(super) fn wrap_rows(text: &str, width: f64, soft_width: f64, limit: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
     let mut out = Vec::new();
     for row in text.split('\n') {
         let mut line = String::new();
@@ -536,6 +539,28 @@ pub(super) fn wrap_rows(text: &str, width: f64, soft_width: f64, advance: impl F
                     line = piece.to_string();
                 } else {
                     line = candidate;
+                }
+                while limit.is_finite() && advance(&line) > limit {
+                    let letters: Vec<usize> = line.char_indices().map(|(at, _)| at).skip(1).collect();
+                    let opening = line.chars().take_while(|c| *c == ' ').count();
+                    if letters.len() <= opening + 1 {
+                        break;
+                    }
+                    // The most letters (at least one past the opening spaces) that fit.
+                    let (mut fit, mut over) = (opening + 1, letters.len() + 1);
+                    while fit + 1 < over {
+                        let middle = fit + (over - fit) / 2;
+                        if advance(&line[..letters[middle - 1]]) <= limit {
+                            fit = middle;
+                        } else {
+                            over = middle;
+                        }
+                    }
+                    let cut = letters.get(fit - 1).copied().unwrap_or(line.len());
+                    let rest = line.split_off(cut);
+                    out.push((std::mem::replace(&mut line, rest), soft, wrap_gap));
+                    soft = true;
+                    wrap_gap = 0;
                 }
             }
         }

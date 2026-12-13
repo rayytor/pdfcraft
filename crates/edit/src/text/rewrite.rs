@@ -1438,7 +1438,11 @@ pub(crate) fn rewrite_block_from(
         let centred = is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, b.size);
         super::alignment_column(doc, &found, b.rect, b.rows.len(), style, centred)
     });
-    let style = match between.or_else(|| alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text))) {
+    let page_centre = pdfcraft_model::page(doc, page).map_or(f64::NAN, |found| {
+        let crop = found.crop(doc);
+        (crop[0] + crop[2]) / 2.0
+    });
+    let style = match between.or_else(|| alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text), page_centre)) {
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
@@ -1578,6 +1582,8 @@ pub(crate) fn rewrite_block_from(
         anchored_right,
         centred,
     };
+    // The room between the page's margins, where it has them: a word wider than that breaks.
+    let margin_room = super::break_room(doc, &p, b.rect, b.rows.len(), move_dx, centred || !upright);
     let width = geometry.width(style.width)?;
     let width = if style.indent.is_some() { (width - effective_indent).clamp((size * k).min(14_400.0), 14_400.0) } else { width };
     // A justified paragraph keeps its justification and wraps to the edge its rows were stretched
@@ -1642,7 +1648,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
-    let wrapped = wrap_rows(&text, width + 0.5, width - soft_shift + 0.5, |s| advance.of(s));
+    let wrapped = wrap_rows(&text, width + 0.5, width - soft_shift + 0.5, margin_room + 0.5, |s| advance.of(s));
     let font = choose_font(
         doc,
         &FontInputs {

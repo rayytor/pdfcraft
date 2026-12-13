@@ -46,6 +46,33 @@ pub(crate) fn column(doc: &Document, page: &pdfcraft_model::Page, rect: [f64; 4]
     (holds && (rows == 1 || r - rect[2] <= (r - l) * 0.2)).then_some([l, r])
 }
 
+/// How far from the paragraph's left edge (`rect[0] + dx`) a word may run before it must break:
+/// to the page's margin where the paragraph is laid out between margins (see [`column`]), for a
+/// single line to the margin it grows up to, and for rows that fill a page's width to the width
+/// of the widest of them. Infinity for the rest (a small box, where one word wider than it may
+/// stand on a row of its own), and for a centred paragraph.
+pub(crate) fn break_room(doc: &Document, page: &pdfcraft_model::Page, rect: [f64; 4], rows: usize, dx: f64, centred: bool) -> f64 {
+    // A column of vertical text is much taller than wide: its glyphs advance down the page.
+    let vertical = rows == 1 && rect[3] - rect[1] > 3.0 * (rect[2] - rect[0]);
+    if centred || vertical {
+        return f64::INFINITY;
+    }
+    if let Some([_, edge]) = column(doc, page, rect, rows) {
+        return (edge - (rect[0] + dx)).max(1.0);
+    }
+    let crop = page.crop(doc);
+    let [left, right] = side_margins(doc, page);
+    let (text_left, text_right) = (crop[0] + left, crop[2] - right);
+    let own = (rect[2] - rect[0]).max(1.0);
+    if rows == 1 {
+        (text_right - (rect[0] + dx)).max(own)
+    } else if own >= 0.6 * (text_right - text_left) {
+        own
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// [`column`] for the alignment asked for: a paragraph aligned left keeps its own indent, one that
 /// was centred or at the right goes back to the margin.
 pub(crate) fn alignment_column(

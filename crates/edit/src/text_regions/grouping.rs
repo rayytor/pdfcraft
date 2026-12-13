@@ -56,8 +56,16 @@ fn neighbour_left(lines: &[TextLine], block: &TextBlock) -> Option<f64> {
 /// to align in: left-aligning a title centred on the page left it where it was, and since a single
 /// row grows to the page's margin, centring it again moved it right each time. `None` when no
 /// alignment is asked for, when the paragraph is several rows, turned, or given a width or a move of
-/// its own, or when its `draft` text changes and no column holds it.
-pub(crate) fn alignment_frame(lines: &[TextLine], blocks: &[TextBlock], block: &TextBlock, style: &BlockStyle, draft: &str) -> Option<[f64; 2]> {
+/// its own, or when its `draft` text changes and no column holds it. A paragraph that reads as
+/// centred on the page (`page_centre`) is no column.
+pub(crate) fn alignment_frame(
+    lines: &[TextLine],
+    blocks: &[TextBlock],
+    block: &TextBlock,
+    style: &BlockStyle,
+    draft: &str,
+    page_centre: f64,
+) -> Option<[f64; 2]> {
     // Every row of the draft is aligned, by its own alignment or the paragraph's: moving the
     // paragraph to its column's edge would move a row that has none. Entries past the draft's
     // rows name no row.
@@ -84,6 +92,8 @@ pub(crate) fn alignment_frame(lines: &[TextLine], blocks: &[TextBlock], block: &
     let frame = blocks
         .iter()
         .filter(|other| other.lines.iter().all(|i| !block.lines.contains(i)) && other.rect[2] > own[0] && other.rect[0] < own[1])
+        // A centred title is no column: its box is only as wide as its words.
+        .filter(|other| other.rows.len() > 1 && !is_centred(other, lines, page_centre, other.size))
         .filter_map(|other| column(other).map(|frame| (frame, gap(other))))
         .min_by(|(a, near_a), (b, near_b)| (a[1] - a[0]).total_cmp(&(b[1] - b[0])).then(near_a.total_cmp(near_b)))
         .map(|(frame, _)| frame);

@@ -1166,12 +1166,33 @@ fn paragraph_geometry(
 
 /// How far below a row of `size` the next one is written: the source's leading unless a size
 /// or line spacing is chosen.
-fn row_step(style: &BlockStyle, size: f64, source_leading: f64) -> f64 {
+///
+/// `grown` is how many times larger than the source the row's letters are made by ranges (a size
+/// chosen for some letters): the step between rows grows with them, in the paragraph's own
+/// proportion of its leading to its size, as a word processor's rows do.
+fn row_step(style: &BlockStyle, size: f64, source_leading: f64, grown: f64) -> f64 {
     if style.line_spacing.is_none() && style.size.is_none() {
-        source_leading
+        source_leading * grown
     } else {
-        style.line_spacing.unwrap_or(1.5).clamp(0.5, 5.0) * style.size.unwrap_or(size)
+        style.line_spacing.unwrap_or(1.5).clamp(0.5, 5.0) * style.size.unwrap_or(size * grown)
     }
+}
+
+/// How much larger than the source the letters of the whole paragraph are made by ranges that
+/// give a size: the least over its rows, so that a word made larger in one row leaves the others
+/// where they are, and every row of text made larger is a larger step apart.
+fn paragraph_growth(rows: &StyledRows, lines: &[TextLine], parents: &HashMap<usize, usize>, overrides: &HashMap<usize, &RangeStyle>) -> f64 {
+    let grown_of = |index: usize| {
+        // A range's letters are a clone of their source line with the size the range asks for.
+        let parent = parents.get(&index).copied().filter(|_| overrides.get(&index).is_some_and(|r| r.size.is_some()));
+        match (lines.get(index), parent.and_then(|p| lines.get(p))) {
+            (Some(clone), Some(source)) if source.size > 0.1 => (clone.size / source.size).clamp(0.1, 10.0),
+            _ => 1.0,
+        }
+    };
+    let least =
+        rows.iter().map(|row| row.iter().map(|c| grown_of(c.1)).fold(f64::NAN, f64::max)).filter(|g| g.is_finite()).fold(f64::INFINITY, f64::min);
+    if least.is_finite() { least } else { 1.0 }
 }
 
 type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>);
@@ -1247,6 +1268,8 @@ fn wrap_flowing(
 struct WrapGlyphs<H, R> {
     hyphen: H,
     rides: R,
+    /// The room between the page's margins: a word wider than that breaks at the margin.
+    limit: f64,
 }
 
 /// Where the word that holds `chars[end - 1]` goes on to when a mark over its last letter
@@ -1264,7 +1287,8 @@ fn wrap_styled_rows(
     source: &SourceWraps,
     glyphs: &WrapGlyphs<impl Fn(&StyledChar) -> Option<String>, impl Fn(&StyledChar) -> bool>,
 ) -> Result<WrappedStyledRows, EditError> {
-    let WrapGlyphs { hyphen, rides } = glyphs;
+    let WrapGlyphs { hyphen, rides, limit } = glyphs;
+    let limit = *limit;
     let break_before = styled_break_before(chars);
     // The last source row start before the edit: until there, rows break only where the source's did.
     // Also one at the edit when the draft adds nothing there (it left out only the line break
@@ -1363,6 +1387,40 @@ fn wrap_styled_rows(
             row_width = 0.0;
             row_start = at;
             following |= row_start >= source.after && source.starts.contains_key(&row_start);
+        }
+        // A word wider than a whole row, which no other row would hold either, breaks at the
+        // margin: as many of its letters as fit stay, and the rest go on to the next row.
+        if row.is_empty()
+            && !item.0.is_whitespace()
+            && word.len() > 1
+            && at >= locked
+            && end > source.before
+            && !following
+            && word_width > limit + 0.5
+        {
+            let room = width(rows.len(), !next_soft, draft_line).min(limit);
+            let (mut fit, mut over) = (1, word.len());
+            while fit + 1 < over {
+                let middle = fit + (over - fit) / 2;
+                if measure(word.get(..middle).unwrap_or(word))? <= room + 0.5 {
+                    fit = middle;
+                } else {
+                    over = middle;
+                }
+            }
+            row.extend_from_slice(word.get(..fit).unwrap_or(word));
+            row_soft.push(next_soft);
+            next_soft = true;
+            row_gap.push(next_gap);
+            next_gap = 0;
+            row_ranges.push(row_start..row_start + row.len());
+            row_lines.push(draft_line);
+            rows.push(std::mem::take(&mut row));
+            row_width = 0.0;
+            at += fit;
+            row_start = at;
+            following |= row_start >= source.after && source.starts.contains_key(&row_start);
+            continue;
         }
         row.extend_from_slice(word);
         row_width += word_width;
@@ -3007,7 +3065,7 @@ fn paragraph_flow(
         ascent,
         descent,
         baselines,
-        step: if style.line_spacing.is_some() || style.size.is_some() { row_step(style, first.size, leading) } else { leading },
+        step: if style.line_spacing.is_some() || style.size.is_some() { row_step(style, first.size, leading, 1.0) } else { leading },
     };
     Flow::new(shape, around)
 }
@@ -3254,6 +3312,8 @@ pub(crate) fn rewrite_styled_block(
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, centered)?;
+    // The room between the page's margins, where it has them: a word wider than that breaks.
+    let margin_room = crate::text::break_room(doc, &p, block.rect, block.rows.len(), dx, centered);
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
     let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
     let prepared = CharacterPreparation {
@@ -3456,7 +3516,7 @@ pub(crate) fn rewrite_styled_block(
         unflowed_width,
         measure,
         &source_wraps,
-        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some() },
+        WrapGlyphs { hyphen, rides: |c: &StyledChar| rides(c.1).is_some(), limit: margin_room },
     )?;
     // How wide the spaces each row opens with are drawn.
     let openings = rows
@@ -3539,7 +3599,9 @@ pub(crate) fn rewrite_styled_block(
         block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
     const LINE_EM: f64 = 1.2;
-    let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
+    let all_grown = paragraph_growth(&rows, lines, &parents, &overrides);
+    let resized = (all_grown - 1.0).abs() > 0.01;
+    let pitch = (source_leading * all_grown).max(row_step(style, largest, source_leading, all_grown)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
     // This path lays rows out along user-space baselines, so the paragraph is upright here.
     let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
@@ -3557,6 +3619,7 @@ pub(crate) fn rewrite_styled_block(
         if style.line_spacing.is_none()
             && style.size.is_none()
             && style.space_after.is_none()
+            && !resized
             && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
             baseline = main.origin.baseline;
@@ -3747,7 +3810,7 @@ pub(crate) fn rewrite_styled_block(
             pos = end;
         }
         let extra_after = if row_soft.get(row_index + 1) == Some(&false) { style.space_after.unwrap_or(0.0) } else { 0.0 };
-        baseline -= row_step(style, anchor.size, source_leading) + extra_after;
+        baseline -= row_step(style, anchor.size, source_leading, all_grown) + extra_after;
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
