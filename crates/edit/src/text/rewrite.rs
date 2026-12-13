@@ -1,4 +1,4 @@
-use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap};
+use super::blocks::{BlockStyle, TextBlock, TextScript, paragraph_separator, row_break, wrap_rows};
 use super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, mark_script, rule_ops};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
@@ -930,6 +930,9 @@ struct LineWriter<'a> {
     base_word_spacing: f64,
     lead: f64,
     space_after: f64,
+    /// How far the rows a wrap starts are moved from where the paragraph's first row starts (user
+    /// space, negative: to the left).
+    soft_shift: f64,
     /// What the paragraph is set as, for telling it from the page again.
     script: TextScript,
     /// Where the paragraph's first row starts, when each line is written as a paragraph of its own
@@ -1002,6 +1005,8 @@ impl LineWriter<'_> {
         let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
         let (shown, visible) = self.shown(line, body, justify_tw);
         let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        // The rows a wrap starts keep to the column's left edge.
+        let dx = if soft && index > 0 { dx + self.soft_shift / self.k } else { dx };
         let step_y = if index > 0 { self.lead + if !soft { self.space_after } else { 0.0 } } else { 0.0 };
         // A paragraph of its own: a text object of its own in a `/P` of its own, at its place.
         // The text state goes on from one text object to the next (ISO 32000-1 §9.3.1).
@@ -1306,6 +1311,33 @@ fn source_font(
     SourceFont { metrics, reuse, space }
 }
 
+/// The left and right edges of the column paragraph `at`, of one row, stands in: those of the
+/// nearest paragraph of several rows that holds it (it starts at or right of that one's left edge,
+/// not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
+/// goes on to that edge, and its next rows start at the left one. `None` where no paragraph does.
+fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
+    let this = blocks.get(at)?;
+    if this.rows.len() != 1 || this.rotation.abs() >= 0.01 || this.invisible {
+        return None;
+    }
+    let size = this.size.max(1.0);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != at
+                && b.rows.len() >= 2
+                && !b.invisible
+                && b.rotation.abs() < 0.01
+                && b.rect[0] <= this.rect[0] + 1.0
+                && this.rect[0] - b.rect[0] <= size * 8.0
+                && b.rect[2] >= this.rect[2] - 1.0
+        })
+        .map(|(_, b)| (((b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3])).max(0.0), [b.rect[0], b.rect[2]]))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, edges)| edges)
+}
+
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
 /// (user space): the one the page has between its paragraphs of the same size, above or below
 /// this one (the least of them). `None` when no line end was added, a gap was asked for, or the
@@ -1399,6 +1431,22 @@ pub(crate) fn rewrite_block_from(
         Some([left, right]) => {
             framed = BlockStyle { width: Some(right - left), offset: Some([left - b.rect[0], 0.0]), ..style.clone() };
             &framed
+        }
+        None => style,
+    };
+    // A paragraph of one row has the column of the paragraphs beside it, where there are some.
+    let edged;
+    let style = match neighbour_edges(&blocks, block).filter(|_| {
+        style.width.is_none()
+            && style.offset.is_none()
+            && style.indent.is_none()
+            && style.align.is_none()
+            && style.neighbour_edges.is_none()
+            && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
+    }) {
+        Some(edges) => {
+            edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
+            &edged
         }
         None => style,
     };
@@ -1535,6 +1583,11 @@ pub(crate) fn rewrite_block_from(
     .then(|| justified_edge(&b, &lines))
     .flatten();
     let width = auto_justified.map_or(width, |edge| (edge - b.rect[0]).max(1.0));
+    // A paragraph of one row is as wide as the column it stands in, and its next rows start at that
+    // column's left edge, not where the first row's indent does.
+    let edges = style.neighbour_edges.filter(|_| upright && !centred && !anchored_right && !rtl && b.rows.len() == 1);
+    let width = edges.map_or(width, |[_, right]| (right - (b.rect[0] + move_dx)).max(b.rect[2] - b.rect[0]));
+    let soft_shift = edges.map_or(0.0, |[left, _]| -(b.rect[0] - left).max(0.0));
     let align = if centred {
         Some(crate::added::Align::Center)
     } else {
@@ -1578,7 +1631,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
-    let wrapped = wrap(&text, width + 0.5, |s| advance.of(s));
+    let wrapped = wrap_rows(&text, width + 0.5, width - soft_shift + 0.5, |s| advance.of(s));
     let font = choose_font(
         doc,
         &FontInputs {
@@ -1612,6 +1665,7 @@ pub(crate) fn rewrite_block_from(
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
         alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        soft_shift,
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,

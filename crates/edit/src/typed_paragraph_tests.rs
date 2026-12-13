@@ -88,3 +88,39 @@ fn a_single_row_and_the_indented_paragraph_after_it_stay_two_paragraphs() {
     let rows: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
     assert_eq!(blocks.len(), 2, "{rows:?}");
 }
+
+/// What is joined onto, or typed on into, a row that stands alone among paragraphs of several
+/// rows goes on to the right edge of their column, and its next rows start at the column's left
+/// edge, not at the row's own indent: in both ways a paragraph may be written.
+#[test]
+fn a_row_among_paragraphs_grows_to_their_column() {
+    let long = "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then \
+                everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night, \
+                and nobody minds at all.";
+    for styled in [false, true] {
+        let mut doc = page(
+            "BT /F1 10 Tf 12 TL 72 724 Td \
+             (The quick brown fox jumps over the lazy dog while the sun sets slowly behind the hills, and then) Tj T* \
+             (everybody goes home for a warm dinner with the family, and the dog sleeps by the old stove all night) Tj T* \
+             (and nobody minds at all, which is why it is so quiet in the house after eight o'clock sharp.) Tj ET \
+             BT /F1 10 Tf 90 676 Td (A short indented row.) Tj ET",
+        );
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+        let right = blocks[0].rect[2];
+        let ranges = if styled { vec![RangeStyle { range: 0..3, bold: Some(true), ..Default::default() }] } else { Vec::new() };
+        rewrite_block(&mut doc, 0, 1, Some(long), &BlockStyle { ranges, ..Default::default() }).unwrap();
+        let lines = text_lines(&doc, 0).unwrap();
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{styled}");
+        let rows = &blocks[1].rows;
+        assert!(rows.len() >= 3, "{} rows ({styled})", rows.len());
+        let left = |row: usize| rows[row].iter().map(|i| lines[*i].rect[0]).fold(f64::MAX, f64::min);
+        let end = |row: usize| rows[row].iter().map(|i| lines[*i].rect[2]).fold(f64::MIN, f64::max);
+        assert!((left(0) - 90.0).abs() < 0.5, "the first row starts at {} ({styled})", left(0));
+        assert!((left(1) - 72.0).abs() < 0.5, "the next row starts at {} ({styled})", left(1));
+        let widest = (0..rows.len()).map(end).fold(f64::MIN, f64::max);
+        assert!(widest <= right + 0.5, "rows reach {widest}, the paragraphs above {right} ({styled})");
+        assert!(widest > right - 40.0, "rows reach only {widest}, the paragraphs above {right} ({styled})");
+    }
+}

@@ -1150,7 +1150,12 @@ fn paragraph_geometry(
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - crate::text::side_margins(doc, page)[1] - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        // A row among the paragraphs beside it goes to the right edge of their column.
+        let edge = match style.neighbour_edges.filter(|_| !centred) {
+            Some([_, right]) => right,
+            None => page.crop(doc)[2] - crate::text::side_margins(doc, page)[1],
+        };
+        (edge - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         // Its box ends with its widest row: typed on, it has the room up to the page's margin.
         let edge = crate::text::column(doc, page, block.rect, block.rows.len()).filter(|_| !centred).map_or(block.rect[2], |[_, edge]| edge - dx);
@@ -3320,7 +3325,15 @@ pub(crate) fn rewrite_styled_block(
     // A source row that something beside it kept short (a picture the text flows around) has the
     // room up to that only; the others, and rows the source didn't have, the paragraph's width.
     let beside = kept_beside(beside, &indents, around);
-    let indent_of = |row: usize| indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied().unwrap_or(0.0);
+    // A one-row paragraph among others: its next rows start at the left edge of their column.
+    let column_left = style.neighbour_edges.filter(|_| block.rows.len() == 1 && style.indent.is_none()).map(|[left, _]| left.min(block.rect[0]));
+    let indent_of = |row: usize| {
+        let own = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied();
+        match (own, column_left) {
+            (None, Some(left)) if row > 0 => left - block.rect[0],
+            (own, _) => own.unwrap_or(0.0),
+        }
+    };
     // Flowing, a row at the column's left edge has the first row's indent when it is the first,
     // and the least of the others' else (a row the source had beside a picture stood further in).
     let flow_indent = |row: usize| flow_indent(&indents, row);
@@ -3482,7 +3495,9 @@ pub(crate) fn rewrite_styled_block(
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
         let source_row = |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) { 0 } else { row });
-        let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        let beyond = column_left
+            .map_or(block.rect, |left| [left, block.rect[1], block.rect[2].max(style.neighbour_edges.map_or(0.0, |e| e[1])), block.rect[3]]);
+        let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(beyond);
         // Where the source row's letters start, past an indent drawn with spaces; a row that still
         // opens with spaces starts as far before that as they are now wide (a space the source
         // drew as a wide gap, with the item's first word in it, is a space wide again).
