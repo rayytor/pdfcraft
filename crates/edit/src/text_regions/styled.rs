@@ -260,11 +260,83 @@ struct CharacterPreparation<'a> {
     fonts: &'a mut Dict,
     metrics: &'a mut std::collections::BTreeMap<String, Metrics>,
     max_glyphs: usize,
+    /// For each character of the draft the edit left alone, the source line and the code the
+    /// page drew it with ([`source_glyphs`]). A letter drawn with the glyph of its other case (a
+    /// small capital drawn with the capital, InDesign) keeps that glyph in its own font, and a
+    /// letter typed among such takes one too: asked letter by letter, the font would seem to
+    /// lack them and another would be brought in.
+    glyphs: Vec<Option<(usize, u32)>>,
+}
+
+/// The glyphs of another case among a draft's letters: see [`CharacterPreparation::glyphs`].
+struct CasedGlyphs {
+    /// Where each character of the draft starts, in bytes.
+    starts: Vec<usize>,
+    /// The run each character is styled as.
+    run_of: Vec<Option<usize>>,
+    /// For each small letter the edit left alone: whether the page drew it as a small capital.
+    small: Vec<Option<bool>>,
+    glyphs: Vec<Option<(usize, u32)>>,
+}
+
+impl CasedGlyphs {
+    fn new(
+        draft: &str,
+        spans: &[(std::ops::Range<usize>, usize)],
+        lines: &[TextLine],
+        metrics: &std::collections::BTreeMap<String, Metrics>,
+        glyphs: Vec<Option<(usize, u32)>>,
+    ) -> Self {
+        let starts: Vec<usize> = draft.char_indices().map(|(at, _)| at).collect();
+        let mut run_of: Vec<Option<usize>> = vec![None; starts.len()];
+        for (range, index) in spans {
+            let from = starts.partition_point(|at| *at < range.start);
+            let to = starts.partition_point(|at| *at < range.end);
+            for slot in run_of.get_mut(from..to).into_iter().flatten() {
+                *slot = Some(*index);
+            }
+        }
+        let small = draft
+            .chars()
+            .enumerate()
+            .map(|(at, c)| {
+                let (line, code) = glyphs.get(at).copied().flatten()?;
+                let source = lines.get(run_of.get(at).copied().flatten()?)?;
+                (c.is_lowercase() && lines.get(line).is_some_and(|drawn| drawn.font == source.font))
+                    .then(|| metrics.get(&source.font).is_some_and(|m| m.small_capital(code, c)))
+            })
+            .collect();
+        Self { starts, run_of, small, glyphs }
+    }
+
+    /// The stand-in to write `ch` with (the draft's character at byte `at`, styled as `source`)
+    /// in its source's font: for a letter the edit left alone, the glyph of its other case the
+    /// page drew it with; for a typed one, [`Metrics::typed_stand_in`]. `None`: as any other letter.
+    fn stand_in(
+        &self,
+        lines: &[TextLine],
+        source: &TextLine,
+        ch: char,
+        at: usize,
+        metrics: &mut std::collections::BTreeMap<String, Metrics>,
+    ) -> Option<char> {
+        let at = self.starts.binary_search(&at).ok()?;
+        let m = metrics.get_mut(&source.font)?;
+        match self.glyphs.get(at).copied().flatten() {
+            Some((line, code)) => lines
+                .get(line)
+                .filter(|drawn| drawn.font == source.font)
+                .and_then(|_| m.stand_in(code, ch))
+                .filter(|stand_in| m.told(*stand_in).is_some()),
+            None => m.typed_stand_in(ch, among_small_capitals(&self.small, at, |other| self.run_of.get(other) == self.run_of.get(at))),
+        }
+    }
 }
 
 impl CharacterPreparation<'_> {
     fn prepare(self) -> Result<PreparedCharacters, EditError> {
-        let Self { doc, first, lines, draft, spans, style, overrides, fonts, metrics, max_glyphs } = self;
+        let Self { doc, first, lines, draft, spans, style, overrides, fonts, metrics, max_glyphs, glyphs } = self;
+        let cased = CasedGlyphs::new(draft, &spans, lines, metrics, glyphs);
         let thai_choice = builtin_thai_choice(fonts);
         let mut thai = ThaiShaping::default();
         let mut thai_programs = pdfcraft_cos::DecodeBudget::new(MAX_THAI_PROGRAMS, 0);
@@ -384,6 +456,16 @@ impl CharacterPreparation<'_> {
                 let tab_font = requested.unwrap_or(&source.font);
                 if ch == '\t' && resolver.metrics.get(tab_font).is_some_and(|m| !source_encodes(m, &text)) {
                     chars.push((ch, index, tab_font.to_owned()));
+                    continue;
+                }
+                // A letter the page drew with a glyph of its other case, or one typed among such.
+                if requested.is_none()
+                    && outline_name.is_none()
+                    && program_name.is_none()
+                    && existing_thai.is_none()
+                    && let Some(stand_in) = cased.stand_in(lines, source, ch, start.saturating_add(offset), resolver.metrics)
+                {
+                    chars.push((stand_in, index, source.font.clone()));
                     continue;
                 }
                 let name = if let Some(name) = outline_name.as_ref().or(program_name.as_ref()) {
@@ -2406,7 +2488,10 @@ fn keep_source_glyphs(
     metrics: &mut std::collections::BTreeMap<String, Metrics>,
     shaped: bool,
 ) -> Vec<StyledChar> {
-    if shaped || chars.len() != draft.chars().count() || chars.iter().zip(draft.chars()).any(|(c, d)| c.0 != d) {
+    // But for the stand-ins the letters of another case took as their fonts were chosen
+    // ([`CharacterPreparation::glyphs`]), the characters are the draft's.
+    let plain = |c: &StyledChar| metrics.get(&c.2).map_or(c.0, |m| m.plain(c.0));
+    if shaped || chars.len() != draft.chars().count() || chars.iter().zip(draft.chars()).any(|(c, d)| plain(c) != d) {
         return chars;
     }
     for (c, kept) in chars.iter_mut().zip(source_glyphs(block, lines, draft)) {
@@ -2419,6 +2504,19 @@ fn keep_source_glyphs(
         }
     }
     chars
+}
+
+/// Whether the letter at `at` sits among small capitals (`small`: for each small letter the edit
+/// left alone, whether the page drew it as one): the nearest such letter before it in its run
+/// (`same_run`) is one, or, with none before it, the nearest after it.
+pub(crate) fn among_small_capitals(small: &[Option<bool>], at: usize, same_run: impl Fn(usize) -> bool) -> bool {
+    let known = |other: usize| small.get(other).copied().flatten();
+    (0..at)
+        .rev()
+        .take_while(|other| same_run(*other))
+        .find_map(known)
+        .or_else(|| (at.saturating_add(1)..small.len()).take_while(|other| same_run(*other)).find_map(known))
+        .unwrap_or(false)
 }
 
 /// For each rewritten row, where the source drew each of its characters (user space x, and the
@@ -3670,6 +3768,7 @@ pub(crate) fn rewrite_styled_block(
         fonts: &mut fonts,
         metrics: &mut metrics,
         max_glyphs,
+        glyphs: source_glyphs(block, lines, draft),
     }
     .prepare()?;
     let thai = prepared.thai;

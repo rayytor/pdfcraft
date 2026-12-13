@@ -752,6 +752,31 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
 }
 
 pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
+    // Letters drawn with a glyph of their other case (small capitals drawn with the capitals)
+    // read as themselves by a span of their own, as the page that had them said it; the text
+    // between such stretches is written as any other.
+    if text.chars().any(|c| metrics.told(c).is_some()) {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let told = metrics.told(first).is_some();
+            let end = rest.char_indices().find(|(_, c)| metrics.told(*c).is_some() != told).map_or(rest.len(), |(at, _)| at);
+            let (piece, after) = rest.split_at(end);
+            if told {
+                let bytes = metrics.encode(piece).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
+                let logical: String = piece.chars().map(|c| metrics.plain(c)).collect();
+                let mut properties = Dict::new();
+                properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
+                out.push(Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
+                out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
+                out.push(Op::new("EMC", Vec::new()));
+            } else {
+                out.extend(source_show(metrics, piece, size, space, char_spacing, word_spacing)?);
+            }
+            rest = after;
+        }
+        return Ok(out);
+    }
     if let Some(bytes) = metrics.encode(text) {
         return Ok(vec![Op::new("Tj", vec![Object::String(PdfString::literal(bytes))])]);
     }

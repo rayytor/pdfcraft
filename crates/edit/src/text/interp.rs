@@ -833,6 +833,21 @@ impl MarkedContent {
             // gap can't tell that way (see `source_show`).
             let spaces_on_a_gap = !tail.is_empty() && !logical.is_empty() && logical.chars().all(|c| c == ' ');
             if tail.iter().any(|s| s.glyph_count > 0) || spaces_on_a_gap {
+                // A span that only says which case its letters read in (InDesign's small capitals:
+                // the capital's glyph, read as the small letter) has one glyph for each character:
+                // those keep their codes and places, so a rewrite draws them with the same glyphs.
+                let glyphs: String = tail.iter().map(|s| s.text.as_str()).collect();
+                let recased = glyphs.chars().count() == logical.chars().count()
+                    && glyphs.chars().zip(logical.chars()).all(|(g, l)| g.is_alphabetic() && g.to_lowercase().eq(l.to_lowercase()));
+                let codes: Vec<u32> = tail.iter().flat_map(|s| s.char_code.iter().copied()).collect();
+                let places: Vec<f64> = tail.iter().flat_map(|s| s.char_x.iter().copied()).collect();
+                // What the span's own glyphs lay out, with the gaps between its pieces: its text
+                // is another, but a rewrite fits letters to the width its glyphs had (measured
+                // from the replacement text instead, a hyphen before a small capital's span drew
+                // at twice its width, Dokuman).
+                let natural = tail.iter().map(|s| s.natural).sum::<Option<f64>>().map(|glyphs| {
+                    glyphs + tail.iter().zip(tail.iter().skip(1)).map(|(a, b)| b.start_x - a.end_x).filter(|gap| gap.is_finite()).sum::<f64>()
+                });
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
@@ -856,16 +871,23 @@ impl MarkedContent {
                     // One character, or spaces only, starts where the span does; the letters of a
                     // longer span (a ligature) have no place of their own.
                     let n = logical.chars().count();
-                    first.char_x = if n == 1 || logical.chars().all(char::is_whitespace) { vec![first.rect[0]; n] } else { Vec::new() };
-                    // The replacement's characters are not the glyphs': none has a code. The
-                    // characters around the span keep theirs (InDesign draws each space in one).
-                    first.char_code = vec![NO_CODE; n];
+                    first.char_x = if recased && places.len() == n {
+                        places
+                    } else if n == 1 || logical.chars().all(char::is_whitespace) {
+                        vec![first.rect[0]; n]
+                    } else {
+                        Vec::new()
+                    };
+                    // The replacement's characters are not the glyphs': none has a code, but for
+                    // the letters of a span that only tells their case. The characters around
+                    // the span keep theirs (InDesign draws each space in one).
+                    first.char_code = if recased && codes.len() == n { codes } else { vec![NO_CODE; n] };
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];
                     first.end_y = first.baseline;
                     first.advance = (first.end_x - first.start_x) / first.tm.then(&first.state.ctm).0[0].abs().max(1e-6);
-                    first.natural = None;
+                    first.natural = natural.filter(|w| w.is_finite() && *w > 0.0);
                     shown.push(first);
                 }
             }

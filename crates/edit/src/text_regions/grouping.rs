@@ -878,6 +878,21 @@ fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize, beside: Op
     if line.soft_break {
         return Some(line.soft_gap);
     }
+    // A row with no font of the row before, and of quite another size, is a line of its own: a
+    // heading over its byline is no wrap, however full the heading's row (Dokuman: typing in a
+    // report's heading moved its last word down beside the italic line under it).
+    let faces = |index: usize| -> (Vec<&str>, f64) {
+        let row = || block.rows.get(index).into_iter().flatten().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty());
+        (row().map(|l| l.base_font.as_str()).collect(), row().map(|l| l.size).fold(0.0, f64::max))
+    };
+    let ((fonts_before, size_before), (fonts_here, size_here)) = (faces(row_index.wrapping_sub(1)), faces(row_index));
+    if size_before > 0.0
+        && size_here > 0.0
+        && size_before.max(size_here) > size_before.min(size_here) * 1.2
+        && !fonts_before.iter().any(|font| fonts_here.contains(font))
+    {
+        return None;
+    }
     let prev = block.rows.get(row_index.wrapping_sub(1)).and_then(|row| row_rect(row, lines))?;
     let next = block.rows.get(row_index).and_then(|row| row_rect(row, lines))?;
     // Rows that each open with the next number of a count are the lines of a numbered listing,

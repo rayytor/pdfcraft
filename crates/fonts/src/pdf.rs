@@ -77,6 +77,13 @@ pub struct Metrics {
     pub past_allowance: bool,
     /// Stand-in characters for codes [`Metrics::encode`] would not choose; see [`Metrics::stand_in`].
     stand_ins: HashMap<char, u32>,
+    /// The character each stand-in for a glyph of the other case reads as (a small capital drawn
+    /// with the capital's code and read as the small letter, which the page tells by
+    /// `/ActualText`): not the text of its code.
+    retold: HashMap<char, char>,
+    /// Characters no code shows exactly, by the code whose glyph the encoding names them while
+    /// its `ToUnicode` reads it with white space around; see [`Metrics::padded_code`].
+    padded: HashMap<char, u32>,
 }
 
 /// The first and the last character [`Metrics::stand_in`] gives out: Supplementary Private Use
@@ -918,6 +925,8 @@ impl Metrics {
             outlined_cids: Vec::new(),
             past_allowance: false,
             stand_ins: HashMap::new(),
+            retold: HashMap::new(),
+            padded: HashMap::new(),
         }
     }
 
@@ -964,6 +973,19 @@ impl Metrics {
             }
         }
         m.explicit_reverse = reverse;
+        if !m.composite && !m.past_allowance {
+            let mut padded: HashMap<char, u32> = HashMap::new();
+            for (&code, name) in &m.unicode.encoding {
+                if let Some(c) = only_char(name).filter(|c| !c.is_whitespace())
+                    && m.has_glyph(code)
+                    && m.unicode.text(code).is_some_and(|text| text.len() > name.len() && text.trim() == name.as_str())
+                    && m.encode(name).is_none()
+                {
+                    padded.entry(c).and_modify(|held| *held = (*held).min(code)).or_insert(code);
+                }
+            }
+            m.padded = padded;
+        }
         // Only a font known to be laid out in visual order counts: a missing GSUB proves nothing
         // (bare CFF and subset fonts often drop it), and the font program is never decoded here.
         if legacy_indic_font(&m.base_font) {
@@ -1260,25 +1282,123 @@ impl Metrics {
     /// anyway, when `code` does not show exactly `c` with a glyph, and when the stand-ins are
     /// used up.
     pub fn stand_in(&mut self, code: u32, c: char) -> Option<char> {
-        if self.past_allowance || is_stand_in(c) || !self.shows(code, c) {
+        if self.past_allowance || is_stand_in(c) {
             return None;
         }
-        let written = self.encode(c.encode_utf8(&mut [0; 4]))?;
-        if self.codes(&written).first().map(|(code, _)| *code) == Some(code) {
+        // A glyph of the letter's other case: the page drew a small capital with the capital's
+        // code and said by `/ActualText` that it reads as the small letter (InDesign), or the
+        // other way round where the font's `ToUnicode` reads every capital as its small letter.
+        let own = self.shows(code, c);
+        if own {
+            let written = self.encode(c.encode_utf8(&mut [0; 4]))?;
+            if self.codes(&written).first().map(|(code, _)| *code) == Some(code) {
+                return None;
+            }
+        } else if !self.other_case(code, c) {
             return None;
         }
-        if let Some((stand_in, _)) = self.stand_ins.iter().find(|(_, held)| **held == code) {
+        let told = (!own).then_some(c);
+        if let Some((stand_in, _)) = self.stand_ins.iter().find(|(stand_in, held)| **held == code && self.retold.get(stand_in).copied() == told) {
             return Some(*stand_in);
         }
         let next = STAND_INS.0.checked_add(u32::try_from(self.stand_ins.len()).ok()?).filter(|next| *next <= STAND_INS.1)?;
         let stand_in = char::from_u32(next)?;
         self.stand_ins.insert(stand_in, code);
+        if let Some(c) = told {
+            self.retold.insert(stand_in, c);
+        }
         Some(stand_in)
+    }
+
+    /// The code of a simple font whose glyph the encoding names `c` while its `ToUnicode` reads
+    /// it with white space around (InDesign reads the full stop of a font that also draws a
+    /// contents page's leader dots as " ."), when no code shows exactly `c`: this glyph is it.
+    /// The page says what it reads as around each (`/ActualText`), and so does text written
+    /// with it ([`Metrics::told`]).
+    fn padded_code(&self, c: char) -> Option<u32> {
+        self.padded.get(&c).copied()
+    }
+
+    /// Whether `code` has a glyph whose text is the one letter `c` in its other case.
+    fn other_case(&self, code: u32, c: char) -> bool {
+        self.has_glyph(code)
+            && self
+                .unicode
+                .text(code)
+                .and_then(|text| only_char(&text))
+                .is_some_and(|t| t != c && t.is_alphabetic() && t.to_lowercase().eq(c.to_lowercase()))
+    }
+
+    /// The letter the glyph of `code` is, going by the name the font's encoding gives it (a
+    /// simple font) and otherwise by its text: a font that draws small capitals with its
+    /// capitals reads code `A` as "a" while its glyph is `A`.
+    fn glyph_letter(&self, code: u32) -> Option<char> {
+        self.unicode
+            .encoding
+            .get(&code)
+            .map(|text| Cow::Borrowed(text.as_str()))
+            .or_else(|| self.unicode.text(code))
+            .and_then(|text| only_char(&text))
+    }
+
+    /// The lowest code of a simple font whose glyph the encoding names `letter`, and that has one.
+    fn named(&self, letter: char) -> Option<u32> {
+        if self.composite {
+            return None;
+        }
+        self.unicode.encoding.iter().filter(|(code, text)| only_char(text) == Some(letter) && self.has_glyph(**code)).map(|(code, _)| *code).min()
+    }
+
+    /// Whether the page drew the small letter `c` with the glyph of its capital (`code`): a small
+    /// capital, as InDesign writes one where the font has none of its own.
+    pub fn small_capital(&self, code: u32, c: char) -> bool {
+        c.is_lowercase()
+            && self.has_glyph(code)
+            && self.glyph_letter(code).is_some_and(|g| g != c && g.is_uppercase() && g.to_lowercase().eq(c.to_lowercase()))
+    }
+
+    /// The stand-in to write a typed letter `c` with, where [`Metrics::encode`] alone would not
+    /// write the glyph it should get; `None` when `encode` does.
+    ///
+    /// - Among small capitals (`small_capitals`: the letters next to it are, see
+    ///   [`Metrics::small_capital`]) a small letter takes its capital's glyph, as they did.
+    /// - A letter the font's text has no code for, while its encoding names a glyph for it (a
+    ///   capital in a font whose `ToUnicode` reads each capital as its small letter), takes that glyph.
+    /// - A small letter in a font that holds capitals only takes its capital's glyph.
+    pub fn typed_stand_in(&mut self, c: char, small_capitals: bool) -> Option<char> {
+        if self.past_allowance || self.composite || is_stand_in(c) || !c.is_alphabetic() {
+            return None;
+        }
+        let capital = only_char(&c.to_uppercase().collect::<String>()).filter(|capital| c.is_lowercase() && *capital != c);
+        if small_capitals && let Some(code) = capital.and_then(|capital| self.named(capital)) {
+            return self.stand_in(code, c);
+        }
+        if self.encode(c.encode_utf8(&mut [0; 4])).is_some() {
+            return None;
+        }
+        if let Some(code) = self.named(c) {
+            return self.stand_in(code, c);
+        }
+        let holds_small_letters =
+            self.unicode.encoding.iter().any(|(code, text)| only_char(text).is_some_and(char::is_lowercase) && self.has_glyph(*code));
+        let code = capital.filter(|_| !holds_small_letters).and_then(|capital| self.named(capital))?;
+        self.stand_in(code, c)
     }
 
     /// The character a stand-in ([`Metrics::stand_in`]) stands for; any other character itself.
     pub fn plain(&self, c: char) -> char {
+        if let Some(told) = self.retold.get(&c) {
+            return *told;
+        }
         self.stand_ins.get(&c).and_then(|code| self.unicode.text(*code)).and_then(|text| only_char(&text)).unwrap_or(c)
+    }
+
+    /// The character a stand-in reads as when that is not the text of the code it is written
+    /// with, and a character written with a glyph that reads with white space around
+    /// ([`Metrics::padded_code`]) itself: what the page must say around its glyph
+    /// (`/ActualText`). `None` for every other.
+    pub fn told(&self, c: char) -> Option<char> {
+        self.retold.get(&c).copied().or_else(|| self.padded.contains_key(&c).then_some(c))
     }
 
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
@@ -1311,7 +1431,10 @@ impl Metrics {
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
         for ch in text.chars() {
-            let code = *reverse.get(&ch)?;
+            let code = match reverse.get(&ch) {
+                Some(code) => *code,
+                None => self.padded_code(ch)?,
+            };
             let bytes = code.to_be_bytes();
             out.extend_from_slice(&bytes[4 - self.code_len.clamp(1, 4)..]);
         }

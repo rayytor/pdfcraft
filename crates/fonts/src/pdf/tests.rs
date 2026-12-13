@@ -2210,3 +2210,91 @@ fn a_stand_in_writes_the_code_it_was_asked_for() {
     // Metrics read anew know nothing of it.
     assert_eq!(Metrics::from_dict(&doc, &f).encode(&text), None);
 }
+
+/// A simple WinAnsi font with a glyph (width 500) for each of `codes` and `to_unicode`.
+fn simple_with(doc: &mut Document, base: &str, codes: &[u8], to_unicode: &str) -> Dict {
+    let widths = (0..=255u8).map(|code| Object::Int(if codes.contains(&code) { 500 } else { 0 })).collect();
+    let tu = Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), to_unicode.as_bytes()))));
+    font(
+        doc,
+        vec![
+            ("Subtype", Object::name("Type1")),
+            ("BaseFont", Object::name(base)),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FirstChar", Object::Int(0)),
+            ("LastChar", Object::Int(255)),
+            ("Widths", Object::Array(widths)),
+            ("ToUnicode", tu),
+        ],
+    )
+}
+
+/// InDesign draws small capitals with a font's capitals: a font of capitals only whose
+/// `ToUnicode` reads each as its small letter but the ones the page also shows as capitals
+/// (Dokuman: a report's headings in `OptimaLTStd-DemiBold-SC700`, where deleting a letter drew
+/// "S", "R", "G", "M" and the small capital "l" in another font). A letter the page drew with the
+/// glyph of its other case keeps it by a stand-in that reads as the letter.
+#[test]
+fn a_letter_drawn_with_its_other_cases_glyph_keeps_it() {
+    let mut doc = Document::new_empty();
+    // S reads "s", L reads "L".
+    let f = simple_with(&mut doc, "ABCDEF+Optima-SC700", b"SLT", "3 beginbfchar <53> <0073> <4C> <004C> <54> <0074> endbfchar");
+    let mut m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.encode("S"), None, "no code reads as the capital");
+    assert_eq!(m.encode("l"), None, "no code reads as the small letter");
+    let capital = m.stand_in(0x53, 'S').expect("the glyph of s is S");
+    let small = m.stand_in(0x4C, 'l').expect("the glyph of L is the small capital l");
+    assert_ne!(capital, small);
+    assert_eq!(m.stand_in(0x53, 'S'), Some(capital), "the same one each time");
+    assert_eq!(m.stand_in(0x53, 's'), None, "written with that code anyway");
+    assert_eq!(m.stand_in(0x53, 'x'), None, "another letter");
+    let text: String = [capital, 't', small].into_iter().collect();
+    assert_eq!(m.encode(&text).as_deref(), Some(&b"STL"[..]));
+    assert_eq!((m.plain(capital), m.plain(small)), ('S', 'l'));
+    assert_eq!((m.told(capital), m.told(small), m.told('t')), (Some('S'), Some('l'), None), "the page says what they read as");
+    assert!(m.small_capital(0x54, 't') && m.small_capital(0x4C, 'l') && !m.small_capital(0x53, 'S'));
+}
+
+/// A letter typed among small capitals takes its capital's glyph, as they did; a capital the
+/// font's text has no code for takes the glyph its encoding names; and a font of capitals only
+/// draws a small letter with its capital. A letter the font has no glyph for gets none.
+#[test]
+fn a_typed_letter_takes_the_glyph_small_capitals_are_drawn_with() {
+    let mut doc = Document::new_empty();
+    // A font with both cases, whose small capitals the page tells by `/ActualText`.
+    let f = simple_with(&mut doc, "ABCDEF+Optima", b"AUauY", "");
+    let mut m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.typed_stand_in('a', false), None, "its own small a");
+    let a = m.typed_stand_in('a', true).expect("the capital's glyph among small capitals");
+    assert_eq!(m.encode(&a.to_string()).as_deref(), Some(&b"A"[..]));
+    assert_eq!((m.plain(a), m.told(a)), ('a', Some('a')));
+    assert_eq!(m.typed_stand_in('x', true), None, "the subset has no X");
+    assert_eq!(m.typed_stand_in('1', true), None, "no letter");
+    // A font of capitals only.
+    let f = simple_with(&mut doc, "ABCDEF+Optima-SC700", b"SLTP", "4 beginbfchar <53> <0073> <4C> <004C> <54> <0074> <50> <0050> endbfchar");
+    let mut m = Metrics::from_dict(&doc, &f);
+    let s = m.typed_stand_in('S', false).expect("the glyph the encoding names S");
+    assert_eq!((m.encode(&s.to_string()).as_deref(), m.plain(s)), (Some(&b"S"[..]), 'S'));
+    let p = m.typed_stand_in('p', false).expect("a small p is drawn with the capital");
+    assert_eq!((m.encode(&p.to_string()).as_deref(), m.plain(p)), (Some(&b"P"[..]), 'p'));
+    assert_eq!(m.typed_stand_in('t', false), None, "written with T's code anyway");
+    assert_eq!(m.typed_stand_in('z', false), None, "the subset has no Z");
+}
+
+/// InDesign reads the full stop of a font that also draws a contents page's leader dots as
+/// " .", and says "." around each one in the text (`/ActualText`). No code shows exactly ".":
+/// typed, it is still the font's own glyph (Dokuman: text pasted into such a paragraph was drawn
+/// in another font), and the page is told what it reads as.
+#[test]
+fn a_glyph_read_with_white_space_around_still_writes_its_character() {
+    let mut doc = Document::new_empty();
+    let f = simple_with(&mut doc, "ABCDEF+Optima", b"a.,", "2 beginbfchar <2E> <0020002E> <61> <0061> endbfchar");
+    let m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.encode("a.").as_deref(), Some(&b"a."[..]));
+    assert_eq!((m.told('.'), m.told('a'), m.told(',')), (Some('.'), None, None));
+    // Where a code shows it exactly, that one is written and nothing needs telling.
+    let f = simple_with(&mut doc, "ABCDEF+Optima", b"a.,", "1 beginbfchar <2C> <0020002C> endbfchar");
+    let m = Metrics::from_dict(&doc, &f);
+    assert_eq!((m.encode(".").as_deref(), m.told('.')), (Some(&b"."[..]), None));
+    assert_eq!((m.encode(",").as_deref(), m.told(',')), (Some(&b","[..]), Some(',')));
+}

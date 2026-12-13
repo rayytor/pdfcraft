@@ -266,6 +266,34 @@ Not covered: a framed symbol that opens or closes its paragraph, and a full stop
 stand for a multiplication dot right after a superscript, which comes down to the baseline
 when its row is rewritten.
 
+## Small capitals drawn with the capitals (InDesign)
+
+InDesign draws small capitals with a font's capital glyphs at a smaller size and says what they
+read as in one of two ways: a font of capitals only (`OptimaLTStd-DemiBold-SC700`) whose
+`ToUnicode` reads each capital as its small letter, with `/ActualText` around the ones that are
+real capitals; or the body font, with `/ActualText (ummary)` around `(UMMARY)`. Asked letter by
+letter, such a font seems to lack letters ("S" reads "s"), and a rewrite drew them in another font
+or as small letters. Now:
+
+- A span that only tells its letters' case (one glyph for each character, the same letters) keeps
+  each letter's code and place when the page is read, and its own glyphs' width.
+- A letter the page drew with the glyph of its other case keeps that glyph through a rewrite
+  (`Metrics::stand_in`), and is written back inside an `/ActualText` span of its own
+  (`source_show`, by `Metrics::told`).
+- A letter typed among small capitals takes its capital's glyph too; a capital the font's text has
+  no code for takes the glyph the encoding names; a small letter typed in a font of capitals only
+  is drawn with its capital (`Metrics::typed_stand_in`). A letter the subset has no capital of
+  still comes from another font, as a small letter.
+- A glyph the font reads with white space around (the full stop of a font that also draws leader
+  dots reads " .") still writes its character, inside a span that says so; before, pasted text
+  with a full stop was drawn in another font.
+- A heading drawn twice a little apart (a fake bold) is one line to the check of what a rewrite
+  leaves, as it is to the rewrite, which replaces both.
+- A row with no font of the row before it and of quite another size (a heading over its byline)
+  ends a line of its own (`break_gap`), however full the heading's row is.
+
+Tests: `small_capitals_tests.rs`, and three in `crates/fonts/src/pdf/tests.rs`.
+
 ## Paragraph numbers (automation)
 
 A paragraph's number is its position in a list that is regrouped from geometry on every read,

@@ -12,8 +12,8 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, GapStretch, HashMap, HashSet, LOOSE_GAP_STRETCH, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession,
-    alignment_frame, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, justified_edge, page_blocks, parse,
-    rewrite_changed_words, rewrite_styled_block, row_limits, source_glyphs,
+    alignment_frame, among_small_capitals, beside_edge, drawn_word_gap, gap_widening, group_blocks_around, is_centred, justified_edge, page_blocks,
+    parse, rewrite_changed_words, rewrite_styled_block, row_limits, source_glyphs,
 };
 
 /// What replacing a line did.
@@ -589,12 +589,17 @@ fn shown_letters(doc: &Document, page: usize, within: bool) -> Result<HashMap<ch
         !within || (x >= crop[0].min(crop[2]) && x <= crop[0].max(crop[2]))
     };
     let mut out: HashMap<char, i64> = HashMap::new();
-    let mut seen = HashSet::new();
+    // A copy as [`coincident_ops`] tells one, which a rewrite drops: the same text over more than
+    // half the box, on the same baseline. A fake bold may sit a third of a point off its line
+    // (Dokuman: a report's "Contents" heading, whose edit was refused for losing the copy's letters).
+    let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
+    let mut seen: HashMap<String, Vec<TextLine>> = HashMap::new();
     for line in text_lines(doc, page)? {
-        let key = (line.text.clone(), line.rect.map(|v| (v * 2.0).round() as i64));
-        if !seen.insert(key) {
+        let copies = seen.entry(line.text.trim().to_owned()).or_default();
+        if copies.iter().any(|other| overlaps_half(line.rect, other.rect, area) && on_same_baseline(&line, other)) {
             continue;
         }
+        copies.push(line.clone());
         let words: Vec<&str> = line.text.split_whitespace().collect();
         if words.len() == line.ink.len() {
             for (word, ink) in words.iter().zip(&line.ink) {
@@ -793,13 +798,25 @@ fn keep_source_glyphs(metrics: &mut Metrics, name: &str, block: &TextBlock, line
     if text.contains('\r') {
         return text;
     }
+    let in_font = |line: usize| lines.get(line).is_some_and(|source| source.font == name);
     let kept = source_glyphs(block, lines, &text);
+    // Which of the small letters the edit left alone the page drew as small capitals.
+    let small: Vec<Option<bool>> = text
+        .chars()
+        .zip(&kept)
+        .map(|(c, kept)| (*kept).filter(|(line, _)| c.is_lowercase() && in_font(*line)).map(|(_, code)| metrics.small_capital(code, c)))
+        .collect();
     text.chars()
         .zip(kept)
-        .map(|(c, kept)| {
-            kept.filter(|(line, _)| lines.get(*line).is_some_and(|source| source.font == name))
-                .and_then(|(_, code)| metrics.stand_in(code, c))
-                .unwrap_or(c)
+        .enumerate()
+        .map(|(at, (c, kept))| {
+            match kept {
+                Some((line, code)) if in_font(line) => metrics.stand_in(code, c),
+                Some(_) => None,
+                // A typed letter: among small capitals it is one too.
+                None => metrics.typed_stand_in(c, among_small_capitals(&small, at, |_| true)),
+            }
+            .unwrap_or(c)
         })
         .collect()
 }

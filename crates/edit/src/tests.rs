@@ -25,6 +25,8 @@ mod make_room;
 mod page_furniture;
 #[path = "pull_tests.rs"]
 mod pull;
+#[path = "small_capitals_tests.rs"]
+mod small_capitals_tests;
 #[path = "space_indent_tests.rs"]
 mod space_indent;
 #[path = "word_gap_tests.rs"]
