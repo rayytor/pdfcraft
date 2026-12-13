@@ -324,3 +324,30 @@ fn a_pull_that_stops_at_a_paragraph_leaves_it_and_what_follows_where_they_are() 
     let mut doc = short_first_page();
     assert!(text::pull_from_next_page_until(&mut doc, 0, "Nothing opens so").unwrap());
 }
+
+/// The fullest page of a document (Dokuman): its last row is lower than the pages around it end,
+/// and was so before anything was typed. Told how low the page went, a push leaves that row
+/// where it is, and moves only what typing sent lower still.
+#[test]
+fn the_last_row_of_the_fullest_page_stays_when_typing_did_not_move_it() {
+    let fullest = [line(700.0, "Second page first."), line(130.0, "Second page more."), line(86.0, "Second page last.")].join(" ");
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let pages = |second: &str| book(&[&full("First page first."), second, &full("Third page first.")]);
+    let mut doc = pages(&fullest);
+    let lowest = text::page_lowest(&doc, 1).unwrap().unwrap();
+    assert!((80.0..86.0).contains(&lowest), "{lowest}");
+    // By the pages around alone its last row overflows.
+    assert!(text::page_overflows(&doc, 1).unwrap());
+    let before = streams(&doc, 1);
+    assert!(!text::push_to_next_page_from(&mut doc, 1, Some(lowest)).unwrap());
+    assert_eq!(streams(&doc, 1), before);
+
+    // A row typing sent lower than that moves on, and it alone.
+    let longer = format!("{fullest} {}", line(60.0, "Second page over."));
+    let mut doc = pages(&longer);
+    assert!(text::push_to_next_page_from(&mut doc, 1, Some(lowest)).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 1), rows(&doc, 2));
+    assert_eq!(here.last().unwrap(), &("Second page last.".to_owned(), 86.0), "{here:?}");
+    assert_eq!(there[0].0, "Second page over.", "{there:?}");
+}

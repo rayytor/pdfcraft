@@ -102,6 +102,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::PullFromNextPage { .. }
         | Edit::PullFromNextPageUntil { .. }
         | Edit::PushToNextPage { .. }
+        | Edit::PushToNextPageFrom { .. }
         | Edit::EditTextLine { .. }
         | Edit::EditTextBlock { .. }
         | Edit::CreateTextBlock { .. }

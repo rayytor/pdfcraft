@@ -141,6 +141,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::PullFromNextPage { .. }
         | Edit::PullFromNextPageUntil { .. }
         | Edit::PushToNextPage { .. }
+        | Edit::PushToNextPageFrom { .. }
         | Edit::SetPageMargins { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
@@ -1073,6 +1074,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::DeleteDrawing { page, index } => pdfcraft_edit::text::delete_drawing(doc, *page, *index)?,
         Edit::PushToNextPage { page } => {
             if !pdfcraft_edit::text::push_to_next_page(doc, *page)? {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
+            }
+        }
+        Edit::PushToNextPageFrom { page, lowest } => {
+            if !pdfcraft_edit::text::push_to_next_page_from(doc, *page, Some(*lowest))? {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
             }
         }

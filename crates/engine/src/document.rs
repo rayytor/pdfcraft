@@ -412,6 +412,12 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text::page_margins(&e.cos, page))
     }
 
+    /// How low the page's content goes (points above its lower edge), its header and footer
+    /// aside: see [`pdfcraft_edit::text::page_lowest`]. `None` for an empty page.
+    pub fn page_lowest(&self, page: usize) -> Option<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::page_lowest(&e.cos, page).ok().flatten())
+    }
+
     /// Whether the page's content goes lower than the pages around it do: see
     /// [`pdfcraft_edit::text::page_overflows`].
     pub fn page_overflows(&self, page: usize) -> bool {

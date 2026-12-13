@@ -576,6 +576,13 @@ pub enum Edit {
     PushToNextPage {
         page: usize,
     },
+    /// [`Edit::PushToNextPage`] for a page whose content went as low as `lowest` (points above
+    /// its lower edge, [`crate::Document::page_lowest`]'s answer) before the text was typed: what
+    /// is no lower than that stays, though the pages around the page end higher.
+    PushToNextPageFrom {
+        page: usize,
+        lowest: f64,
+    },
     /// Like [`Edit::PushToNextPage`], and when `page` is the last page of the document and
     /// overflows, atomically appends a blank page of the same MediaBox dimensions and pushes the
     /// overflowed content onto it in one undoable step.

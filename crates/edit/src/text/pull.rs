@@ -444,9 +444,20 @@ const DEFAULT_BOTTOM_MARGIN: f64 = 36.0;
 /// everything under the third line of the page before overflow. Without a page that tells, the
 /// content may go down to the default bottom margin, or as low as a page around goes.
 fn floor(doc: &Document, page: usize, here: &Body) -> Result<Option<f64>, EditError> {
+    floor_from(doc, page, here, None)
+}
+
+/// [`floor`] of a page whose content went as low as `lowest` (above its lower edge) before the
+/// change that may have made it overflow: where it says no margin, it may still go that low,
+/// though the pages around it end higher (it was the fullest of them).
+fn floor_from(doc: &Document, page: usize, here: &Body, lowest: Option<f64>) -> Result<Option<f64>, EditError> {
     let height = (here.media[3] - here.media[1]).max(0.0);
     let low = match super::page_margins(doc, page) {
         Some([_, _, bottom, _]) => bottom,
+        None if lowest.is_some_and(|l| l.is_finite() && l >= 0.0) => {
+            let around = floor_from(doc, page, here, None)?.map_or(f64::INFINITY, |limit| limit - here.media[1]);
+            around.min(lowest.unwrap_or(around))
+        }
         None => {
             let last = pdfcraft_model::pages(doc).len().saturating_sub(1);
             let ends = ends_around(doc, page, here.media, &[page])?;
@@ -523,6 +534,23 @@ fn landing(doc: &Document, next: usize, there: &Body, from: f64) -> f64 {
 /// `false` changes nothing: nothing overflows, the whole page is one unsplittable band, no next
 /// page, or pages of another size or turned. The next page may overflow in turn afterwards.
 pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditError> {
+    push_to_next_page_from(doc, page, None)
+}
+
+/// How low the content of `page` goes, its header and footer aside: in points above the page's
+/// lower edge. `None` for a page with nothing on it, or one that is turned.
+pub fn page_lowest(doc: &Document, page: usize) -> Result<Option<f64>, EditError> {
+    let Some(media) = upright_box(doc, page)? else {
+        return Ok(None);
+    };
+    Ok(body(doc, page, media)?.lowest().map(|y| y - media[1]))
+}
+
+/// [`push_to_next_page`] for a page whose content went as low as `lowest` ([`page_lowest`]'s
+/// answer) before text was typed on it: what is no lower than that does not overflow, though the
+/// pages around end higher. Typing on the fullest page of a document moved its last row on,
+/// which had not moved at all.
+pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f64>) -> Result<bool, EditError> {
     let next = page + 1;
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
@@ -534,7 +562,7 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
     if here.in_columns() {
         return flow_columns(doc, page);
     }
-    let Some(limit) = floor(doc, page, &here)? else {
+    let Some(limit) = floor_from(doc, page, &here, lowest)? else {
         return Ok(false);
     };
     let rows = bands(&here.things);
