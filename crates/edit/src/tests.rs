@@ -1825,7 +1825,7 @@ fn text_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R /F5 9 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R /F5 9 0 R /F6 10 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         // Subset: glyphs for a (97) and b (98) only.
@@ -1838,6 +1838,7 @@ fn text_page(content: &str) -> Document {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         // No `/BaseFont`: `Metrics::from_dict` leaves its base-font name empty.
         "<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -15921,4 +15922,21 @@ fn a_word_made_whole_across_a_wrap_wraps_as_one() {
     let rows: Vec<String> = text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.trim().to_owned()).collect();
     assert!(rows.iter().all(|r| !r.ends_with(" a") && !r.starts_with("great")), "the word is split again: {rows:?}");
     assert!(rows.iter().any(|r| r.contains("agreat")), "{rows:?}");
+}
+
+/// A code listing in a typewriter font: its indentation is a gap in the line, and typing on one
+/// line must not collapse the runs of spaces of the others (tracemonkey Figure 1).
+#[test]
+fn editing_one_line_of_a_listing_keeps_the_spaces_of_the_others() {
+    let src = "BT /F6 10 Tf 1 0 0 1 72 700 Tm [(if \\(x\\))] TJ ET \
+               BT /F6 10 Tf 1 0 0 1 72 688 Tm [(a)-1000(b)] TJ ET \
+               BT /F6 10 Tf 1 0 0 1 72 676 Tm [(c)-2000(d)] TJ ET";
+    let mut doc = text_page(src);
+    let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert!(block.editor_text.contains("a  b"), "{:?}", block.editor_text);
+    assert!(block.editor_text.contains("c   d"), "{:?}", block.editor_text);
+    let draft = block.editor_text.replace("if (x)", "if (xy)");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default()).unwrap();
+    let after = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    assert!(after.contains("a  b") && after.contains("c   d") && after.contains("xy"), "{after:?}");
 }

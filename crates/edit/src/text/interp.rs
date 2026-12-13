@@ -942,6 +942,13 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // The run's width laid out again from its text state, in text space (see `Shown::natural`).
     let drawn_spacing = drawn_state(ts, tracking).char_spacing;
     let mut natural = 0.0;
+    // In a typewriter font (a code listing) every glyph is as wide as the last one shown, and a
+    // gap of several of them is that many spaces: the listing's indentation survives a rewrite.
+    let typewriter = {
+        let name = m.base_font.to_ascii_lowercase();
+        ["mono", "courier", "typewriter", "cmtt", "consol", "lucidacon"].iter().any(|n| name.contains(n))
+    };
+    let mut last_advance = 0.0_f64;
     for p in &pieces {
         match p {
             Object::String(s) => {
@@ -997,6 +1004,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     in_word = !blank;
                     let w = m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
                     x_text += w * ts.scale;
+                    last_advance = (m.width(code) * ts.size * ts.scale).abs();
                     natural += (w - ts.char_spacing + drawn_spacing) * ts.scale;
                 }
             }
@@ -1020,7 +1028,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A large gap inside TJ reads as a space: TeX shrinks a word gap to 0.17 em,
                     // and its kerns stay under a tenth of one.
                     if dx - tracking > (ts.size * ts.scale).abs() * WORD_GAP && !text.ends_with(' ') {
-                        text.push(' ');
+                        let spaces =
+                            if typewriter && last_advance > 0.0 { ((dx - tracking) / last_advance).round().clamp(1.0, 200.0) as usize } else { 1 };
+                        text.extend(std::iter::repeat_n(' ', spaces));
                         sync(&text, &mut xs, &mut codes, x_text, NO_CODE);
                         gap_space = true;
                     }
