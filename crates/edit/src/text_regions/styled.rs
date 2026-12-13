@@ -734,13 +734,15 @@ fn keep_flow_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [
 
 /// What each space of `row` widens by to stretch it `extra` further (user space): the spaces of
 /// runs drawn from their font's own codes share it (`shaped(at)`: a shaped run keeps its positions).
+/// Not the spaces the row opens with: they are no gap between two words.
 fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -> f64 {
+    let lead = row.iter().take_while(|c| c.0 == ' ').count();
     let mut spaces = 0usize;
     let mut at = 0;
     while at < row.len() {
         let end = styled_run_end(row, at);
         if !shaped(at) {
-            spaces += row.get(at..end).unwrap_or_default().iter().filter(|c| c.0 == ' ').count();
+            spaces += row.get(at.max(lead)..end).unwrap_or_default().iter().filter(|c| c.0 == ' ').count();
         }
         at = end;
     }
@@ -2127,9 +2129,9 @@ fn typed_openings(block: &TextBlock) -> Vec<usize> {
         .collect()
 }
 
-/// How source row `row` opens: how many spaces it opens with, and, when they are text (`typed`,
-/// see [`typed_openings`]) drawn as spaces, where the first of them was drawn.
-fn source_opening(block: &TextBlock, lines: &[TextLine], row: &[usize], typed: &[usize]) -> (usize, Option<f64>) {
+/// How source row `row` opens: how many spaces it opens with, and whether they are text (`typed`,
+/// see [`typed_openings`]) drawn as spaces.
+fn source_opening(block: &TextBlock, lines: &[TextLine], row: &[usize], typed: &[usize]) -> (usize, bool) {
     let text: String = row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect();
     let spaces = text.chars().take_while(|c| *c == ' ').count();
     let index = block.rows.iter().position(|r| std::ptr::eq(r.as_slice(), row));
@@ -2140,19 +2142,26 @@ fn source_opening(block: &TextBlock, lines: &[TextLine], row: &[usize], typed: &
         (Some(from), Some(to)) => to - from <= spaces as f64 * l.size.abs(),
         _ => false,
     };
-    let start = first.filter(|l| is_text && l.text.starts_with(' ') && l.upright()).filter(narrow).and_then(|l| l.char_x.first().copied());
-    (spaces, start)
+    (spaces, first.filter(|l| is_text && l.text.starts_with(' ') && l.upright()).filter(narrow).is_some())
 }
 
 /// Where a rewritten row starts that takes source row `source`'s place and opens with
-/// `opening.0` spaces, `opening.1` wide: where the source row's typed spaces start; else where its
-/// letters start, less as many of the new row's opening spaces as the source row had.
-fn row_start(block: &TextBlock, lines: &[TextLine], source: &[usize], typed: &[usize], opening: (usize, f64)) -> Option<f64> {
+/// `opening.0` spaces, `opening.1` wide: where the source row's letters start, less the spaces it
+/// opened with (each `space` wide) when they are text, else less as many of the new row's opening
+/// spaces as the source row had.
+fn row_start(block: &TextBlock, lines: &[TextLine], source: &[usize], typed: &[usize], opening: (usize, f64), space: f64) -> Option<f64> {
     let (lead, width) = opening;
-    match source_opening(block, lines, source, typed) {
-        (_, Some(start)) => Some(start),
-        (spaces, None) => row_visible_left(source, lines).map(|x| x - width * (spaces.min(lead) as f64 / lead.max(1) as f64)),
-    }
+    let letters = row_visible_left(source, lines)?;
+    Some(match source_opening(block, lines, source, typed) {
+        (spaces, true) => letters - spaces as f64 * space,
+        (spaces, false) => letters - width * (spaces.min(lead) as f64 / lead.max(1) as f64),
+    })
+}
+
+/// How much wider stretching each space by `stretch` makes the `lead` spaces a row opens with;
+/// nothing for a row kept at its source's places (`kept`) or one whose first run is shaped.
+fn opening_stretch(lead: usize, stretch: f64, kept: bool, shaped: bool) -> f64 {
+    if kept || shaped { 0.0 } else { lead as f64 * stretch }
 }
 
 /// How much narrower each word gap of a row may be drawn to keep a word in it (user space, for
@@ -3867,6 +3876,8 @@ pub(crate) fn rewrite_styled_block(
         .collect::<Result<Vec<_>, _>>()?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, |line| rides(line).is_some())).collect();
     let typed_openings = typed_openings(block);
+    // How wide a space is in each row's first font (0 where it cannot be measured alone).
+    let row_spaces: Vec<f64> = rows.iter().map(|row| row.first().and_then(|c| measure(&[(' ', c.1, c.2.clone())]).ok()).unwrap_or(0.0)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
@@ -4017,7 +4028,8 @@ pub(crate) fn rewrite_styled_block(
         // starts where its letters did, whatever spaces now open it.
         let lead = row.iter().take_while(|c| c.0 == ' ').count();
         let opening = (lead, openings.get(row_index).copied().unwrap_or(0.0));
-        let letters = source_row(row_index).and_then(|source| row_start(block, lines, source, &typed_openings, opening));
+        let space = row_spaces.get(row_index).copied().unwrap_or(0.0);
+        let letters = source_row(row_index).and_then(|source| row_start(block, lines, source, &typed_openings, opening, space));
         let left = if style.indent.is_some() {
             block.rect[0] + effective_indent
         } else if style.width.is_none() && asked.is_none() {
@@ -4059,6 +4071,9 @@ pub(crate) fn rewrite_styled_block(
             .filter(|edge| wrapped || squeezed_past(squeeze, *edge, x + w))
             .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
+        // The spaces a row opens with keep their width: the row is drawn from as far before its
+        // place as widening them takes it.
+        x -= opening_stretch(lead, stretch, exact_row.is_some(), shaped_runs.contains_key(&(row_index, 0)));
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };

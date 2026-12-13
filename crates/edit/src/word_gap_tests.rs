@@ -398,3 +398,29 @@ fn a_justified_row_squeezes_its_gaps_a_little_to_keep_its_last_word() {
     let rows = row_words(&doc);
     assert_eq!(rows[0].len(), 4, "{rows:?}");
 }
+
+/// A line break typed before a space in a justified paragraph (Dokuman's Shift+Enter): the space
+/// the new row opens with keeps its own width, however far the row's word gaps are stretched, so
+/// the row's first word stands one space in from the edge and the row still ends at the edge.
+#[test]
+fn the_space_a_justified_row_opens_with_is_not_stretched() {
+    const EDGE: f64 = 184.0;
+    let source = ["aaaa bbbb cccc dddd eeee", "ffff gggg hhhh iiii jjjj", "kkkk llll mm"];
+    let mut content = String::from("BT /T1 10 Tf");
+    for (i, row) in source.iter().enumerate() {
+        let tw = if i + 1 < source.len() { 0.5 } else { 0.0 };
+        content.push_str(&format!(" {tw} Tw 1 0 0 1 {LEFT} {} Tm ({row}) Tj", 700 - 12 * i));
+    }
+    content.push_str(" ET");
+    let mut doc = page(&content, "/WinAnsiEncoding", 250);
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    let draft = block.reflow_text.replace(" cccc", "\u{2028} cccc");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, list_item: true, ..Default::default() }).unwrap();
+    let rows = row_words(&doc);
+    assert_eq!(rows[0].len(), 2, "{rows:?}");
+    // The row after the break, which a wrap ends: " cccc dddd eeee ffff gggg" (its gaps a little
+    // narrower, to keep its fifth word).
+    let after = &rows[1];
+    assert!((after[0][0] - (LEFT + 2.5)).abs() < 0.05, "its first word starts at {}: {rows:?}", after[0][0]);
+    assert!(after.len() == 5 && (after[4][1] - EDGE).abs() < 0.3, "{rows:?}");
+}
