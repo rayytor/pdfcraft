@@ -335,6 +335,15 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
                 gapped = BlockStyle { typed_gap: Some(gap), ..style.clone() };
                 &gapped
             }
+            // A page with no gap between its paragraphs (a list's tight rows) has none for the new
+            // one: said here, as after the room for it is made (`push_below`) its neighbours lie a
+            // row farther and the page would seem to have a gap.
+            None if style.space_after.is_none()
+                && blocks.get(block).is_some_and(|b| text.is_some_and(|t| t.matches('\n').count() > b.reflow_text.matches('\n').count())) =>
+            {
+                gapped = BlockStyle { typed_gap: Some(0.0), ..style.clone() };
+                &gapped
+            }
             None => style,
         }
     } else {
@@ -1368,27 +1377,30 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
         let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
         room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
     };
-    let mut gaps = Vec::new();
+    // The nearest neighbour on each side: (its distance, its gap).
+    let mut above: Option<(f64, f64)> = None;
+    let mut below: Option<(f64, f64)> = None;
     for (i, b) in blocks.iter().enumerate() {
         if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
         // Above: its last row to this one's first; below: this one's last row to its first.
-        let gap = if b_last > first {
-            b_last - first
+        let (distance, nearest) = if b_last > first {
+            (b_last - first, &mut above)
         } else if b_first < last {
-            last - b_first
+            (last - b_first, &mut below)
         } else {
             continue;
-        } - leading;
-        // The nearer neighbour on each side counts, and a gap too small or too large is no
-        // paragraph gap (a list's tight rows, a figure between two paragraphs).
-        if gap >= 1.0 && gap <= size * 4.0 {
-            gaps.push(gap);
+        };
+        if nearest.is_none_or(|(d, _)| distance < d) {
+            *nearest = Some((distance, distance - leading));
         }
     }
-    gaps.into_iter().reduce(f64::min)
+    // The nearer neighbour on each side counts, and a gap too small or too large is no
+    // paragraph gap (a list's tight rows, a figure between two paragraphs): not the rows farther
+    // on, which a list's items between would show as one.
+    [above, below].into_iter().flatten().map(|(_, gap)| gap).filter(|gap| *gap >= 1.0 && *gap <= size * 4.0).reduce(f64::min)
 }
 
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.

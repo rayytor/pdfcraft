@@ -199,3 +199,22 @@ BT /F1 10 Tf 12 TL 372 654 Td (Chairman of the Board) Tj ET";
     assert!(moved_warren > 11.0, "the row moved by {moved_warren}");
     assert!((moved_warren - moved_chairman).abs() < 0.1, "the row moved by {moved_warren}, what is under it by {moved_chairman}");
 }
+
+#[test]
+fn a_line_end_typed_in_a_tight_list_makes_a_tight_row_and_pushes_the_items_below_by_it() {
+    // A list's items are a row apart: there is no gap between paragraphs to follow, even once
+    // the room for the new row is made (what lay a row farther then looked like a gap).
+    let content = "BT /F1 10 Tf 12 TL 72 700 Td (1. One) Tj ET BT /F1 10 Tf 12 TL 72 688 Td (2. Two) Tj ET BT /F1 10 Tf 12 TL 72 676 Td (3. Three) Tj ET BT /F1 10 Tf 12 TL 72 664 Td (4. Four) Tj ET";
+    let mut doc = page(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 4);
+    let style = BlockStyle { paragraphs: true, push_below: true, list_item: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some("2. Two\n3. X"), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let baseline = |word: &str| lines.iter().find(|l| l.text.contains(word)).map(|l| l.baseline()[1]).unwrap();
+    // (The gap of the rows farther on, after the room is made, is none either.)
+    let (two, x, three, four) = (baseline("Two"), baseline("X"), baseline("Three"), baseline("Four"));
+    assert!((three - four - 12.0).abs() < 0.1, "Four is {} below Three", three - four);
+    assert!((two - x - 12.0).abs() < 0.1, "the new row is {} below Two", two - x);
+    assert!((x - three - 12.0).abs() < 0.1, "Three is {} below the new row", x - three);
+}
