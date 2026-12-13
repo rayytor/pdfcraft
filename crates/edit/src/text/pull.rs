@@ -80,6 +80,20 @@ struct Body {
 }
 
 impl Body {
+    /// Whether the page sets text in columns side by side: two paragraphs of several rows that
+    /// stand level with each other, one to the right of the other. Its bands (a row across the
+    /// page) are no bands of one flow of text then, and moving them between pages loses text.
+    fn in_columns(&self) -> bool {
+        let tall: Vec<[f64; 4]> =
+            self.things.iter().filter(|(t, _)| matches!(t, Thing::Paragraph(_))).map(|(_, r)| *r).filter(|r| r[3] - r[1] > 40.0).collect();
+        tall.iter().enumerate().any(|(i, a)| {
+            tall[i + 1..].iter().any(|b| {
+                let level = a[3].min(b[3]) - a[1].max(b[1]);
+                level > 0.5 * (a[3] - a[1]).min(b[3] - b[1]) && (a[2] <= b[0] + 1.0 || b[2] <= a[0] + 1.0)
+            })
+        })
+    }
+
     fn lowest(&self) -> Option<f64> {
         self.things.iter().map(|(_, r)| r[1]).reduce(f64::min)
     }
@@ -397,6 +411,9 @@ pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
         return Ok(false);
     };
     let here = body(doc, page, media)?;
+    if here.in_columns() {
+        return Ok(false);
+    }
     let Some(limit) = floor(doc, page, &here)? else {
         return Ok(false);
     };
@@ -437,6 +454,9 @@ pub fn push_to_next_page(doc: &mut Document, page: usize) -> Result<bool, EditEr
         return Ok(false);
     }
     let here = body(doc, page, media)?;
+    if here.in_columns() {
+        return Ok(false);
+    }
     let Some(limit) = floor(doc, page, &here)? else {
         return Ok(false);
     };
@@ -535,6 +555,9 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>) -> Result<bo
     }
     let here = body(doc, page, media)?;
     let there = body(doc, next, next_media)?;
+    if here.in_columns() || there.in_columns() {
+        return Ok(false);
+    }
     let rows = bands(&there.things);
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
