@@ -2073,9 +2073,8 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     // A line's operators also hold the marked-content operators around its glyphs (an
     // `/ActualText` span); they show nothing and stay as they are.
     // A `TJ` of numbers only (the shift an earlier move wrote around a row) shows nothing either.
-    let shows_glyphs = |o: &Op| {
-        !o.is("TJ") || o.operands.iter().any(|a| matches!(a, Object::Array(items) if items.iter().any(|i| matches!(i, Object::String(_)))))
-    };
+    let shows_glyphs =
+        |o: &Op| !o.is("TJ") || o.operands.iter().any(|a| matches!(a, Object::Array(items) if items.iter().any(|i| matches!(i, Object::String(_)))));
     let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)) && shows_glyphs(o))).count();
     if patches.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
