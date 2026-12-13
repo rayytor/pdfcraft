@@ -15870,3 +15870,36 @@ fn rows_made_for_a_paragraph_are_not_made_again() {
         assert!((next_at(&doc) - want).abs() < 0.05, "{typed:?}: the next paragraph is at {}, not {want}", next_at(&doc));
     }
 }
+
+/// Rows spaced unevenly, as a browser prints them (14.25 and 13.5 apart). An empty row typed at
+/// the end of a paragraph that wraps, and taken away again (Dokuman sends it with its wraps
+/// rejoined), leaves the paragraph's rows where they were, and the next paragraph where it was.
+#[test]
+fn an_empty_row_typed_and_taken_away_leaves_everything_where_it_was() {
+    let row = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor";
+    let src = format!(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm ({row}) Tj 1 0 0 1 72 685.75 Tm ({row}) Tj 1 0 0 1 72 672.25 Tm ({row}) Tj \
+         1 0 0 1 72 658 Tm ({row}) Tj 1 0 0 1 72 644.5 Tm (the last row.) Tj ET \
+         BT /F1 12 Tf 1 0 0 1 72 612 Tm (Next first row.) Tj ET"
+    );
+    let push = BlockStyle { push_below: true, ..Default::default() };
+    let at =
+        |doc: &Document| -> Vec<(String, f64)> { text::text_lines(doc, 0).unwrap().iter().map(|l| (l.text.clone(), l.origin_baseline())).collect() };
+    let mut doc = text_page(&src);
+    let before = at(&doc);
+    let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_ne!(block.reflow_text, block.editor_text, "a wrap is rejoined");
+    let text = block.reflow_text;
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{text}\n")), &push).unwrap();
+    let next = at(&doc).into_iter().find(|(t, _)| t == "Next first row.").unwrap().1;
+    assert!((next - (612.0 - 13.5)).abs() < 0.05, "one row of the paragraph's own: {next}");
+    text::rewrite_block(&mut doc, 0, 0, Some(&text), &BlockStyle { rows_made: 1, ..push }).unwrap();
+    let after = at(&doc);
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    for ((t0, y0), (t1, y1)) in before.iter().zip(&after) {
+        assert!(t0 == t1 && (y0 - y1).abs() < 0.01, "{t0:?} at {y0} came back as {t1:?} at {y1}");
+    }
+    // Not written anew, rows spaced evenly: the paragraph is drawn as it was.
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("1 0 0 1 72 685.75 Tm") && content.contains("1 0 0 1 72 644.5 Tm (the last row.) Tj"), "{content}");
+}

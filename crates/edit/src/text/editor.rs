@@ -96,6 +96,32 @@ pub fn register_text_font(doc: &mut Document, page: usize, bytes: &[u8]) -> Resu
     Ok(name)
 }
 
+/// How many line breaks `text` ends with (after its last letter).
+pub(crate) fn end_rows(text: &str) -> f64 {
+    text[text.trim_end().len()..].matches('\n').count() as f64
+}
+
+/// The step between rows (baseline, leading) of a paragraph: the least between two of them, or
+/// one leading when there is one row.
+fn row_step(mut rows: Vec<(f64, f64)>) -> f64 {
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let size = rows.last().map_or(0.0, |r| r.1 / 1.2);
+    let step = rows.windows(2).map(|w| w[0].0 - w[1].0).filter(|d| *d > size * 0.3).fold(f64::INFINITY, f64::min);
+    if step.is_finite() { step } else { rows.last().map_or(0.0, |r| r.1) }
+}
+
+/// [`row_step`] of paragraph `source` among the page's `lines`, if it has a row with letters.
+pub(crate) fn source_row_step(lines: &[TextLine], source: &TextBlock) -> Option<f64> {
+    let rows: Vec<(f64, f64)> = source
+        .lines
+        .iter()
+        .filter_map(|i| lines.get(*i))
+        .filter(|l| !l.text.trim().is_empty())
+        .map(|l| (l.baseline()[1], l.wrap_leading()))
+        .collect();
+    (!rows.is_empty()).then(|| row_step(rows))
+}
+
 /// Read-only draft bounds, measured with the same PDF rewrite used by Apply/Save.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextEditLayout {
@@ -193,15 +219,14 @@ pub(crate) fn layout_draft_kept(
     // Empty rows typed at the end (Enter pressed after the last word) are drawn as nothing, but
     // take their room as empty rows between words do: a row each, at the paragraph's leading.
     // Those the paragraph ended with already are in its own room, and so are those made for it.
-    let ending = |t: &str| t[t.trim_end().len()..].matches('\n').count() as f64;
-    let empty_rows = ending(text) - ending(&source.editor_text) - style.rows_made as f64;
+    let empty_rows = end_rows(text) - end_rows(&source.editor_text) - style.rows_made as f64;
     if empty_rows != 0.0
         && let Some(low) = lowest
     {
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let size = rows.last().map_or(0.0, |r| r.1 / 1.2);
-        let step = rows.windows(2).map(|w| w[0].0 - w[1].0).filter(|d| *d > size * 0.3).fold(f64::INFINITY, f64::min);
-        let step = if step.is_finite() { step } else { rows.last().map_or(0.0, |r| r.1) };
+        // The paragraph's own leading, as long as no other one is asked for: the room an empty
+        // row made is the room it gives back, however the rows of the draft are spaced.
+        let own = (style.line_spacing.is_none() && style.size.is_none()).then(|| source_row_step(lines, source)).flatten();
+        let step = own.unwrap_or_else(|| row_step(rows));
         lowest = Some(low - empty_rows * step);
         if let Some(r) = rect.as_mut() {
             r[1] = r[1].min(low - empty_rows * step);
