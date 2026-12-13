@@ -292,6 +292,11 @@ or as small letters. Now:
 - A row with no font of the row before it and of quite another size (a heading over its byline)
   ends a line of its own (`break_gap`), however full the heading's row is.
 
+- A one-row heading over a ragged column that nearly fills the page (nine tenths of the room up
+  to the mirror of the left margin) is typed on up to that mirror (`to_mirrored_margin`), not
+  only to the column's widest row: the report's heading ended 11 pt right of the text under it,
+  and with a letter deleted and typed again its last word went down a row.
+
 Tests: `small_capitals_tests.rs`, and three in `crates/fonts/src/pdf/tests.rs`.
 
 ## Paragraph numbers (automation)

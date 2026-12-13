@@ -87,3 +87,23 @@ fn a_row_in_another_font_and_size_is_a_line_of_its_own() {
     assert_eq!(blocks.len(), 1, "one paragraph, as the report's is");
     assert_eq!(blocks[0].reflow_text, format!("{heading}\nAdopted effective January 24, 2012; as reaffirmed"));
 }
+
+/// A one-row heading over a ragged column that nearly fills the page: typed on, it goes on to
+/// the mirror of the left margin, not just to the column's widest row.
+#[test]
+fn a_heading_over_a_ragged_column_has_the_room_up_to_the_mirrored_margin() {
+    // Left margin 66 of a page 600 wide: the frame ends at 534. The body's rows end near 507.
+    let body = "BT /F1 1 Tf 10 0 0 10 66 660 Tm (The Committee seeks to explain its monetary policy decisions to the public as clearly as it can now..) Tj \
+                10 0 0 10 66 648 Tm (Such clarity facilitates well-informed decisionmaking by households and businesses, and more.) Tj ET";
+    let content = format!("BT /F1 1 Tf 18 0 0 18 66 702 Tm (Statement on these Goals and Monetary Policy Strateg) Tj ET {body}");
+    let mut doc = text_page(&content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| (&b.editor_text, b.rect)).collect::<Vec<_>>());
+    let (heading, column) = (blocks[0].rect, blocks[1].rect);
+    assert!(heading[2] < column[2] && column[2] < 534.0 && column[2] - 66.0 > 0.9 * (534.0 - 66.0), "{heading:?} {column:?}");
+    let style = BlockStyle { push_below: true, ..BlockStyle::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Statement on these Goals and Monetary Policy Strategy"), &style).unwrap();
+    let after = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(after[0].editor_text, "Statement on these Goals and Monetary Policy Strategy", "still one row");
+    assert!(after[0].rect[2] > column[2], "past the column's widest row: {:?}", after[0].rect);
+}

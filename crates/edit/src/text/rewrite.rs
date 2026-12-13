@@ -1576,6 +1576,19 @@ fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
         .map(|(_, edges)| edges)
 }
 
+/// A column's `edges` with its right one moved out to the mirror of the page's left margin, where
+/// the column nearly fills the room up to there (nine tenths of it): its rows end ragged, each
+/// short of the frame they were set in, and the frame of a page with one column ends as far from
+/// the right edge as it starts from the left. A heading over such a column reaches past the
+/// column's widest row (Dokuman: a report's heading ended 11 pt right of the text under it;
+/// with a letter deleted and typed again, its last word went down a row). A column of several
+/// beside each other is far narrower than that room and keeps its edges.
+fn to_mirrored_margin(edges: [f64; 2], crop: [f64; 4]) -> [f64; 2] {
+    let [left, right] = edges;
+    let mirror = crop[2] - (left - crop[0]);
+    if left > crop[0] && mirror > right && right - left >= 0.9 * (mirror - left) { [left, mirror] } else { edges }
+}
+
 /// The right edge of the column paragraph `at`, of several rows, is set in, for a paragraph whose
 /// letters are made larger or smaller: its own rows end ragged, each a word short of the edge, and
 /// rewrapped at the widest of them it would narrow with every step. The edge is the widest right
@@ -1754,6 +1767,7 @@ pub(crate) fn rewrite_block_from(
             && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
     }) {
         Some(edges) => {
+            let edges = page_dict(doc, page).map_or(edges, |p| to_mirrored_margin(edges, p.crop(doc)));
             edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
             &edged
         }
