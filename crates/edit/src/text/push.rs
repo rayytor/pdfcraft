@@ -390,31 +390,48 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
         let t = t.trim();
         !t.is_empty() && t.len() <= 6 && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| "ivxlcIVXLC".contains(c)))
     };
-    // "Page 2" on this page and "Page 3" on the next: the same short words around another number.
-    let numbered = |a: &str, b: &str| {
-        let words = |t: &str| t.trim().chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
-        let has_number = |t: &str| t.chars().any(|c| c.is_ascii_digit());
-        a.trim().chars().count() <= 40 && has_number(a) && has_number(b) && words(a) == words(b)
+    // "Page 2" on this page and "Page 3" on the next: the same short words around one number,
+    // which counts up with the pages. A number that does not is the page's own text: a list
+    // typed over two pages has "Line 49" where the page before has "Line 2".
+    let numbered = |theirs: &str, their_page: usize, mine: &str| {
+        let words = |t: &str| t.trim().chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
+        let number = |t: &str| {
+            let mut runs = t.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty());
+            let n = runs.next()?.parse::<i64>().ok()?;
+            runs.next().is_none().then_some(n)
+        };
+        let squeezed = |t: &str| {
+            let mut out = String::new();
+            for c in words(t).chars() {
+                if !(c == '0' && out.ends_with('0')) {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        mine.trim().chars().count() <= 40
+            && squeezed(theirs) == squeezed(mine)
+            && number(theirs).zip(number(mine)).is_some_and(|(theirs, mine)| theirs - mine == their_page as i64 - page as i64)
     };
-    let others: Vec<Vec<super::TextLine>> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
+    let others: Vec<(usize, Vec<super::TextLine>)> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
         .into_iter()
         .flatten()
-        .filter_map(|p| super::neighbour_lines(doc, p).ok())
+        .filter_map(|p| Some((p, super::neighbour_lines(doc, p).ok()?)))
         .collect();
     // One-row paragraphs that a page around draws in the same place.
     let repeats: Vec<bool> = blocks
         .iter()
         .map(|b| {
             let text = b.editor_text.trim();
-            let same = |l: &super::TextLine| {
+            let same = |their_page: usize, l: &super::TextLine| {
                 let r = l.rect;
                 (r[1] - b.rect[1]).abs() < NEAR
                     && (r[3] - b.rect[3]).abs() < NEAR
                     && r[0] < b.rect[2] + NEAR
                     && b.rect[0] < r[2] + NEAR
-                    && (l.text.trim() == text || (number(&l.text) && number(text)) || numbered(&l.text, text))
+                    && (l.text.trim() == text || (number(&l.text) && number(text)) || numbered(&l.text, their_page, text))
             };
-            b.rows.len() == 1 && others.iter().any(|lines| lines.iter().any(same))
+            b.rows.len() == 1 && others.iter().any(|(p, lines)| lines.iter().any(|l| same(*p, l)))
         })
         .collect();
     let mut out = BTreeSet::new();

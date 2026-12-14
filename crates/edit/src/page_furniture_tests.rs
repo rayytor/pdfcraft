@@ -12,18 +12,24 @@ fn book() -> Document {
 
 /// [`book`] with `word` written before each page number ("Page 2").
 fn book_with(word: &str) -> Document {
+    book_numbered(word, [1, 2, 3])
+}
+
+/// [`book_with`], its three pages numbered `numbers`.
+fn book_numbered(word: &str, numbers: [usize; 3]) -> Document {
     let widths = vec!["500"; 91].join(" ");
     let page = |n: usize, body: &str| {
         format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 640 Tm ({word}{n}) Tj ET 145 655 m 165 655 l S")
     };
+    let [one, two, three] = numbers;
     let contents = [
-        page(1, "The first page."),
+        page(one, "The first page."),
         format!(
             "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj 1 0 0 1 72 688 Tm (iiii jjjj kkkk) Tj \
              1 0 0 1 72 664 Tm (A paragraph below it.) Tj ET {}",
-            page(2, "")
+            page(two, "")
         ),
-        page(3, "The last page."),
+        page(three, "The last page."),
     ];
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into()];
     for i in 0..3 {
@@ -96,4 +102,13 @@ fn a_page_number_with_a_word_before_it_is_furniture_too() {
     let lines = text::text_lines(&doc, 1).unwrap();
     let number = lines.iter().find(|l| l.text.trim() == "Page 2").expect("the page number");
     assert_eq!(number.baseline(), [150.0, 640.0], "{lines:?}");
+}
+
+/// A list typed over two pages ("Line 2" on one page, "Line 49" at the same place on the next):
+/// the number does not count up with the pages, so the row is the page's own text. Taken for a
+/// footer, the last row typed on a new document's second page was written over the row before.
+#[test]
+fn a_numbered_row_that_does_not_count_the_pages_is_no_furniture() {
+    let doc = book_numbered("Line ", [2, 49, 96]);
+    assert_eq!(text::page_furniture(&doc, 1).unwrap(), Vec::<usize>::new());
 }
