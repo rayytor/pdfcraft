@@ -492,17 +492,25 @@ fn split_first_band(doc: &Document, page: usize, here: &Body, band: &[usize], li
 /// Whether the content of `page` goes lower than the pages around it do (or below the default
 /// bottom margin on a standalone page).
 pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
+    page_overflows_from(doc, page, None)
+}
+
+/// [`page_overflows`] for a page whose content went as low as `lowest` ([`page_lowest`]'s
+/// answer) before text was typed on it: what is no lower than that does not overflow. A one-page
+/// document whose content went under the default bottom margin overflowed before anything was
+/// typed, and one letter typed on it moved that content to a new page.
+pub fn page_overflows_from(doc: &Document, page: usize, lowest: Option<f64>) -> Result<bool, EditError> {
     let Some(media) = upright_box(doc, page)? else {
         return Ok(false);
     };
     let here = body(doc, page, media)?;
     if here.in_columns() {
-        let Some(limit) = floor(doc, page, &here)? else {
+        let Some(limit) = floor_from(doc, page, &here, lowest)? else {
             return Ok(false);
         };
         return Ok(first_overflowing_column(&here, limit).is_some());
     }
-    let Some(limit) = floor(doc, page, &here)? else {
+    let Some(limit) = floor_from(doc, page, &here, lowest)? else {
         return Ok(false);
     };
     let rows = bands(&here.things);

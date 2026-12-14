@@ -61,8 +61,8 @@ pub(crate) use margins::{alignment_column, break_room, column, side_margins};
 pub use margins::{page_margins, set_page_margins};
 mod pull;
 pub use pull::{
-    first_band_start, page_ends_short, page_lowest, page_overflows, pull_from_next_page, pull_from_next_page_until, push_to_next_page,
-    push_to_next_page_from,
+    first_band_start, page_ends_short, page_lowest, page_overflows, page_overflows_from, pull_from_next_page, pull_from_next_page_until,
+    push_to_next_page, push_to_next_page_from,
 };
 mod push;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};

@@ -362,3 +362,48 @@ fn a_batch_that_empties_every_paragraph_of_a_page_leaves_the_page_without_text()
     assert_eq!(doc.text_block_count(0), 4);
     assert_eq!(doc.text_blocks(0)[0].text, "Paragraph number 0 of the page.");
 }
+
+/// A one-page document whose content goes under the default bottom margin, as a tiny "Powered by"
+/// line at the foot of a page does (Dokuman, tests/13_stress_blendmode_transparency.pdf): the page
+/// overflowed before anything was typed on it, and one letter typed anywhere added a page for that
+/// line. Told how low the page went before the typing, the push leaves the page as it is.
+#[test]
+fn push_to_next_page_auto_from_adds_no_page_for_what_was_already_that_low() {
+    let mut s = Session::default();
+    let blank = s.create_blank(595.0, 842.0, 1).unwrap();
+    let id = s.open("foot_line.pdf", None, blank, None).unwrap();
+    let block = |s: &mut Session, y: f64, text: &str| {
+        s.apply(
+            id,
+            Edit::CreateTextBlock {
+                page: 0,
+                rect: [72.0, y, 520.0, y + 28.0],
+                text: text.into(),
+                style: BlockStyle { size: Some(12.0), ..Default::default() },
+            },
+        )
+        .unwrap();
+    };
+    block(&mut s, 700.0, "Top paragraph stays on page one.");
+    let above_foot = s.get(id).unwrap().page_lowest(0).unwrap();
+    block(&mut s, 4.0, "A line at the very foot of the page.");
+    let lowest = s.get(id).unwrap().page_lowest(0).unwrap();
+    assert!(lowest < 36.0, "{lowest}");
+    // By the default bottom margin alone the page overflows, before anything was typed.
+    assert!(s.get(id).unwrap().page_overflows(0));
+    assert!(!s.get(id).unwrap().page_overflows_from(0, lowest));
+
+    // A letter typed in the top paragraph: nothing moves and no page is added.
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Top paragraph stays on page one!".into(), style: Default::default() }).unwrap();
+    assert!(s.apply(id, Edit::PushToNextPageAutoFrom { page: 0, lowest }).is_err());
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 1);
+    assert_eq!(doc.text_block_count(0), 2);
+
+    // What went lower than the page did before still moves on to a new page.
+    s.apply(id, Edit::PushToNextPageAutoFrom { page: 0, lowest: above_foot }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 2);
+    assert_eq!(doc.text_blocks(0)[0].text, "Top paragraph stays on page one!");
+    assert_eq!(doc.text_blocks(1)[0].text, "A line at the very foot of the page.");
+}

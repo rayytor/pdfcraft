@@ -589,6 +589,13 @@ pub enum Edit {
     PushToNextPageAuto {
         page: usize,
     },
+    /// [`Edit::PushToNextPageAuto`] for a page whose content went as low as `lowest` (points above
+    /// its lower edge, [`crate::Document::page_lowest`]'s answer) before the text was typed: what
+    /// is no lower than that stays, and no page is added for it.
+    PushToNextPageAutoFrom {
+        page: usize,
+        lowest: f64,
+    },
     /// Keep margins (top, right, bottom, left, in points) with `pages`: where their text may go
     /// when it overflows a page or is pulled back to one ([`crate::Document::page_margins`]).
     /// Pages added beside a page of the same size take its margins over. Nothing drawn changes.

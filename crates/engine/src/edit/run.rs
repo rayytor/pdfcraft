@@ -109,7 +109,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
             }
         }
         // Both change what the pages hold, and splitting adds pages.
-        Edit::PushToNextPageAuto { .. } | Edit::ResizePages { .. } | Edit::SplitPage { .. } => {
+        Edit::PushToNextPageAuto { .. } | Edit::PushToNextPageAutoFrom { .. } | Edit::ResizePages { .. } | Edit::SplitPage { .. } => {
             if !p.modify() {
                 Err(EditError::NotPermitted("changes to the document"))
             } else if !p.assemble() {
@@ -600,13 +600,14 @@ fn insert_blank_page(doc: &mut pdfcraft_cos::Document, at: usize, width: f64, he
     Ok(())
 }
 
-fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> Result<(), EditError> {
+/// `lowest`: how low the page went before the typing ([`Edit::PushToNextPageAutoFrom`]).
+fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize, lowest: Option<f64>) -> Result<(), EditError> {
     let count = pdfcraft_model::pages(doc).len();
     if page >= count {
         return Err(EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(page)));
     }
     if page + 1 == count {
-        if !pdfcraft_edit::text::page_overflows(doc, page)? {
+        if !pdfcraft_edit::text::page_overflows_from(doc, page, lowest)? {
             return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
         }
         let p = pdfcraft_model::page(doc, page).ok_or(pdfcraft_edit::EditError::NoSuchPage(page))?;
@@ -624,7 +625,7 @@ fn run_push_to_next_page_auto(doc: &mut pdfcraft_cos::Document, page: usize) -> 
         let height = (media[3] - media[1]).abs();
         insert_blank_page(doc, page + 1, width, height)?;
     }
-    if !pdfcraft_edit::text::push_to_next_page(doc, page)? {
+    if !pdfcraft_edit::text::push_to_next_page_from(doc, page, lowest)? {
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on this page has to move to the next page".into())));
     }
     Ok(())
@@ -1083,7 +1084,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::SetPageMargins { pages, margins } => pdfcraft_edit::text::set_page_margins(doc, pages, *margins)?,
-        Edit::PushToNextPageAuto { page } => run_push_to_next_page_auto(doc, *page)?,
+        Edit::PushToNextPageAuto { page } => run_push_to_next_page_auto(doc, *page, None)?,
+        Edit::PushToNextPageAutoFrom { page, lowest } => run_push_to_next_page_auto(doc, *page, Some(*lowest))?,
         Edit::PullFromNextPage { page } => pull_back(doc, *page, None)?,
         Edit::PullFromNextPageUntil { page, until } => pull_back(doc, *page, Some(until))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
