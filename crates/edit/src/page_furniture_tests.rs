@@ -7,9 +7,14 @@ use super::*;
 /// Three pages, each with a paragraph and its page number at (150, 640), just under the text; the middle page's
 /// paragraph is followed by a second paragraph, and each number has a short rule above it.
 fn book() -> Document {
+    book_with("")
+}
+
+/// [`book`] with `word` written before each page number ("Page 2").
+fn book_with(word: &str) -> Document {
     let widths = vec!["500"; 91].join(" ");
     let page = |n: usize, body: &str| {
-        format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 640 Tm ({n}) Tj ET 145 655 m 165 655 l S")
+        format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 640 Tm ({word}{n}) Tj ET 145 655 m 165 655 l S")
     };
     let contents = [
         page(1, "The first page."),
@@ -72,4 +77,23 @@ fn the_page_number_is_listed_as_the_pages_furniture() {
     let furniture = text::page_furniture(&doc, 1).unwrap();
     let texts: Vec<&str> = furniture.iter().map(|i| blocks[*i].editor_text.trim()).collect();
     assert_eq!(texts, ["2"], "{blocks:?}");
+}
+
+/// An RFC's pages end in "Page 2", "Page 3": the number with a word before it is a footer too. It
+/// was taken for the page's own text, moved down a row with the typing above it, and then pushed
+/// on to the next page, which pushed its own text on in turn, 14 pages long.
+#[test]
+fn a_page_number_with_a_word_before_it_is_furniture_too() {
+    let mut doc = book_with("Page ");
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let furniture = text::page_furniture(&doc, 1).unwrap();
+    let texts: Vec<&str> = furniture.iter().map(|i| blocks[*i].editor_text.trim()).collect();
+    assert_eq!(texts, ["Page 2"], "{blocks:?}");
+    let index = blocks.iter().position(|b| b.editor_text.starts_with("aaaa")).expect("the paragraph");
+    let draft = blocks[index].editor_text.replacen("cccc", "cccc xxxx yyyy zzzz qqqq", 1);
+    text::rewrite_block(&mut doc, 1, index, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 1).unwrap();
+    let number = lines.iter().find(|l| l.text.trim() == "Page 2").expect("the page number");
+    assert_eq!(number.baseline(), [150.0, 640.0], "{lines:?}");
 }

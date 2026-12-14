@@ -375,7 +375,7 @@ pub(super) fn move_below(
 
 /// The page's furniture, by index in `blocks`: one-row paragraphs at the foot or head of the page
 /// that a page one or two away draws in the same place, with the same text or, both being page
-/// numbers, another number.
+/// numbers, another number ("12" and "13", or "Page 12" and "Page 13").
 /// Running headers and footers sit where they do on every page; body text does not repeat.
 pub(super) fn furniture(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
     furniture_where(doc, page, blocks, false)
@@ -389,6 +389,12 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
     let number = |t: &str| {
         let t = t.trim();
         !t.is_empty() && t.len() <= 6 && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| "ivxlcIVXLC".contains(c)))
+    };
+    // "Page 2" on this page and "Page 3" on the next: the same short words around another number.
+    let numbered = |a: &str, b: &str| {
+        let words = |t: &str| t.trim().chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+        let has_number = |t: &str| t.chars().any(|c| c.is_ascii_digit());
+        a.trim().chars().count() <= 40 && has_number(a) && has_number(b) && words(a) == words(b)
     };
     let others: Vec<Vec<super::TextLine>> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
         .into_iter()
@@ -406,7 +412,7 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
                     && (r[3] - b.rect[3]).abs() < NEAR
                     && r[0] < b.rect[2] + NEAR
                     && b.rect[0] < r[2] + NEAR
-                    && (l.text.trim() == text || (number(&l.text) && number(text)))
+                    && (l.text.trim() == text || (number(&l.text) && number(text)) || numbered(&l.text, text))
             };
             b.rows.len() == 1 && others.iter().any(|lines| lines.iter().any(same))
         })
