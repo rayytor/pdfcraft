@@ -4512,7 +4512,13 @@ pub(crate) fn rewrite_styled_block(
     // A dropped `'` or `"` leaves its line move and spacing, and a dropped show its advance.
     let mut advances = crate::text::dropped_advances(doc, &ops, &res, &drop);
     let split_at = split.then_some(start);
+    // The groups, text objects and markers the dropped rows leave empty go with them.
+    let gone = crate::text::emptied(&ops, &drop, at);
+    drop.extend(gone.iter().copied());
     let left_behind = |i: usize, keep: bool| {
+        if gone.contains(&i) {
+            return Vec::new();
+        }
         let mut out = crate::text::dropped_side_effects(&ops, i, keep, split_at);
         out.extend(advances.remove(&i));
         out

@@ -49,6 +49,8 @@ pub(crate) use decor::{marks_rule, marks_script};
 #[cfg(test)]
 pub(crate) use push::painted_paths;
 mod editor;
+mod emptied;
+pub(crate) use emptied::emptied;
 mod fallback;
 pub mod forms;
 mod interp;

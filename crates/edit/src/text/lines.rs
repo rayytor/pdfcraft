@@ -282,7 +282,18 @@ pub(crate) fn splice(pieces: &Pieces, ops: &[Op], mut edit: impl FnMut(usize) ->
             }
             bytes.extend_from_slice(&serialize_ops(&insert));
         }
-        let end = if keep { op.span.start } else { op.span.end };
+        let end = if keep {
+            op.span.start
+        } else if bytes.is_empty() && op.span.start.checked_sub(1).and_then(|p| data.get(p)).is_none_or(u8::is_ascii_whitespace) {
+            // A removed operator takes the white space after it along, up to the next one, so
+            // each rewrite of a paragraph doesn't leave an empty line per operator it removed.
+            // Only where white space before it still parts its neighbours.
+            let next = ops.get(i + 1).map_or(data.len(), |o| o.span.start);
+            let blank = data.get(op.span.end..next).map_or(0, |gap| gap.iter().take_while(|b| b.is_ascii_whitespace()).count());
+            op.span.end + blank
+        } else {
+            op.span.end
+        };
         edits.push((op.span.start..end, bytes));
     }
     pieces.splice(edits)

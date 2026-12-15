@@ -2092,8 +2092,13 @@ pub(crate) fn rewrite_block_from(
         block_ops.extend(reopen_text_object(emit.tlm, emit.tm, after.font.as_ref().map(|(_, size)| *size), after.scale));
     }
     let mut advances = dropped_advances(doc, &ops, &res, &dropped);
+    // The groups, text objects and markers the dropped rows leave empty go with them.
+    let gone = super::emptied(&ops, &dropped, at);
     let new_data = splice(&pieces, &ops, |i| {
         let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
+        if gone.contains(&i) {
+            return (insert, false);
+        }
         let keep = !dropped.contains(&i);
         insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));
         insert.extend(advances.remove(&i));

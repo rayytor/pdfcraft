@@ -556,3 +556,29 @@ fn part_of_a_word_marked_stays_in_its_paragraph() {
         assert_eq!(run.render_mode, style.render_mode.unwrap_or_default());
     }
 }
+
+/// A paragraph underlined and back again and again (Dokuman: Ctrl+A, then Ctrl+U pressed over
+/// and over) leaves the page as it left it the first time: the rows each rewrite dropped took their
+/// groups, text objects and markers along. Every toggle made the page's content longer, and each
+/// later edit slower, and the wrap markers of the dropped rows were read with the rewritten
+/// paragraph's first row.
+#[test]
+fn toggling_an_underline_again_and_again_does_not_grow_the_page() {
+    const WRAPPED: &str = "BT /F1 12 Tf 72 700 Td (A heading) Tj ET BT /F1 12 Tf 72 660 Td (The quick brown fox jumps over the lazy dog and runs far away into the woods) Tj ET";
+    let mut doc = make_pdf(&[WRAPPED]);
+    let at = find(&doc, "The quick");
+    rewrite_block(&mut doc, 0, at, None, &BlockStyle { width: Some(200.0), ..Default::default() }).unwrap();
+    let mut lengths = Vec::new();
+    for k in 0..8 {
+        let at = find(&doc, "The quick");
+        let whole = text_blocks(&doc, 0).unwrap()[at].editor_text.clone();
+        let range = RangeStyle { range: 0..whole.len(), underline: Some(k % 2 == 0), ..Default::default() };
+        let style = BlockStyle { ranges: vec![range], push_below: true, list_item: true, ..Default::default() };
+        rewrite_block(&mut doc, 0, at, Some(&whole), &style).unwrap();
+        lengths.push(stream(&doc).len());
+        let blocks = text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| b.text.clone()).collect::<Vec<_>>());
+        assert_eq!(blocks[0].text, "A heading");
+    }
+    assert_eq!(lengths[2..4], lengths[6..8], "{lengths:?}");
+}
