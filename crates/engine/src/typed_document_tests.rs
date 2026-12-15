@@ -152,3 +152,18 @@ fn the_row_under_a_larger_row_is_as_far_from_its_descenders_as_from_a_row_of_its
         clear(after[1], after[2])
     );
 }
+
+const BODY: &str = "The project went well this quarter, and the team finished the three tasks it had planned, with time to spare for the review.";
+
+/// A heading of one row, Enter, the heading made bold, and a paragraph typed on the empty row
+/// under it in that later visit (the window sends its lines as paragraphs): two paragraphs, not one.
+#[test]
+fn a_paragraph_typed_after_a_one_row_heading_is_a_paragraph_of_its_own() {
+    let (mut s, id) = new_document("Introduction");
+    typed(&mut s, id, 0, "Introduction\n", BlockStyle::default());
+    let bold = RangeStyle { range: 0..12, bold: Some(true), ..Default::default() };
+    typed(&mut s, id, 0, "Introduction\n", BlockStyle { ranges: vec![bold.clone()], ..Default::default() });
+    typed(&mut s, id, 0, &format!("Introduction\n{BODY}"), BlockStyle { ranges: vec![bold], ..Default::default() });
+    let texts: Vec<String> = s.get(id).unwrap().text_blocks(0).iter().map(|b| b.text.clone()).collect();
+    assert_eq!(texts, ["Introduction", BODY], "{texts:?}");
+}
