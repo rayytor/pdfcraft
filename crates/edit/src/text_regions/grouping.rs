@@ -751,6 +751,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // it is something beside it a little lower (a formula's letter after the words
                 // that name it), which the right-edge match would otherwise take in.
                 && frame[0] < pr[2]
+                && !runs_under_a_neighbour(&rows, row_at, prev_row, pr, frame, prev, tol, lines)
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
                 && gap > first.size.min(prev.size) * 0.8
                 && gap < max_gap
@@ -834,6 +835,47 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         }
     }
     blocks
+}
+
+/// Whether the row `frame` (the `row_at`th of `rows`) reaches left of the row above it
+/// (`prev_row`, box `pr`, first line `prev`) under other text on that row's line, a cell's gap
+/// away from it: a table's next line under a cell of its right column, whose right edge it shares.
+/// A right-aligned paragraph's next row reaches further left too, but under nothing of its line;
+/// and a paragraph that begins after the end of the one before on the same line has that text a
+/// space before it, not a column's gap. Those rows go on with it; this one runs under two cells
+/// and is no row of either.
+#[allow(clippy::too_many_arguments)]
+fn runs_under_a_neighbour(
+    rows: &[Vec<usize>],
+    row_at: usize,
+    prev_row: &[usize],
+    pr: [f64; 4],
+    frame: [f64; 4],
+    prev: &TextLine,
+    tol: f64,
+    lines: &[TextLine],
+) -> bool {
+    if frame[0] >= pr[0] - tol {
+        return false;
+    }
+    let baseline = prev.frame_origin().1;
+    // The right end of the nearest text before the row above on its line, under this row.
+    let nearest = rows
+        .iter()
+        .enumerate()
+        .filter(|(k, other)| *k != row_at && other.as_slice() != prev_row)
+        .filter_map(|(_, other)| {
+            let o = other.first().and_then(|i| lines.get(*i))?;
+            let r = frame_row_rect(other, lines)?;
+            (same_turn(o, prev)
+                && (o.frame_origin().1 - baseline).abs() < prev.size.min(o.size) * 0.2
+                && r[2] <= pr[0] + 1.0
+                && r[2] > frame[0] + tol)
+                .then_some(r[2])
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    // Wider than the gap that joins two runs into one row (see `group_layout`).
+    nearest.is_finite() && pr[0] - nearest >= prev.size * 1.5
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`
