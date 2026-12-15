@@ -351,3 +351,74 @@ fn the_last_row_of_the_fullest_page_stays_when_typing_did_not_move_it() {
     assert_eq!(here.last().unwrap(), &("Second page last.".to_owned(), 86.0), "{here:?}");
     assert_eq!(there[0].0, "Second page over.", "{there:?}");
 }
+
+/// A paste of more than a page (Dokuman): the paragraph goes on far below the page's foot. Moved
+/// on page by page, what it pushed down goes more than a page under the next page's foot, and
+/// that too moves on: no row is lost, each is on a page once.
+#[test]
+fn a_paragraph_longer_than_a_page_moves_on_with_all_that_was_under_it() {
+    let names: Vec<String> = (0..140).map(|i| format!("Pasted row {i} here.")).collect();
+    let paragraph: Vec<String> = names.iter().enumerate().map(|(i, t)| format!("1 0 0 1 72 {} Tm ({t}) Tj", 680 - 12 * i as i64)).collect();
+    let first = format!("{} BT /T1 10 Tf {} ET", line(700.0, "First page text."), paragraph.join(" "));
+    let full = |n: &str, m: &str| [line(700.0, n), line(400.0, m), line(100.0, "Its last line.")].join(" ");
+    let mut doc =
+        book(&[&first, &full("Second page first.", "Second page middle."), &full("Third page first.", "Third page middle."), "", "", "", ""]);
+    for page in 0..6 {
+        text::push_to_next_page(&mut doc, page).unwrap();
+        doc = reopen(&doc);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for page in 0..7 {
+        seen.extend(rows(&doc, page).into_iter().filter(|(_, y)| (0.0..800.0).contains(y)).map(|(t, _)| t));
+    }
+    let mut wanted: Vec<String> = names.clone();
+    wanted.extend(
+        [
+            "First page text.",
+            "Second page first.",
+            "Second page middle.",
+            "Its last line.",
+            "Third page first.",
+            "Third page middle.",
+            "Its last line.",
+        ]
+        .map(String::from),
+    );
+    seen.sort();
+    wanted.sort();
+    let missing: Vec<&String> = wanted.iter().filter(|w| seen.iter().filter(|s| s == w).count() < wanted.iter().filter(|o| o == w).count()).collect();
+    let extra: Vec<&String> = seen.iter().filter(|s| seen.iter().filter(|o| o == s).count() > wanted.iter().filter(|w| w == s).count()).collect();
+    assert_eq!(seen, wanted, "missing {missing:?}, extra {extra:?}");
+}
+
+/// A table pushed down under the page's foot by a long paste moves on whole: its cells were
+/// taken off one by one, the cells left read as one paragraph once one had gone, and that one
+/// stayed behind under the page's foot, where nothing shows it.
+#[test]
+fn a_table_pushed_under_the_foot_moves_on_and_leaves_nothing_behind() {
+    let names: Vec<String> = (0..120).map(|i| format!("Pasted row {i} here.")).collect();
+    let paragraph: Vec<String> = names.iter().enumerate().map(|(i, t)| format!("1 0 0 1 72 {} Tm ({t}) Tj", 680 - 12 * i as i64)).collect();
+    let first = format!("{} BT /T1 10 Tf {} ET", line(700.0, "First page text."), paragraph.join(" "));
+    let cells: Vec<String> =
+        (0..4).map(|r| format!("1 0 0 1 161 {} Tm [({}) -9000 (7.{r}) -14000 (5.{r})] TJ", 272.0 - 11.5 * r as f64, r + 1)).collect();
+    let table = format!(
+        "BT /T1 12 Tf 1 0 0 1 318 312 Tm (Earnings in billions) Tj 1 0 0 1 132 286 Tm (2022 Quarter) Tj 1 0 0 1 250 286 Tm (Operating Earnings) Tj 1 0 0 1 387 298 Tm (GAAP Earnings We) Tj 1 0 0 1 381 286 Tm (are Required to Report) Tj ET 318 309 103 0.5 re f 132 283 63 0.5 re f 250 283 105 0.5 re f 381 283 110 0.5 re f BT /T1 10 Tf {} ET",
+        cells.join(" ")
+    );
+    let second = [line(700.0, "Second page first."), table, line(200.0, "Second page last.")].join(" ");
+    let mut doc = book(&[&first, &second, "", "", "", ""]);
+    for page in 0..5 {
+        text::push_to_next_page(&mut doc, page).unwrap();
+        doc = reopen(&doc);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for page in 0..6 {
+        let all = rows(&doc, page);
+        let low: Vec<&(String, f64)> = all.iter().filter(|(_, y)| *y < 0.0).collect();
+        assert!(low.is_empty(), "page {}: left under the foot: {low:?}", page + 1);
+        seen.extend(all.into_iter().map(|(t, _)| t));
+    }
+    for cell in ["2022 Quarter", "Operating Earnings", "GAAP Earnings We", "are Required to Report", "Second page last.", "Pasted row 119 here."] {
+        assert_eq!(seen.iter().filter(|s| s.contains(cell)).count(), 1, "{cell}: {seen:?}");
+    }
+}

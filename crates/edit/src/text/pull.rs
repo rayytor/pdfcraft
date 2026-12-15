@@ -23,9 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pdfcraft_cos::Document;
 
 use super::push::{PagePath, furniture_where, page_paths, translate_paths};
-use super::{
-    BlockKey, BlockStyle, EditError, TextBlock, content_streams, joined, page_dict, rewrite_block, text_blocks, text_lines, translate_blocks,
-};
+use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines, translate_blocks};
 use crate::images::{ImageChange, change_image, translate_images};
 use crate::objects::{ObjectKind, ObjectTarget, copy_objects_with_paths, paste_objects};
 
@@ -173,13 +171,41 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
         }
     }
     let width = media[2] - media[0];
+    let added: BTreeSet<_> = crate::added_on(doc, page).into_iter().map(|a| a.obj).collect();
+    let images = crate::images::selectable_images(doc, page, &added)?;
+    let paths = page_paths(doc, page)?;
+    // The page's own shapes, and those an earlier pull put here; not those of added items and marks.
+    let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
+    // How far under the page's lower edge its body goes: what lies less than a page's height
+    // under it, and what lies less than that under such things in turn. A paste of more than a
+    // page pushes what was under it further down than one page's height, in one piece, and
+    // that is still the page's text to move on; something drawn alone far off the page is not.
+    let floor = {
+        let mut tops: Vec<[f64; 4]> = blocks.iter().enumerate().filter(|(i, _)| !fixed.contains(i)).map(|(_, b)| b.rect).collect();
+        tops.extend(images.iter().filter_map(|(_, image)| image.visible_rect));
+        tops.extend(paths.iter().filter(|p| p.painted && !p.rule).map(|p| p.rect));
+        tops.retain(|r| r[1] < media[3] && r.iter().all(|v| v.is_finite()));
+        tops.sort_by(|a, b| b[3].total_cmp(&a[3]));
+        let mut low = media[1];
+        for r in tops {
+            if r[3] > low - height {
+                low = low.min(r[1]);
+            } else {
+                break;
+            }
+        }
+        low - height
+    };
     // In the body: its middle under the header, on the page (or pushed under its lower edge by an
     // overflow), and no background. What is drawn beside the footer belongs to the footer; text
     // that is not the footer itself is body text wherever an overflow pushed it.
     let placed = |r: [f64; 4]| {
         let centre = (r[1] + r[3]) / 2.0;
         let background = r[2] - r[0] >= width * BACKGROUND && r[3] - r[1] >= height * BACKGROUND;
-        head.is_none_or(|h| centre < h) && r[3] > media[1] - height && r[1] < media[3] && !background
+        head.is_none_or(|h| centre < h) && r[3] > floor && r[1] < media[3] && !background
     };
     let by_footer = |r: [f64; 4]| {
         let centre = (r[1] + r[3]) / 2.0;
@@ -211,18 +237,11 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
             things.push((Thing::Paragraph(i), b.rect));
         }
     }
-    let added: BTreeSet<_> = crate::added_on(doc, page).into_iter().map(|a| a.obj).collect();
-    for (i, image) in crate::images::selectable_images(doc, page, &added)? {
+    for (i, image) in images {
         if let Some(r) = image.visible_rect.filter(|r| in_body(*r)) {
             things.push((Thing::Picture(i), r));
         }
     }
-    let paths = page_paths(doc, page)?;
-    // The page's own shapes, and those an earlier pull put here; not those of added items and marks.
-    let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
-    let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
-    let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     let mut clips = Vec::new();
     for (i, p) in paths.iter().enumerate() {
         // An underline goes with its text.
@@ -304,13 +323,19 @@ fn remove(doc: &mut Document, page: usize, body: &Body, things: &[Thing]) -> Res
     for i in pictures {
         change_image(doc, page, i, &ImageChange::Delete)?;
     }
-    // A deleted paragraph can renumber the others: each is found again by its text and box.
-    for t in things {
-        let Thing::Paragraph(i) = t else { continue };
-        let now = text_blocks(doc, page)?;
-        if let Some(found) = BlockKey::of(&body.blocks[*i]).find(&now, *i) {
-            rewrite_block(doc, page, found, Some(""), &BlockStyle::default())?;
-        }
+    // The paragraphs go in one pass, each found by its text and box as the page is read now.
+    // Taken off one by one, the ones left could group anew after each: the cells of a table
+    // pushed under the page's foot read as one paragraph once a cell had gone, that paragraph
+    // was found nowhere, and it stayed behind under the page, where nothing shows it.
+    let now = text_blocks(doc, page)?;
+    let found: Vec<usize> = things
+        .iter()
+        .filter_map(|t| if let Thing::Paragraph(i) = t { BlockKey::of(&body.blocks[*i]).find(&now, *i) } else { None })
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .collect();
+    if !found.is_empty() {
+        super::rewrite::delete_blocks(doc, page, &found)?;
     }
     Ok(())
 }
