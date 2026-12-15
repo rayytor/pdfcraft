@@ -723,9 +723,11 @@ fn choose_rewrite_path(
 }
 
 /// Whether `style` asks for the paragraph's text to be rewritten and nothing else: no formatting,
-/// size, width or place (what typing in Dokuman sends).
+/// size, width or place (what typing in Dokuman sends, and Find and Replace, whose `sources` only
+/// name the paragraph's own runs).
 fn only_text(style: &BlockStyle) -> bool {
     BlockStyle {
+        sources: Vec::new(),
         push_below: false,
         paragraphs: false,
         list_item: false,

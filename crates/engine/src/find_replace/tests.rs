@@ -372,3 +372,41 @@ fn a_wrapped_centred_title_stays_centred_through_the_next_replacement() {
     let rows = centres(&s);
     assert!(rows.len() == 2 && rows.iter().all(|c| (c - centre).abs() < 1.0), "{rows:?}");
 }
+
+/// A justified paragraph stays justified through a replacement that shortens a row: the row is
+/// stretched to the edge again, as typing the same change does. The paragraph's rows were each
+/// a line of their own to Replace, a break after the changed row's last word that kept it short
+/// and ragged (Dokuman: "vazifen" for "görevi" in the address on page 5 of a Turkish book).
+#[test]
+fn a_replacement_that_shortens_a_justified_row_leaves_it_justified() {
+    let rows = [
+        "The quick brown fox jumps over the lazy dog and then it runs",
+        "wherever the farmer who keeps on chasing it all day long",
+        "cannot follow.",
+    ];
+    let draw = |spacing: &[f64]| {
+        let shown: Vec<String> = rows.iter().zip(spacing).map(|(row, tw)| format!("{tw:.3} Tw ({row}) Tj T*")).collect();
+        format!("BT /F1 10 Tf 12 TL 72 700 Td {} ET", shown.join(" "))
+    };
+    let (s, id) = open(pdf(&draw(&[0.0; 3])));
+    let widths: Vec<f64> = rows.iter().map(|row| line_rects(&s, id, row).iter().map(|r| r[2] - r[0]).sum::<f64>()).collect();
+    let edge = widths[0].max(widths[1]) + 4.0;
+    let gaps = |row: &str| row.matches(' ').count() as f64;
+    let spacing = [(edge - widths[0]) / gaps(rows[0]), (edge - widths[1]) / gaps(rows[1]), 0.0];
+    let (mut s, id) = open(pdf(&draw(&spacing)));
+    let ends = |s: &Session| -> Vec<f64> {
+        let doc = s.get(id).unwrap();
+        let lines = doc.text_lines(0);
+        let blocks = doc.text_blocks(0);
+        assert_eq!(blocks.len(), 1, "one paragraph: {:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+        assert_eq!(doc.text_alignment(0, 0), Some(pdfcraft_edit::Align::Justify));
+        blocks[0].rows.iter().map(|row| row.iter().map(|i| lines[*i].rect[2]).fold(f64::MIN, f64::max)).collect()
+    };
+    let before = ends(&s);
+    assert!(before.len() == 3 && before[..2].iter().all(|end| (end - (72.0 + edge)).abs() < 1.0), "{before:?}");
+    let plan = replace_all(&mut s, id, &query("quick", "big"));
+    assert_eq!((plan.replaced, plan.skipped_total()), (1, 0));
+    assert_eq!(texts(&s, id, 0), [rows.join(" ").replace("quick", "big")]);
+    let after = ends(&s);
+    assert!(after.len() == 3 && after[..2].iter().all(|end| (end - (72.0 + edge)).abs() < 1.0), "the wrapped rows reach the edge: {after:?}");
+}

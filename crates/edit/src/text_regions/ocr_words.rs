@@ -130,6 +130,7 @@ fn stretch(phrase: &TextBlock, lines: &[TextLine], indices: &[usize]) -> Result<
         blank_hang: false,
         blank_gap: 0.0,
         reflow_text: text.clone(),
+        reflow_origin: Vec::new(),
         editor_text: text.clone(),
         text,
         spans,

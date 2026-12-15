@@ -269,7 +269,7 @@ pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f
         if block.rows.len() > 1 && block.rotation.abs() < 0.01 && block.reflow_text.contains('\n') {
             let limits = row_limits(block, lines, boxes.get_or_init(drawn));
             if limits.iter().any(Option::is_some) {
-                block.reflow_text = reflow_text(block, lines, &limits);
+                (block.reflow_text, block.reflow_origin) = reflow_text(block, lines, &limits);
             }
         }
     }
@@ -286,8 +286,10 @@ pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f
 fn end_with_blank_rows(block: &mut TextBlock, lines: &[TextLine]) {
     let blank: usize = block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).map(|l| l.blank_after).sum();
     let blank = blank.min(MAX_BLANK_ROWS);
+    let editor_end = block.editor_text.len();
     block.editor_text.push_str(&"\n".repeat(blank));
     block.reflow_text.push_str(&"\n".repeat(blank));
+    block.reflow_origin.extend((editor_end..block.editor_text.len()).map(Some));
     block.blank_hang = blank > 0 && block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).any(|l| l.blank_hang);
     block.blank_gap =
         if blank > 0 { block.rows.last().into_iter().flatten().filter_map(|i| lines.get(*i)).map(|l| l.blank_gap).fold(0.0, f64::max) } else { 0.0 };
@@ -760,6 +762,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 text: String::new(),
                 editor_text: String::new(),
                 reflow_text: String::new(),
+                reflow_origin: Vec::new(),
                 spans: Vec::new(),
                 rect,
                 base_font: first.base_font.clone(),
@@ -817,7 +820,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         block.rows.push(row.clone());
     }
     for block in &mut blocks {
-        block.reflow_text = reflow_text(block, lines, &[]);
+        (block.reflow_text, block.reflow_origin) = reflow_text(block, lines, &[]);
     }
     for block in blocks.iter_mut().filter(|block| block.invisible && block.lines.len() > 1) {
         // Each word counts once: neighbouring words OCR sized alike share a run.
@@ -838,8 +841,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// the paragraph's right edge and is wide enough to be a measure rejoins too: that is how a
 /// file written elsewhere wraps a body line.
 /// `limits` gives, by row, the left edge of what stands beside it ([`row_limits`]; empty: none).
-fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> String {
-    reflow_rows(block, lines, limits).0
+/// With it, for each of its bytes, the byte of `editor_text` it is ([`TextBlock::reflow_origin`]).
+fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> (String, Vec<Option<usize>>) {
+    let reflow = reflow_rows(block, lines, limits);
+    (reflow.text, reflow.origin)
 }
 
 /// How far in the rows a wrap began start when the source drew them with a tab to a hanging
@@ -847,7 +852,7 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
 /// that takes it under the text after the speaker's name. `None` when no wrapped row opens with
 /// a tab, or those that do start at different places.
 pub(crate) fn tab_hang(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
-    let (_, soft) = reflow_rows(block, lines, &[]);
+    let soft = reflow_rows(block, lines, &[]).soft;
     let mut hangs = block.rows.iter().zip(&soft).skip(1).filter(|(_, soft)| **soft).filter_map(|(row, _)| {
         let first = row.first().and_then(|i| lines.get(*i))?;
         first.text.trim_start_matches(' ').starts_with('\t').then(|| tab_led_left(row, lines)).flatten()
@@ -861,13 +866,40 @@ fn tab_led_left(row: &[usize], lines: &[TextLine]) -> Option<f64> {
     row.iter().filter_map(|i| lines.get(*i)).find_map(|line| line.ink.first().map(|word| word[0]))
 }
 
-/// [`reflow_text`], and for each row whether a wrap began it (it goes on the line of the row
-/// before it).
-fn reflow_rows(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> (String, Vec<bool>) {
+/// [`reflow_text`] as it is built from `editor_text`: the text, for each row whether a wrap began
+/// it (it goes on the line of the row before it), and for each byte of the text the byte of
+/// `editor_text` it is (`None`: a space the wrap put there).
+struct Reflow {
+    text: String,
+    soft: Vec<bool>,
+    origin: Vec<Option<usize>>,
+}
+
+impl Reflow {
+    /// `part`, which starts at byte `from` of `editor_text`.
+    fn push(&mut self, part: &str, from: usize) {
+        self.text.push_str(part);
+        self.origin.extend((from..from + part.len()).map(Some));
+    }
+
+    /// Spaces of no row's own: a wrap's word gap.
+    fn push_gap(&mut self, gap: &str) {
+        self.text.push_str(gap);
+        self.origin.extend(gap.bytes().map(|_| None));
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.text.truncate(len);
+        self.origin.truncate(len);
+    }
+}
+
+fn reflow_rows(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> Reflow {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
-    let mut soft = vec![false; parts.len()];
+    let mut out = Reflow { text: String::new(), soft: vec![false; parts.len()], origin: Vec::new() };
     if parts.len() != block.rows.len() {
-        return (block.editor_text.clone(), soft);
+        out.push(&block.editor_text, 0);
+        return out;
     }
     // Lines of verse (and a caption's or an address's lines): (nearly) every row opens with a
     // capital, in a paragraph that is not justified. Those rows end where the poet ended them,
@@ -880,8 +912,10 @@ fn reflow_rows(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
     let lines_of_three = parts.len() == 3 && capitals == 2 && unjustified();
     // In verse a row that goes on in lower case may still be a long line's wrap; any other ends a line.
     let continues = |index: usize| parts.get(index).and_then(|p| p.trim_start().chars().next()).is_some_and(char::is_lowercase);
-    let mut out = String::new();
+    let mut from = 0;
     for (index, part) in parts.iter().enumerate() {
+        let start = from;
+        from += part.len() + 1;
         if index > 0 {
             let marked = block.rows.get(index).and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|l| l.soft_break || l.hard_break);
             let beside = limits.get(index - 1).copied().flatten();
@@ -890,49 +924,48 @@ fn reflow_rows(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
                 true => break_gap(block, lines, index, beside, false),
                 false => break_gap(block, lines, index, beside, true),
             };
-            let hyphenated = gap.is_some() && out.ends_with('-');
+            let hyphenated = gap.is_some() && out.text.ends_with('-');
             match gap {
-                Some(_) if out.ends_with('-') => {
-                    out.pop();
-                }
+                Some(_) if hyphenated => out.truncate(out.text.len() - 1),
                 // `gap` is the exact number of separator characters the wrap consumed (0 for a
                 // Chinese/Japanese word split, which has no space of its own) when the marker or
                 // the source recorded it; a line already ending in whitespace is left alone so a
                 // row whose own text kept a trailing space isn't doubled.
-                Some(gap) if !out.ends_with(char::is_whitespace) => out.push_str(&" ".repeat(gap)),
+                Some(gap) if !out.text.ends_with(char::is_whitespace) => out.push_gap(&" ".repeat(gap)),
                 // Spaces a row ends in are one word gap when the text rejoins: a row drawn with
                 // two after its last word showed them in the middle of a row once re-wrapped.
-                Some(gap) if out.ends_with("  ") => {
-                    out.truncate(out.trim_end_matches(' ').len());
-                    out.push_str(&" ".repeat(gap.max(1)));
+                Some(gap) if out.text.ends_with("  ") => {
+                    out.truncate(out.text.trim_end_matches(' ').len());
+                    out.push_gap(&" ".repeat(gap.max(1)));
                 }
                 Some(_) => {}
-                None => out.push('\n'),
+                None => out.push("\n", start - 1),
             }
             // The spaces a wrapped row opens with set its indent, not a word gap: the rejoined
             // text has the one gap of the wrap (and a rewrite starts the row where its letters do).
-            if !out.ends_with('\n') {
-                if let Some(flag) = soft.get_mut(index) {
+            if !out.text.ends_with('\n') {
+                if let Some(flag) = out.soft.get_mut(index) {
                     *flag = true;
                 }
                 // So do the tabs a wrapped row opens with, and those the row before ends in: they
                 // take the row to a hanging indent ([`tab_hang`]), which the rewrite sets itself.
                 let rest = part.trim_start_matches(' ');
                 if rest.starts_with('\t') {
-                    out.truncate(out.trim_end_matches([' ', '\t']).len());
+                    out.truncate(out.text.trim_end_matches([' ', '\t']).len());
                     if !hyphenated {
-                        out.push_str(&" ".repeat(gap.unwrap_or(1).max(1)));
+                        out.push_gap(&" ".repeat(gap.unwrap_or(1).max(1)));
                     }
-                    out.push_str(rest.trim_start_matches([' ', '\t']));
+                    let letters = rest.trim_start_matches([' ', '\t']);
+                    out.push(letters, start + part.len() - letters.len());
                     continue;
                 }
-                out.push_str(rest);
+                out.push(rest, start + part.len() - rest.len());
                 continue;
             }
         }
-        out.push_str(part);
+        out.push(part, start);
     }
-    (out, soft)
+    out
 }
 
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`

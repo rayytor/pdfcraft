@@ -228,7 +228,7 @@ impl Document {
                     out.skip(Skip::Refused, count);
                     continue;
                 };
-                if text == block.editor_text {
+                if text == block.reflow_text {
                     // The replacement is what was there.
                     out.replaced = out.replaced.saturating_add(count);
                     continue;

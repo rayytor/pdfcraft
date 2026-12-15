@@ -28,6 +28,10 @@ pub struct TextBlock {
     /// What a width change reflows. A wrap rejoins with a space; a break that was typed, or a
     /// short line that still had room for the next word, stays a newline.
     pub reflow_text: String,
+    /// For each byte of `reflow_text`, the byte of `editor_text` it is; `None` for a space a wrap
+    /// put between two rows. Empty when not known: then `reflow_text` maps only where it is
+    /// `editor_text` itself.
+    pub reflow_origin: Vec<Option<usize>>,
     /// Byte ranges in `editor_text` and their source line indexes.
     pub spans: Vec<(std::ops::Range<usize>, usize)>,
     /// Every line is invisible text (rendering mode 3): an OCR layer over a scanned image, whose
@@ -310,13 +314,16 @@ impl TextBlock {
         original
     }
 
-    /// `editor_text` with each of `ranges` (byte ranges in it, in order and not overlapping) put
-    /// in `with`, and the source run each byte range of the result keeps the style of
-    /// ([`BlockStyle::sources`]): every character outside the ranges its own, a replacement the
-    /// run of the first character it replaces. Spaces a replacement puts side by side become
-    /// one (deleting a word leaves one space between its neighbours), while a run of spaces the
-    /// paragraph already had stays, since the rewrite keeps every space typed. `None` when a
-    /// range is out of order, overlaps another or does not fall on character boundaries.
+    /// The paragraph's text with each of `ranges` (byte ranges in `editor_text`, where the find
+    /// bar finds them, in order and not overlapping) put in `with`, and the source run each byte
+    /// range of the result keeps the style of ([`BlockStyle::sources`]): every character outside
+    /// the ranges its own, a replacement the run of the first character it replaces. The text is
+    /// `reflow_text`, as typing changes it: a row a wrap began goes on from the row before it, so
+    /// the paragraph rewraps and a justified row stays justified (only a break the paragraph had
+    /// stays a line end). Spaces a replacement puts side by side become one (deleting a word
+    /// leaves one space between its neighbours), while a run of spaces the paragraph already had
+    /// stays, since the rewrite keeps every space typed. `None` when a range is out of order,
+    /// overlaps another or does not fall on character boundaries.
     pub fn replaced(&self, ranges: &[std::ops::Range<usize>], with: &str) -> Option<(String, RunSources)> {
         let mut end = 0;
         for r in ranges {
@@ -325,42 +332,97 @@ impl TextBlock {
             }
             end = r.end;
         }
-        // One run per stretch of the result: a piece from the same run right after it joins it.
-        fn extend(spans: &mut Vec<(std::ops::Range<usize>, usize)>, start: usize, len: usize, source: usize) {
-            match spans.last_mut() {
-                _ if len == 0 => {}
-                Some((range, last)) if *last == source && range.end == start => range.end = start.saturating_add(len),
-                _ => spans.push((start..start.saturating_add(len), source)),
-            }
+        match self.reflowed(ranges) {
+            Some((ranges, sources)) => replace_in(&self.reflow_text, &sources, &ranges, with),
+            None => replace_in(&self.editor_text, &self.char_sources(), ranges, with),
         }
-        let mut draft = String::with_capacity(self.editor_text.len());
-        let mut spans = Vec::new();
-        let mut next = ranges.iter().peekable();
-        // Right after a replacement: a space here would join one the draft ends with.
-        let mut joined = false;
-        let spacing = |c: char| c != '\n' && c != '\r' && paragraph_separator(c);
-        for ((byte, ch), source) in self.editor_text.char_indices().zip(self.char_sources()) {
-            if let Some(r) = next.peek()
-                && byte >= r.start
-            {
-                if byte == r.start {
-                    extend(&mut spans, draft.len(), with.len(), source);
-                    draft.push_str(with);
-                }
-                if byte.saturating_add(ch.len_utf8()) >= r.end {
-                    next.next();
-                    joined = true;
-                }
-                continue;
-            }
-            if std::mem::take(&mut joined) && spacing(ch) && draft.chars().next_back().is_some_and(spacing) {
-                continue;
-            }
-            extend(&mut spans, draft.len(), ch.len_utf8(), source);
-            draft.push(ch);
-        }
-        Some((draft, spans))
     }
+
+    /// `ranges` of `editor_text` as ranges of `reflow_text`, and the source run of each character
+    /// of `reflow_text` (a wrap's space: the run that follows it). A range that starts or ends on
+    /// what the reflow left out (a row's end hyphen or spaces, a line end) takes in the spaces the
+    /// wrap put there. `None` when it isn't known which bytes are which.
+    fn reflowed(&self, ranges: &[std::ops::Range<usize>]) -> Option<(Vec<std::ops::Range<usize>>, Vec<usize>)> {
+        let identity: Vec<Option<usize>>;
+        let origin = if self.reflow_origin.len() == self.reflow_text.len() {
+            &self.reflow_origin
+        } else if self.reflow_text == self.editor_text {
+            identity = (0..self.editor_text.len()).map(Some).collect();
+            &identity
+        } else {
+            return None;
+        };
+        let editor_sources = self.char_sources();
+        let editor_chars: Vec<usize> = self.editor_text.char_indices().map(|(byte, _)| byte).collect();
+        let source_at = |byte: usize| editor_chars.binary_search(&byte).ok().and_then(|k| editor_sources.get(k).copied());
+        let mut sources: Vec<Option<usize>> =
+            self.reflow_text.char_indices().map(|(byte, _)| origin.get(byte).copied().flatten().and_then(source_at)).collect();
+        let mut next = None;
+        for source in sources.iter_mut().rev() {
+            match source {
+                Some(s) => next = Some(*s),
+                None => *source = next,
+            }
+        }
+        let last = sources.iter().rev().find_map(|s| *s).unwrap_or(0);
+        let sources = sources.into_iter().map(|s| s.unwrap_or(last)).collect();
+        // Where editor byte `at` is in the reflow text, if it was kept.
+        let kept = |at: usize| origin.iter().position(|o| *o == Some(at));
+        let mapped = ranges
+            .iter()
+            .map(|r| {
+                let start = kept(r.start).unwrap_or_else(|| origin.iter().rposition(|o| o.is_some_and(|o| o < r.start)).map_or(0, |k| k + 1));
+                let end = match r.end.checked_sub(1).and_then(kept) {
+                    Some(k) => k + 1,
+                    None => origin.iter().position(|o| o.is_some_and(|o| o >= r.end)).unwrap_or(self.reflow_text.len()),
+                };
+                start..end.max(start)
+            })
+            .collect::<Vec<_>>();
+        let on_chars = mapped.iter().all(|r| self.reflow_text.get(r.clone()).is_some());
+        let in_order = mapped.windows(2).all(|w| w[0].end <= w[1].start);
+        (on_chars && in_order).then_some((mapped, sources))
+    }
+}
+
+/// `text` with each of `ranges` put in `with`; `sources` gives the source run of each character
+/// of `text`. See [`TextBlock::replaced`].
+fn replace_in(text: &str, sources: &[usize], ranges: &[std::ops::Range<usize>], with: &str) -> Option<(String, RunSources)> {
+    // One run per stretch of the result: a piece from the same run right after it joins it.
+    fn extend(spans: &mut Vec<(std::ops::Range<usize>, usize)>, start: usize, len: usize, source: usize) {
+        match spans.last_mut() {
+            _ if len == 0 => {}
+            Some((range, last)) if *last == source && range.end == start => range.end = start.saturating_add(len),
+            _ => spans.push((start..start.saturating_add(len), source)),
+        }
+    }
+    let mut draft = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut next = ranges.iter().peekable();
+    // Right after a replacement: a space here would join one the draft ends with.
+    let mut joined = false;
+    let spacing = |c: char| c != '\n' && c != '\r' && paragraph_separator(c);
+    for ((byte, ch), source) in text.char_indices().zip(sources.iter().copied()) {
+        if let Some(r) = next.peek()
+            && byte >= r.start
+        {
+            if byte == r.start {
+                extend(&mut spans, draft.len(), with.len(), source);
+                draft.push_str(with);
+            }
+            if byte.saturating_add(ch.len_utf8()) >= r.end {
+                next.next();
+                joined = true;
+            }
+            continue;
+        }
+        if std::mem::take(&mut joined) && spacing(ch) && draft.chars().next_back().is_some_and(spacing) {
+            continue;
+        }
+        extend(&mut spans, draft.len(), ch.len_utf8(), source);
+        draft.push(ch);
+    }
+    Some((draft, spans))
 }
 
 /// How a listing of [`text_blocks`] records a paragraph so that it can be found again.
