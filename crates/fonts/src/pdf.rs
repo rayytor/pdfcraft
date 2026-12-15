@@ -67,6 +67,11 @@ pub struct Metrics {
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
+    /// Subset simple fonts over a bare CFF program (`/FontFile3 /Type1C`): the characters its
+    /// glyphs are named for (`Z`, `uni011F`). Its `/Widths` often give every code of the encoding
+    /// a width, also those of glyphs the subset left out, which draw as `.notdef`. `None` when
+    /// the program wasn't read or isn't such a program.
+    glyph_chars: Option<std::collections::HashSet<char>>,
     /// A stream these metrics come from (a CMap, the program, `/CIDToGIDMap`, a Type 3 glyph
     /// description) was left unread because the decode allowance [`Metrics::from_dict_within`]
     /// was given was spent: what it would have decided (code lengths, CIDs, widths, meanings, a
@@ -245,6 +250,34 @@ fn cids_with_outlines(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Vec
         }
         Some(_) => Vec::new(),
     }
+}
+
+/// The characters the glyphs of a simple font's bare CFF program (`/FontFile3 /Type1C`) are
+/// named for, by the Adobe Glyph List (`Z`, `uni011F`, `zcaron`); `.notdef` and names that name
+/// no character are left out. `None` when the font has no such program or it can't be read.
+fn cff_glyph_chars(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option<std::collections::HashSet<char>> {
+    use skrifa::raw::ps::cff::CffFontRef;
+    let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    let program = doc.resolve(descriptor.get(b"FontFile3")?);
+    let Object::Stream(stream) = program.as_ref() else { return None };
+    if stream.dict.name(b"Subtype") != Some(b"Type1C") {
+        return None;
+    }
+    let bytes = reads.decode(stream, MAX_SFNT)?;
+    let cff = CffFontRef::new_cff(&bytes, 0, None).ok()?;
+    if cff.is_cid() {
+        return None;
+    }
+    let charset = cff.charset()?;
+    let mut chars = std::collections::HashSet::new();
+    for (_, sid) in charset.iter() {
+        let Some(name) = cff.string(sid).and_then(|n| std::str::from_utf8(n).ok()) else { continue };
+        if name == ".notdef" {
+            continue;
+        }
+        chars.extend(glyph_unicode(name.split('.').next().unwrap_or(name)));
+    }
+    (!chars.is_empty()).then_some(chars)
 }
 
 /// A simple font with no `/Widths` is drawn (and found by text search) with its embedded
@@ -923,6 +956,7 @@ impl Metrics {
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             outlined_cids: Vec::new(),
+            glyph_chars: None,
             past_allowance: false,
             stand_ins: HashMap::new(),
             retold: HashMap::new(),
@@ -960,6 +994,9 @@ impl Metrics {
             Codes::Ranges(r) => r.last().map_or(2, |x| x.0),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
+        if !m.composite && m.subset {
+            m.glyph_chars = cff_glyph_chars(doc, font, &mut reads);
+        }
         if m.std14.is_some() {
             embedded_widths(doc, font, &mut m, &mut reads);
         }
@@ -1218,6 +1255,15 @@ impl Metrics {
                 // No readable TrueType program to ask (e.g. CFF or missing): an explicit /DW
                 // still says /W may leave out glyphs of that width (#1443).
                 || (self.outlined_cids.is_empty() && self.explicit_default);
+        }
+        // A subset CFF program names the glyphs it kept: one the encoding gives a character that
+        // no glyph is named for draws `.notdef` (an empty box), whatever `/Widths` says. Typed Z
+        // and Q in a Helvetica Neue subset of an IRS form drew boxes and asked for no stand-in.
+        if let (Some(chars), Some(c)) = (&self.glyph_chars, self.unicode.encoding.get(&code).and_then(|t| only_char(t)))
+            && !c.is_whitespace()
+            && !chars.contains(&c)
+        {
+            return false;
         }
         match code.checked_sub(self.first).and_then(|i| self.widths.get(i as usize)) {
             // A full font keeps its space whatever `/Widths` says; a subset that gives its space no width has no
@@ -2297,6 +2343,88 @@ mod encoding_tests {
         let m = Metrics::from_dict(&doc, &d);
         assert_eq!(m.text_of(0x61).as_deref(), Some("a"));
         assert_eq!(m.decode(b"abc"), "abc");
+    }
+
+    /// A bare CFF program (`/FontFile3 /Type1C`) with the glyphs `.notdef`, `x` and `A`: a
+    /// subset, as a PDF maker writes it, each glyph an empty outline.
+    fn cff_subset() -> Vec<u8> {
+        // Standard strings: x is 89, A is 34.
+        let sids: [u16; 2] = [89, 34];
+        let index = |items: &[&[u8]]| -> Vec<u8> {
+            let mut out = u16::try_from(items.len()).unwrap().to_be_bytes().to_vec();
+            if items.is_empty() {
+                return out;
+            }
+            out.push(1);
+            let mut at = 1u8;
+            out.push(at);
+            for item in items {
+                at += u8::try_from(item.len()).unwrap();
+                out.push(at);
+            }
+            for item in items {
+                out.extend_from_slice(item);
+            }
+            out
+        };
+        let int = |v: i32| -> Vec<u8> {
+            let mut out = vec![29];
+            out.extend_from_slice(&v.to_be_bytes());
+            out
+        };
+        let header = [1u8, 0, 4, 1];
+        let name = index(&[b"Test"]);
+        // The top dict's size is fixed (two five-byte numbers and their operators).
+        let top_len = 2 + 1 + 2 + (5 + 1 + 5 + 1);
+        let strings = index(&[]);
+        let globals = index(&[]);
+        let charset_at = header.len() + name.len() + top_len + strings.len() + globals.len();
+        let mut charset = vec![0u8];
+        for sid in sids {
+            charset.extend_from_slice(&sid.to_be_bytes());
+        }
+        let charstrings_at = charset_at + charset.len();
+        let mut top = int(i32::try_from(charset_at).unwrap());
+        top.push(15);
+        top.extend(int(i32::try_from(charstrings_at).unwrap()));
+        top.push(17);
+        let top = index(&[&top]);
+        assert_eq!(top.len(), top_len);
+        let endchar: &[u8] = &[14];
+        let charstrings = index(&[endchar, endchar, endchar]);
+        [header.to_vec(), name, top, strings, globals, charset, charstrings].concat()
+    }
+
+    /// A subset over a bare CFF program draws only the glyphs it kept, whatever `/Widths` gives
+    /// the other codes of its encoding: typed `Z` and `Q` in an IRS form's Helvetica Neue subset
+    /// drew empty boxes and asked for no stand-in font.
+    #[test]
+    fn a_cff_subset_has_only_the_glyphs_its_program_names() {
+        let mut doc = Document::new_empty();
+        let mut program = pdfcraft_cos::Stream::flate(Dict::new(), &cff_subset());
+        program.dict.set(b"Subtype".to_vec(), Object::name("Type1C"));
+        let program = doc.add(program);
+        let descriptor: Dict = [(b"FontFile3".to_vec(), Object::Ref(program))].into_iter().collect();
+        let descriptor = doc.add(descriptor);
+        let widths: Vec<Object> = (32..=122).map(|_| Object::Int(500)).collect();
+        let font: Dict = [
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("ABCDEF+TestSans")),
+            (b"FirstChar".to_vec(), Object::Int(32)),
+            (b"LastChar".to_vec(), Object::Int(122)),
+            (b"Widths".to_vec(), Object::Array(widths)),
+            (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+            (b"FontDescriptor".to_vec(), Object::Ref(descriptor)),
+        ]
+        .into_iter()
+        .collect();
+        let m = Metrics::from_dict(&doc, &font);
+        assert!(m.encode("xA").is_some());
+        assert!(m.encode("Z").is_none());
+        assert!(m.encode("Q").is_none());
+        // The space has no glyph of its own in a subset and is drawn as a gap: not refused here.
+        assert!(m.encode("x x").is_some());
     }
 
     #[test]
