@@ -167,3 +167,28 @@ fn a_paragraph_typed_after_a_one_row_heading_is_a_paragraph_of_its_own() {
     let texts: Vec<String> = s.get(id).unwrap().text_blocks(0).iter().map(|b| b.text.clone()).collect();
     assert_eq!(texts, ["Introduction", BODY], "{texts:?}");
 }
+
+/// The heading under a title made larger is moved down (with a rise, set back after its row), and
+/// keeps the one empty row an Enter gave it when it is then made bold; the paragraph typed on that
+/// row, and made plain again, ends with no empty row of its own. A rewrite used to keep the
+/// moved row's old empty-row marker beside the new one, so each one added an empty row (and the
+/// window then no longer found the paragraph it was typing in).
+#[test]
+fn a_moved_heading_made_bold_keeps_its_empty_rows() {
+    let title = "Quarterly Project Report";
+    let (mut s, id) = new_document(title);
+    let texts = |s: &Session| s.get(id).unwrap().text_blocks(0).iter().map(|b| b.reflow_text.clone()).collect::<Vec<_>>();
+    let r = |range: std::ops::Range<usize>, bold: Option<bool>, size: Option<f64>| vec![RangeStyle { range, bold, size, ..Default::default() }];
+    typed(&mut s, id, 0, &format!("{title}\n"), BlockStyle::default());
+    typed(&mut s, id, 0, &format!("{title}\nIntroduction"), BlockStyle { rows_made: 1, ..Default::default() });
+    typed(&mut s, id, 1, "Introduction\n", BlockStyle::default());
+    typed(&mut s, id, 0, title, BlockStyle { ranges: r(0..24, Some(true), None), ..Default::default() });
+    typed(&mut s, id, 0, title, BlockStyle { align: Some(TextAlign::Center), ranges: r(0..24, None, Some(22.0)), ..Default::default() });
+    typed(&mut s, id, 1, "Introduction\n", BlockStyle { ranges: r(0..12, Some(true), None), ..Default::default() });
+    assert_eq!(texts(&s), [title, "Introduction\n"]);
+    typed(&mut s, id, 1, &format!("Introduction\n{BODY}"), BlockStyle::default());
+    let body = texts(&s)[2].clone();
+    assert!(!body.ends_with('\n'), "{body:?}");
+    typed(&mut s, id, 2, &body, BlockStyle { ranges: r(0..body.len(), Some(false), None), ..Default::default() });
+    assert_eq!(texts(&s)[2], body);
+}

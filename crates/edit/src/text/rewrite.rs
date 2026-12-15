@@ -349,12 +349,14 @@ pub(crate) fn blank_marker_ops(ops: &[Op], of: &std::collections::HashSet<usize>
     let mut found = Vec::new();
     for &op in of {
         let mut at = op.saturating_add(1);
-        // Past what closes the text object, the graphics state and the paragraph's own marker.
+        // Past what closes the text object, the graphics state and the paragraph's own marker,
+        // and past text state set after the row that draws nothing (the rise a paragraph moved
+        // down by is set back after its row: `0 Ts`).
         while let Some(o) = ops.get(at) {
             if (o.is("BMC") || o.is("BDC")) && o.name(0) == Some(b"PCBlank") && ops.get(at.saturating_add(1)).is_some_and(|n| n.is("EMC")) {
                 found.extend([at, at.saturating_add(1)]);
                 at = at.saturating_add(2);
-            } else if matches!(o.op.as_slice(), b"ET" | b"Q" | b"EMC") {
+            } else if matches!(o.op.as_slice(), b"ET" | b"Q" | b"EMC" | b"Ts" | b"Tc" | b"Tw" | b"Tz" | b"TL") {
                 at = at.saturating_add(1);
             } else {
                 break;
