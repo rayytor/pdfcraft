@@ -578,3 +578,44 @@ fn a_line_end_typed_in_a_cell_of_short_rows_splits_it_only_there() {
     assert!(texts[0].starts_with("Practising,") && texts[0].ends_with("aboutxyz"), "{texts:?}");
     assert!(texts[1].starts_with("two families") && texts[1].ends_with("their jobs."), "{texts:?}");
 }
+
+/// A paragraph of two rows, its first indented, keeps its second row when only its first is
+/// rewritten (a word changed in it): the rewritten row stands in a marked paragraph of its own,
+/// and the right edge it reaches was looked for only among the rows of that marked paragraph,
+/// found nowhere, so the two rows read as two paragraphs (641b8d6a page 5, the first paragraph
+/// under the title).
+#[test]
+fn a_rewritten_indented_first_row_stays_with_the_row_under_it() {
+    let row = |x: u32, y: u32, text: &str| format!("BT /F1 10 Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET");
+    let full = "The rows of this paragraph run all the way to the right edge of a page";
+    assert_eq!(full.len(), 70);
+    let content = [
+        row(90, 700, "Hey, quick brown fox! The first duty is to keep the old house whole"),
+        row(72, 686, "and to mend its roof in time."),
+        row(72, 660, full),
+        row(72, 646, full),
+        row(72, 632, full),
+        row(72, 618, "Its last row."),
+    ]
+    .join(" ");
+    let mut doc = courier_page(&content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    let text = blocks[0].reflow_text.replace("quick", "quack");
+    rewrite_block(&mut doc, 0, 0, Some(&text), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let texts: Vec<String> = text_blocks(&doc, 0).unwrap().iter().map(|b| b.editor_text.clone()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("quack") && texts[0].contains("mend its roof"), "{texts:?}");
+}
+
+/// [`page`] with Courier, whose letters are all 6 points wide at 10 points.
+fn courier_page(content: &str) -> Document {
+    let mut doc = page(content);
+    let mut font = pdfcraft_cos::Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name("Courier"));
+    font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+    doc
+}

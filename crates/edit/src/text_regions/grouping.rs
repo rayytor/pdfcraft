@@ -667,7 +667,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
                 || hanging
-                || (block.rows.len() == 1 && indented_opening(pr, frame, first, lines, tol));
+                || (block.rows.len() == 1 && indented_opening(pr, prev_row, frame, first, lines, tol));
             // Once a paragraph has two rows, its own leading is the measured baseline gap. A
             // blank line is about twice that, so a wider gap is the next paragraph (#2517). A
             // single row uses the text object's TL when it has one: a gap equal to that TL
@@ -1057,22 +1057,35 @@ const COMPOSER_SPARE: f64 = 0.5;
 /// the page share, and `pr` reaches the right edge those rows end at, so its last word wrapped.
 /// Two rows of a paragraph whose rows but the first and last meet the edge are matched by the
 /// right edges already; without a row between, only the column says so.
-fn indented_opening(pr: [f64; 4], frame: [f64; 4], first: &TextLine, lines: &[TextLine], tol: f64) -> bool {
+fn indented_opening(pr: [f64; 4], prev_row: &[usize], frame: [f64; 4], first: &TextLine, lines: &[TextLine], tol: f64) -> bool {
     let indent = pr[0] - frame[0];
     if !(indent > tol * 0.5 && indent <= tol * 5.0 && frame[2] < pr[2]) {
         return false;
     }
-    // The right edge of the column: where the page's other rows that start at this row's left edge end.
+    // Where a line's letters end: upright, its last word's end, without the spaces after it (a
+    // justified row drawn with a trailing space reaches a space further than its letters, and a
+    // row a rewrite wrote has none); turned, its box's.
+    let letters_end = |l: &TextLine| match l.ink.iter().map(|r| r[2]).reduce(f64::max) {
+        Some(end) if l.upright() => end,
+        _ => l.frame_rect()[2],
+    };
+    // The right edge of the column: where the page's other rows that start at this row's left
+    // edge end. Rows of any paragraph count, also those a rewrite marked as paragraphs of their
+    // own: a row rewritten alone is the only row of its marked paragraph, and without the others
+    // it had no column to reach, and was taken for a paragraph of its own.
     let edge = lines
         .iter()
         .filter(|l| {
-            same_plane(l, first)
+            l.paint == first.paint
+                && same_turn(l, first)
                 && (l.frame_rect()[0] - frame[0]).abs() < tol * 0.5
                 && (l.frame_origin().1 - first.frame_origin().1).abs() > tol * 0.5
         })
-        .map(|l| l.frame_rect()[2])
+        .map(letters_end)
         .fold(f64::NEG_INFINITY, f64::max);
-    edge.is_finite() && edge - frame[0] > indent * 4.0 && (pr[2] - edge).abs() < tol
+    let reach = prev_row.iter().filter_map(|i| lines.get(*i)).map(letters_end).fold(f64::NEG_INFINITY, f64::max);
+    let reach = if reach.is_finite() { reach } else { pr[2] };
+    edge.is_finite() && edge - frame[0] > indent * 4.0 && (reach - edge).abs() < tol
 }
 
 /// How wide the first word of a row is drawn: from its leftmost word box to the end of the boxes
