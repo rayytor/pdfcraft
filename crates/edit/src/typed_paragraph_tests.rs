@@ -468,3 +468,24 @@ fn rows_rewritten_inside_a_tagged_paragraph_stay_one_paragraph_with_the_rows_kep
     assert_eq!(texts.len(), 3, "{texts:?}");
     assert_eq!(texts[1], typed);
 }
+
+/// A larger row ("Host:") over a lone row, over a paragraph, all in one text object as a lesson
+/// book draws its panel: the lone row is told from the heading by the step to the paragraph under
+/// it. A rewrite of the paragraph's last row marks the paragraph, and the heading and the lone
+/// row stay two paragraphs. They read as one, every paragraph under them moved up one number,
+/// and the window's next edit (Ctrl+B on the typed row) rewrote the exercise under the panel
+/// with the panel's text.
+#[test]
+fn a_heading_over_a_lone_row_stays_apart_when_the_paragraph_under_them_is_rewritten() {
+    let mut doc = page(
+        "BT /F1 11 Tf 72 700 Td (Host:) Tj /F1 10 Tf 0 -19.6 Td (Hey everyone, welcome back to the show.) Tj 12 TL 0 -16.25 Td \
+         (You won't believe what happened this morning: I spilled a ) Tj 1 0 0 rg (cup) Tj 0 0 0 rg ( of coffee) Tj \
+         T* (all over the canteen floor and had to clean it up quickly before) Tj T* (the first lesson started.) Tj ET",
+    );
+    let before: Vec<String> = text_blocks(&doc, 0).unwrap().iter().map(|b| b.reflow_text.clone()).collect();
+    assert_eq!(before.len(), 3, "{before:?}");
+    let typed = before[2].replace("lesson started.", "lesson started xy.");
+    rewrite_block(&mut doc, 0, 2, Some(&typed), &BlockStyle::default()).unwrap();
+    let after: Vec<String> = text_blocks(&doc, 0).unwrap().iter().map(|b| b.reflow_text.clone()).collect();
+    assert_eq!(after, [before[0].clone(), before[1].clone(), typed]);
+}

@@ -1,19 +1,22 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
+    a.scope == b.scope && a.paint == b.paint && same_turn(a, b)
+}
+
+/// Whether `a` and `b` run the same way on the page, whatever paragraph or layer they are in.
+fn same_turn(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
-    a.scope == b.scope
-        && a.paint == b.paint
-        && [0, 2].iter().all(|axis| {
-            let ax = at.0.get(*axis).copied().unwrap_or(0.0);
-            let ay = at.0.get(axis + 1).copied().unwrap_or(0.0);
-            let bx = bt.0.get(*axis).copied().unwrap_or(0.0);
-            let by = bt.0.get(axis + 1).copied().unwrap_or(0.0);
-            let al = ax.hypot(ay);
-            let bl = bx.hypot(by);
-            al > 0.0 && bl > 0.0 && (ax / al - bx / bl).abs() < 0.001 && (ay / al - by / bl).abs() < 0.001
-        })
+    [0, 2].iter().all(|axis| {
+        let ax = at.0.get(*axis).copied().unwrap_or(0.0);
+        let ay = at.0.get(axis + 1).copied().unwrap_or(0.0);
+        let bx = bt.0.get(*axis).copied().unwrap_or(0.0);
+        let by = bt.0.get(axis + 1).copied().unwrap_or(0.0);
+        let al = ax.hypot(ay);
+        let bl = bx.hypot(by);
+        al > 0.0 && bl > 0.0 && (ax / al - bx / bl).abs() < 0.001 && (ay / al - by / bl).abs() < 0.001
+    })
 }
 
 pub(super) fn row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
@@ -695,10 +698,14 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let (above, here) = (row_lines(prev_row), row_lines(row));
             let disjoint = !above.is_empty() && !here.is_empty() && above.iter().all(|a| here.iter().all(|h| !same_style(a, h)));
             let stronger = prev.size > first.size * 1.05 || (above.iter().all(|a| a.bold) && !here.iter().any(|h| h.bold));
+            // The step is measured to the next row whatever paragraph that row is marked as: a
+            // rewrite marks the paragraph under a lone row as one of its own, and the heading
+            // over that lone row then read as one paragraph with it (Dokuman: "Host:" over the
+            // first row of a podcast panel in a lesson book, after a letter typed in the panel).
             let step = rows.get(row_at.saturating_add(1)).and_then(|next| {
                 let nfirst = next.first().and_then(|i| lines.get(*i))?;
                 let ngap = first.frame_origin().1 - nfirst.frame_origin().1;
-                (same_plane(first, nfirst) && ngap > tol * 0.5).then_some(ngap)
+                (same_turn(first, nfirst) && ngap > tol * 0.5).then_some(ngap)
             });
             let spaced = step.or(own_leading).is_some_and(|lead| gap > lead * 1.15 + 0.5);
             let numbered = block.rows.len() <= 2 && block.text.split_whitespace().next().is_some_and(|w| opens_item(w) || opens_with_marker(w));
