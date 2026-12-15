@@ -530,3 +530,28 @@ fn a_first_row_rewritten_in_a_text_object_the_heading_opened_stays_with_its_para
     assert_eq!(texts.len(), 3, "{texts:?}");
     assert_eq!(texts[1], typed);
 }
+
+/// Bold on a paragraph's first two rows rewrites those rows alone, before the `BT` of the text
+/// object the paragraph shares with a line after it. The `/P` marker the rewrite put around the
+/// paragraph opened after that `BT`, so it held the rows kept as they were and not the rewritten
+/// ones, and the paragraph read as two: Dokuman's next edit of it (a colour) wrote the kept rows
+/// a second time (a panel in a lesson book, page 90 of `1a87adf5`).
+#[test]
+fn rows_made_bold_stay_one_paragraph_with_the_rows_kept_after_them() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 72 700 Td (The first row of a panel paragraph is short:) Tj \
+         T* (its line, and the second row of it is short too,) Tj \
+         T* (but the third row of the same paragraph is very much longer than they are and) Tj \
+         T* (paragraph, which ends here.) Tj /F1 8 Tf 150 -40 Td (A source line.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    let text = blocks[0].reflow_text.clone();
+    let two = text.find("short too,").unwrap() + "short too,".len();
+    let ranges = vec![RangeStyle { range: 0..two, bold: Some(true), ..Default::default() }];
+    rewrite_block(&mut doc, 0, 0, Some(&text), &BlockStyle { ranges, ..Default::default() }).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert_eq!(blocks[0].rows.len(), 4, "{texts:?}");
+}
