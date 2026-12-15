@@ -12714,16 +12714,29 @@ fn ordinary_soft_wrap_counts_keep_their_spaces() {
     }
 }
 
+/// Justifying a paragraph of several formats (a bold word in plain text) stretches the rows a
+/// wrap ends to the frame's edge, rather than leaving them left-aligned (it was refused before the
+/// styled path could justify).
 #[test]
-fn styled_existing_justification_is_refused_instead_of_silently_left_aligning() {
+fn styled_existing_justification_stretches_the_wrapped_rows() {
     let mut doc = mixed_region_page();
-    let before = page_content_bytes(&doc, 0);
     let blocks = text::text_blocks(&doc, 0).unwrap();
-    let style = text::BlockStyle { align: Some(added::Align::Justify), ..Default::default() };
-    let error = text::rewrite_block(&mut doc, 0, 1, Some(&blocks[1].editor_text), &style).unwrap_err();
-    assert!(error.to_string().contains("justification"));
-    assert_eq!(page_content_bytes(&doc, 0), before);
-    assert_eq!(page_content_bytes(&reopen(&doc), 0), before);
+    let k = blocks.iter().position(|b| b.editor_text.contains("bold")).unwrap();
+    let text = blocks[k].editor_text.replace("text.", "text that goes on for a good many words, so that it wraps onto rows of its own.");
+    let style = text::BlockStyle { align: Some(added::Align::Justify), width: Some(200.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, k, Some(&text), &style).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let b = blocks.iter().find(|b| b.editor_text.contains("bold")).unwrap();
+    assert!(b.text.contains("good many words"), "{:?}", b.text);
+    let ends: Vec<f64> = b.rows.iter().map(|row| row.iter().map(|i| lines[*i].rect[2]).fold(f64::MIN, f64::max)).collect();
+    let starts: Vec<f64> = b.rows.iter().map(|row| row.iter().map(|i| lines[*i].rect[0]).fold(f64::MAX, f64::min)).collect();
+    // The rows a wrap ends reach the frame's edge (72 + 200); the paragraph's last does not.
+    let at_edge = ends.iter().filter(|e| (**e - 272.0).abs() < 1.0).count();
+    assert!(at_edge >= 2, "rows end at {ends:?}, start at {starts:?}");
+    let last = b.rows.iter().position(|row| row.iter().any(|i| lines[*i].text.contains("own."))).unwrap();
+    assert!(ends[last] < 260.0, "rows end at {ends:?}");
 }
 
 /// Ungroup renames every kind of resource a content stream names, where the page already uses

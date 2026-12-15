@@ -214,6 +214,8 @@ mod margins_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod typed_document_tests;
+#[cfg(test)]
 mod wave1_tests;
 #[cfg(test)]
 mod wave2_tests;

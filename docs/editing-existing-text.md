@@ -179,8 +179,8 @@ ligatures (`fi`, `fl`) Word and Chrome wrap in ActualText mid-word, join their l
 A justified paragraph stretches each row but its last to the paragraph's width by widening its
 spaces. Word spacing (`Tw`) widens only single-byte code 32, so where the font shows a space with
 another code (a composite font, the generated Type 3 fallback) each space is followed by a `TJ`
-adjustment instead. Justifying a paragraph with several formats in it is not supported yet: it is
-left-aligned.
+adjustment instead. A paragraph with several formats in it (a bold phrase, or a line end typed
+in it) is justified the same way, row by row.
 
 A justified row keeps a word that typing made a little too wide for it by drawing its word gaps
 narrower, each by up to a sixteenth of an em (a quarter of a usual space); a word wider than that

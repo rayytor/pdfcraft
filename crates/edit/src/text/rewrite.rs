@@ -640,8 +640,6 @@ pub(crate) fn rewrite_block_with_limit(
 struct RewriteDispatch {
     upright: bool,
     use_styled_path: bool,
-    /// The paragraph's runs differ in nothing but their underlines and strikethrough lines.
-    marks_only: bool,
 }
 
 /// `beside`: some row has something beside it that keeps it short ([`beside_edges`]); only the
@@ -706,7 +704,6 @@ fn choose_rewrite_path(
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
-        marks_only: mixed_marks && !mixed_looks && !other_reasons && !explicit_styled_text,
         use_styled_path: upright
             && !hebrew
             && !visual_indic
@@ -1833,12 +1830,8 @@ pub(crate) fn rewrite_block_from(
     if flowing && !dispatch.use_styled_path {
         return Err(EditError::Invalid("this paragraph's text (turned, right-to-left or in another font) can't flow around a picture".into()));
     }
-    // Underlined words in text of one style are justified with it.
-    // Asked for, justification of a mixed-style paragraph is refused rather than left-aligned; a
-    // paragraph that is justified already keeps that by itself (`justified_edge`).
-    if dispatch.use_styled_path && !dispatch.marks_only && style.align == Some(crate::added::Align::Justify) {
-        return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
-    }
+    // The styled path justifies too: each row a wrap ends is stretched to the frame's edge
+    // (`stretch_edge`), whatever formats its runs have.
     if dispatch.use_styled_path {
         return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs, edges, &around);
     }
