@@ -146,3 +146,35 @@ fn a_panel_reaching_down_to_the_page_number_moves_with_its_text() {
     let panel = text::page_drawings(&doc, 1).unwrap().into_iter().map(|d| d.rect).find(|r| r[2] - r[0] > 300.0).expect("the panel");
     assert!((panel[1] - (575.0 - moved)).abs() < 0.01 && (panel[3] - (670.0 - moved)).abs() < 0.01, "the panel moved as far: {panel:?}");
 }
+
+/// Enter pressed again and again at the end of a paragraph near the foot of the page, each a step
+/// of its own (Dokuman): the paragraph below goes on moving down by a row each time, past the
+/// page number and under it (it overflows the page until it is moved on to the next), and the
+/// page number stays where it is. Text under the page number made it the page's text, and it
+/// moved down with what was above it; once that text lay under its top, it moved no more, and
+/// what came down after it was printed over it.
+#[test]
+fn text_pushed_under_the_page_number_moves_on_with_each_row_and_the_number_stays() {
+    let mut doc = book();
+    let find = |doc: &Document, start: &str| {
+        let blocks = text::text_blocks(doc, 1).unwrap();
+        let i = blocks.iter().position(|b| b.editor_text.starts_with(start)).expect(start);
+        (i, blocks[i].reflow_text.clone())
+    };
+    let baseline = |doc: &Document, part: &str| {
+        let lines = text::text_lines(doc, 1).unwrap();
+        lines.iter().find(|l| l.text.contains(part)).unwrap_or_else(|| panic!("{part}: {lines:?}")).baseline()
+    };
+    let style = text::BlockStyle { push_below: true, paragraphs: true, ..Default::default() };
+    let (_, start) = find(&doc, "aaaa");
+    let mut last = baseline(&doc, "below it")[1];
+    for k in 1..=6 {
+        let (index, _) = find(&doc, "aaaa");
+        text::rewrite_block(&mut doc, 1, index, Some(&format!("{}{}", start.trim_end(), "\n".repeat(k))), &style).unwrap();
+        let now = baseline(&doc, "below it")[1];
+        assert!(last - now > 5.0, "Enter {k}: the paragraph below moved from {last} to {now}");
+        last = now;
+        let number = text::text_lines(&doc, 1).unwrap().into_iter().find(|l| l.text.trim() == "2").expect("the page number");
+        assert_eq!(number.baseline(), [150.0, 640.0], "Enter {k}");
+    }
+}

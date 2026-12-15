@@ -220,3 +220,39 @@ fn an_empty_row_keeps_its_room_and_gives_it_back_with_the_row() {
     assert!(plain < 24.0, "{plain}");
     assert!((with_room - 25.0).abs() < 0.05, "{with_room} against {plain}");
 }
+
+/// Enter pressed again and again with the caret before a paragraph's first letter (Dokuman: Enter in
+/// the middle of a paragraph splits it and leaves the caret at the start of the second part, and
+/// each further Enter is typed there, a step of its own): each makes one empty row, which the
+/// page reads back as an empty row of the paragraph above, as a word processor's empty
+/// paragraphs are, and moves what is below by one row. Written as room above the paragraph that
+/// the page read back as nothing, each Enter made all of the rows again: ten Enters moved the text
+/// below fifty rows down, under the page's foot, and it was lost.
+#[test]
+fn line_ends_typed_before_a_paragraphs_first_letter_are_empty_rows_of_the_paragraph_above() {
+    let mut doc = page("BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Alpha Beta) Tj ET BT /F1 12 Tf 14.4 TL 1 0 0 1 72 671.2 Tm (Gamma) Tj ET");
+    text::rewrite_block(&mut doc, 0, 0, Some("Alpha\nBeta"), &typed()).unwrap();
+    assert_eq!(texts(&doc), ["Alpha", "Beta", "Gamma"]);
+    let mut steps = Vec::new();
+    for n in 1..=3 {
+        let (beta, gamma) = (baseline(&doc, "Beta"), baseline(&doc, "Gamma"));
+        // The line ends sent with the steps before have their rows (`lead_made`).
+        let style = BlockStyle { lead_made: n - 1, ..typed() };
+        text::rewrite_block(&mut doc, 0, 1, Some(&format!("{}Beta", "\n".repeat(n))), &style).unwrap();
+        assert_eq!(texts(&doc), [format!("Alpha{}", "\n".repeat(n)), "Beta".into(), "Gamma".into()]);
+        let step = beta - baseline(&doc, "Beta");
+        assert!((step - (gamma - baseline(&doc, "Gamma"))).abs() < 0.05, "what is below moves with it");
+        steps.push(step);
+    }
+    assert!(steps[0] > 10.0 && steps.iter().all(|s| (s - steps[0]).abs() < 0.05), "one row each: {steps:?}");
+    // A letter typed there afterwards moves nothing.
+    let gamma = baseline(&doc, "Gamma");
+    let style = BlockStyle { lead_made: 3, ..typed() };
+    text::rewrite_block(&mut doc, 0, 1, Some("\n\n\nXBeta"), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n\n\n", "XBeta", "Gamma"]);
+    assert!((baseline(&doc, "Gamma") - gamma).abs() < 0.05);
+    // A line end taken away again (Backspace) takes its row away.
+    text::rewrite_block(&mut doc, 0, 1, Some("\n\nXBeta"), &style).unwrap();
+    assert_eq!(texts(&doc), ["Alpha\n\n", "XBeta", "Gamma"]);
+    assert!((baseline(&doc, "Gamma") - gamma - steps[0]).abs() < 0.05, "up by one row");
+}

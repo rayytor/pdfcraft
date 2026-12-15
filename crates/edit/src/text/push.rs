@@ -49,6 +49,9 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let blocks = text_blocks(doc, page)?;
     let source = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     let upright = source.rotation.abs() < 0.01;
+    if let Some(edit) = typed_above(doc, page, &blocks, block, text, style)? {
+        return Ok(edit);
+    }
     // Flowing around a picture, the paragraph is laid out from its text with its wraps rejoined,
     // as the rewrite lays it out.
     let draft = text.unwrap_or(if style.flow_around.is_empty() && style.unflow.is_none() { &source.editor_text } else { &source.reflow_text });
@@ -98,9 +101,16 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
-    let same =
-        BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, blank_gap: None, ..style.clone() }
-            == BlockStyle::default();
+    let same = BlockStyle {
+        push_below: false,
+        paragraphs: false,
+        rows_made: 0,
+        lead_made: 0,
+        list_item: false,
+        blank_hang: None,
+        blank_gap: None,
+        ..style.clone()
+    } == BlockStyle::default();
     // Its text as typed has its rows' wraps rejoined (Dokuman), or keeps them.
     let unchanged = |t: &str| t.trim_end() == source.editor_text.trim_end() || t.trim_end() == source.reflow_text.trim_end();
     let breaks_only = |t: &str| t[t.trim_end().len()..].chars().all(|c| c == '\n');
@@ -215,6 +225,109 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     Ok(edit)
 }
 
+/// Line ends typed before the first letter of paragraph `block` (Enter with the caret at its
+/// start, Dokuman) are empty paragraphs above it, as in a word processor: they are empty rows the
+/// paragraph above it ends with (`/PCBlank`, as Enter at the end of that paragraph makes them),
+/// and the page reads them back so. [`BlockStyle::lead_made`] of them were sent before and have
+/// their rows already: only the ones past them are new, and what lies under the paragraph above,
+/// this one too, moves down by those rows (fewer line ends take rows away and move it up). The
+/// rest of the text is written into this paragraph as usual. Gives the edit, or `None` when the
+/// text does not start with line ends typed in paragraphs, or no paragraph stands right above
+/// this one in its column: then the text is written as before.
+///
+/// Written as room above the paragraph's own first row, the line ends were read back as nothing:
+/// the next Enter made all of them again, so ten Enters moved what lay below fifty rows down,
+/// under the page's foot, further than the page's text that moves on to the next page reaches,
+/// and it was gone from the saved file.
+fn typed_above(
+    doc: &mut Document,
+    page: usize,
+    blocks: &[super::TextBlock],
+    block: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+) -> Result<Option<LineEdit>, EditError> {
+    let Some(text) = text.filter(|_| style.paragraphs || style.lead_made > 0) else {
+        return Ok(None);
+    };
+    let rest = text.trim_start_matches('\n');
+    let typed = text.len() - rest.len();
+    let Some(source) = blocks.get(block).filter(|b| b.rotation.abs() < 0.01) else {
+        return Ok(None);
+    };
+    if (typed == 0 && style.lead_made == 0) || rest.trim().is_empty() {
+        return Ok(None);
+    }
+    let lines = super::text_lines(doc, page)?;
+    let Some(above) = paragraph_above(doc, page, blocks, &lines, block) else {
+        return Ok(None);
+    };
+    let mut work = doc.clone();
+    // The rest of the text, its looks' places moved back by the line ends taken from its start.
+    let ranges: Vec<super::RangeStyle> = style
+        .ranges
+        .iter()
+        .filter(|r| r.range.end > typed)
+        .map(|r| super::RangeStyle { range: r.range.start.saturating_sub(typed)..r.range.end - typed, ..r.clone() })
+        .collect();
+    let rest_style = BlockStyle { ranges, lead_made: 0, ..style.clone() };
+    let plain =
+        BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, blank_gap: None, ..rest_style.clone() };
+    let unchanged = (rest == source.reflow_text || rest == source.editor_text) && plain == BlockStyle::default();
+    let edit = if unchanged { LineEdit::default() } else { rewrite_pushing(&mut work, page, block, Some(rest), &rest_style)? };
+    // The paragraph above is where it was: only what lies under it moved.
+    let now = text_blocks(&work, page)?;
+    let at = BlockKey::of(&blocks[above])
+        .find(&now, above)
+        .ok_or_else(|| EditError::Invalid("the paragraph above changed while the text was written".into()))?;
+    let upper = now[at].clone();
+    let ends = super::editor::end_rows(&upper.editor_text) as usize;
+    let rows = (ends + typed).saturating_sub(style.lead_made);
+    if rows != ends {
+        let lines = super::text_lines(&work, page)?;
+        let row = (upper.rect[3] - upper.rect[1]) / upper.rows.len().max(1) as f64;
+        let step = super::editor::source_row_step(&lines, &upper).unwrap_or(row);
+        let mut rect = upper.rect;
+        rect[1] -= ends as f64 * step;
+        let change = if rows > ends { Move::Down((rows - ends) as f64 * step) } else { Move::Up((ends - rows) as f64 * step) };
+        move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0) }, change)?;
+        let now = text_blocks(&work, page)?;
+        let moved = BlockKey::of(&upper)
+            .find(&now, at)
+            .ok_or_else(|| EditError::Invalid("the paragraph above changed while the text below it moved".into()))?;
+        super::rewrite::set_blank_rows(&mut work, page, &now[moved], rows, None, None)?;
+    }
+    *doc = work;
+    Ok(Some(edit))
+}
+
+/// The paragraph right above paragraph `block` in its column, which empty rows typed at the start
+/// of `block` belong to: the nearest one above the paragraph's top, not a page number or running
+/// header, with no picture or drawing between the two (the paragraph pushed under the page number
+/// keeps its rows with the one it was typed under). `None` for the first paragraph of a column.
+fn paragraph_above(doc: &Document, page: usize, blocks: &[super::TextBlock], lines: &[super::TextLine], block: usize) -> Option<usize> {
+    let s = blocks.get(block)?;
+    let row = (s.rect[3] - s.rect[1]) / s.rows.len().max(1) as f64;
+    let fixed = furniture_where(doc, page, blocks, true);
+    let (at, b) = blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i != block
+                && !fixed.contains(i)
+                && b.rotation.abs() < 0.01
+                && !b.editor_text.trim().is_empty()
+                && b.rect[0] < s.rect[2]
+                && b.rect[2] > s.rect[0]
+                && b.rect[1] >= s.rect[3] - row * 0.25
+        })
+        .min_by(|a, b| a.1.rect[1].total_cmp(&b.1.rect[1]))?;
+    let step = super::editor::source_row_step(lines, b).unwrap_or(row);
+    let bottom = b.rect[1] - super::editor::end_rows(&b.editor_text) * step;
+    let between = drawn_boxes(doc, page).into_iter().any(|r| r[0] < s.rect[2] && r[2] > s.rect[0] && r[3] <= bottom + 0.5 && r[1] >= s.rect[3] - 0.5);
+    (!between).then_some(at)
+}
+
 /// The edited paragraph as it was before the edit: its box and the height of one of its rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Shape {
@@ -265,7 +378,9 @@ pub(super) fn move_below(
 
     // Page numbers and running footers under the paragraph stay, and so does what reaches no
     // higher than the top of one, and a drawing within a row of one (a page number's ornament).
-    let fixed = furniture(doc, page, blocks);
+    // Text that overflowed the page and lies under the page number does not make it the page's
+    // text: moved with the text above it, the page number ended in the middle of the next page.
+    let fixed = furniture_where(doc, page, blocks, true);
     let floor = fixed.iter().map(|i| blocks[*i].rect[3]).filter(|t| *t <= bottom).fold(f64::NEG_INFINITY, f64::max);
     // An ornament is small: a panel that reaches down to the page number (a worked example's box
     // at the foot of a lesson book's page) moves with the text in it.
@@ -309,6 +424,25 @@ pub(super) fn move_below(
     }
     let (left, right) = row_mates(&all, shape, true).map_or((left, right), |[l, r]| (left.min(l), right.max(r)));
     let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(_, r, _)| under(*r)).map(|(t, r, _)| (*t, *r)).collect();
+    // Text that an earlier step pushed under the top of the page number (it overflows the page
+    // and waits to move on to the next) stays only while it is not right under the paragraph or
+    // what moves with it, a gap of at most two rows away: else it moves too. Kept where it was,
+    // what came down after it, one Enter at a time, was printed over it on the next page.
+    if matches!(change, Move::Down(_)) {
+        loop {
+            let hit = all.iter().find(|(t, r, _)| {
+                let hangs_under = |f: &[f64; 4]| f[0] < r[2] - 1.0 && r[0] < f[2] - 1.0 && f[1] - r[3] < row * GAP_ROWS && r[1] < f[3] - row * 0.25;
+                matches!(t, Thing::Paragraph(_))
+                    && r[3] <= bottom + row * 0.25
+                    && !found.iter().any(|(o, _)| o == t)
+                    && (hangs_under(&shape.rect) || found.iter().any(|(_, f)| hangs_under(f)))
+            });
+            match hit {
+                Some((t, r, _)) => found.push((*t, *r)),
+                None => break,
+            }
+        }
+    }
     if !matches!(change, Move::Down(_)) {
         // A box that holds the paragraph and reaches lower (a card behind the text) stays as it
         // is, so what lies under that box stays too: moved up, it would run into the box.

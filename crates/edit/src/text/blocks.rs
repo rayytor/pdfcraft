@@ -843,6 +843,12 @@ pub struct BlockStyle {
     /// ends with (it is read with the empty rows a rewrite wrote after it) are not counted again:
     /// see [`BlockStyle::rows_unseen`].
     pub rows_made: usize,
+    /// Line ends at the start of the text that were typed and sent before (Dokuman: Enter with the
+    /// caret before the paragraph's first letter, earlier in the same visit): the empty rows they
+    /// make are there already, at the end of the paragraph above (see `typed_above` in the
+    /// engine's text code); only those past them are new, and fewer take rows away again. Not a
+    /// change of formatting.
+    pub lead_made: usize,
     /// The last of the empty rows the paragraph's text ends with hangs, or no longer does (Dokuman;
     /// `None`: as the page has it): a list item whose bullet or number was taken away, its text
     /// to be typed in line with the other items' text. Written with the empty row (`/PCBlank`),

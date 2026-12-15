@@ -2907,6 +2907,7 @@ fn plain_text(style: &BlockStyle) -> bool {
         space_after: own_space_after(style),
         typed_gap: None,
         rows_made: 0,
+        lead_made: 0,
         blank_hang: None,
         blank_gap: None,
         ..style.clone()

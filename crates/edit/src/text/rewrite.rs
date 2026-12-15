@@ -732,6 +732,7 @@ fn only_text(style: &BlockStyle) -> bool {
         paragraphs: false,
         list_item: false,
         rows_made: 0,
+        lead_made: 0,
         blank_hang: None,
         blank_gap: None,
         typed_gap: None,
