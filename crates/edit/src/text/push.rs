@@ -267,11 +267,14 @@ pub(super) fn move_below(
     // higher than the top of one, and a drawing within a row of one (a page number's ornament).
     let fixed = furniture(doc, page, blocks);
     let floor = fixed.iter().map(|i| blocks[*i].rect[3]).filter(|t| *t <= bottom).fold(f64::NEG_INFINITY, f64::max);
+    // An ornament is small: a panel that reaches down to the page number (a worked example's box
+    // at the foot of a lesson book's page) moves with the text in it.
     let beside = |r: [f64; 4]| {
-        fixed.iter().any(|i| {
-            let f = blocks[*i].rect;
-            r[0] < f[2] + row && f[0] - row < r[2] && r[1] < f[3] + row && f[1] - row < r[3]
-        })
+        r[3] - r[1] <= row * 3.0
+            && fixed.iter().any(|i| {
+                let f = blocks[*i].rect;
+                r[0] < f[2] + row && f[0] - row < r[2] && r[1] < f[3] + row && f[1] - row < r[3]
+            })
     };
     let under = |r: [f64; 4]| under(r) && r[3] > floor + 1.0;
     // Everything on the page that can move, with whether it shows (a clip path does not).

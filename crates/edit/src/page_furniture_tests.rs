@@ -17,12 +17,11 @@ fn book_with(word: &str) -> Document {
 
 /// [`book_with`], its three pages numbered `numbers`.
 fn book_numbered(word: &str, numbers: [usize; 3]) -> Document {
-    let widths = vec!["500"; 91].join(" ");
     let page = |n: usize, body: &str| {
         format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 640 Tm ({word}{n}) Tj ET 145 655 m 165 655 l S")
     };
     let [one, two, three] = numbers;
-    let contents = [
+    book_of([
         page(one, "The first page."),
         format!(
             "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj 1 0 0 1 72 688 Tm (iiii jjjj kkkk) Tj \
@@ -30,7 +29,12 @@ fn book_numbered(word: &str, numbers: [usize; 3]) -> Document {
             page(two, "")
         ),
         page(three, "The last page."),
-    ];
+    ])
+}
+
+/// Three pages with these contents, in the font `/T1`.
+fn book_of(contents: [String; 3]) -> Document {
+    let widths = vec!["500"; 91].join(" ");
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into()];
     for i in 0..3 {
         objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {} 0 R /Resources << /Font << /T1 9 0 R >> >> >>", 6 + i));
@@ -111,4 +115,34 @@ fn a_page_number_with_a_word_before_it_is_furniture_too() {
 fn a_numbered_row_that_does_not_count_the_pages_is_no_furniture() {
     let doc = book_numbered("Line ", [2, 49, 96]);
     assert_eq!(text::page_furniture(&doc, 1).unwrap(), Vec::<usize>::new());
+}
+
+/// A panel that reaches down to the page number (a worked example's box at the foot of a lesson
+/// book's page) moves down with the text in it: only a small ornament by the number stays. The
+/// panel stayed, and the text moved down out of it and under its fill.
+#[test]
+fn a_panel_reaching_down_to_the_page_number_moves_with_its_text() {
+    let page = |n: usize, body: &str| format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({body}) Tj ET BT /T1 10 Tf 1 0 0 1 150 560 Tm ({n}) Tj ET");
+    let mut doc = book_of([
+        page(1, "The first page."),
+        format!(
+            "BT /T1 10 Tf 1 0 0 1 72 700 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh) Tj 1 0 0 1 72 688 Tm (iiii jjjj kkkk) Tj ET \
+             q 0.9 g 60 575 400 95 re f Q BT /T1 10 Tf 1 0 0 1 72 650 Tm (Inside the panel.) Tj ET {}",
+            page(2, "")
+        ),
+        page(3, "The last page."),
+    ]);
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let index = blocks.iter().position(|b| b.editor_text.starts_with("aaaa")).expect("the paragraph");
+    let draft = blocks[index].editor_text.replacen("cccc", "cccc xxxx yyyy zzzz qqqq", 1);
+    text::rewrite_block(&mut doc, 1, index, Some(&draft), &text::BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 1).unwrap();
+    let inside = lines.iter().find(|l| l.text.contains("Inside")).expect("the panel's text");
+    let moved = 650.0 - inside.baseline()[1];
+    assert!(moved > 5.0, "the panel's text moved down: {lines:?}");
+    let number = lines.iter().find(|l| l.text.trim() == "2").expect("the page number");
+    assert_eq!(number.baseline(), [150.0, 560.0], "{lines:?}");
+    let panel = text::page_drawings(&doc, 1).unwrap().into_iter().map(|d| d.rect).find(|r| r[2] - r[0] > 300.0).expect("the panel");
+    assert!((panel[1] - (575.0 - moved)).abs() < 0.01 && (panel[3] - (670.0 - moved)).abs() < 0.01, "the panel moved as far: {panel:?}");
 }
