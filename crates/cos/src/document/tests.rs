@@ -1803,6 +1803,32 @@ fn editor_cache_stays_bounded() {
     assert_eq!(&snapshot.get(first).as_string().unwrap().bytes[..4], &0u32.to_le_bytes());
 }
 
+/// When the editing cache is full, what goes is what was used longest ago, not everything: an
+/// object read again and again (a page tree node, a page's font) stays cached while many others
+/// pass through. Emptying it whole made a long book parse its pages again on every edit.
+#[test]
+fn editor_cache_keeps_what_is_used_again() {
+    let mut source = Document::new_empty();
+    let objects: Vec<_> = (0..(Document::EDITOR_CACHE_OBJECTS * 2))
+        .map(|i| Object::Ref(source.add(Object::String(crate::PdfString::literal(format!("object {i}").into_bytes())))))
+        .collect();
+    source.update_dict(source.root().unwrap(), |d| d.set(b"Extension".to_vec(), Object::Array(objects))).unwrap();
+    let bytes = Arc::new(crate::write_full(&source, &crate::SaveOptions::default()).unwrap());
+    let doc = Document::open(bytes).unwrap();
+    let root = doc.get(doc.root().unwrap());
+    let references = root.as_dict().unwrap().get(b"Extension").unwrap().as_array().unwrap().clone();
+    let hot = references[0].as_ref().unwrap();
+    drop(doc.get(hot));
+    for reference in &references[1..] {
+        drop(doc.get(reference.as_ref().unwrap()));
+        drop(doc.get(hot));
+        let cache = doc.cache.lock().unwrap();
+        assert!(cache.len() <= Document::EDITOR_CACHE_OBJECTS);
+        assert!(cache.contains_key(&hot.num), "an object used again stays");
+    }
+    assert!(doc.cache.lock().unwrap().len() > Document::EDITOR_CACHE_OBJECTS / 2, "eviction leaves most of what was used last");
+}
+
 #[test]
 fn editor_cache_byte_bound_fires() {
     // 40 × 1 MB strings: far below the count cap, above the 32 MB byte budget, which is

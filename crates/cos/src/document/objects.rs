@@ -624,8 +624,8 @@ impl Document {
     /// once, as it is cached ([`ObjectCache`](super::state::ObjectCache)), so both caps hold
     /// after every insertion.
     /// Clones share these caches, so one clone's eviction drops another's hot set;
-    /// that only costs re-parsing, never correctness. Eviction keeps just the newcomer:
-    /// file-backed views re-parse cheaply and editor working sets stay far below 1024.
+    /// that only costs re-parsing, never correctness. Eviction takes away what was used longest
+    /// ago, down to three quarters of the bounds, and keeps the newcomer.
     pub(super) const EDITOR_CACHE_OBJECTS: usize = 1024;
 
     pub(super) const EDITOR_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -640,8 +640,7 @@ impl Document {
         if cache.len() <= Self::EDITOR_CACHE_OBJECTS && cache.owned() <= Self::EDITOR_CACHE_BYTES {
             return Ok(());
         }
-        // Eviction keeps just the newcomer: file-backed views re-parse cheaply.
-        cache.retain(|n| *n == fresh_num);
+        cache.evict_oldest(fresh_num, Self::EDITOR_CACHE_OBJECTS, Self::EDITOR_CACHE_BYTES);
         Ok(())
     }
 

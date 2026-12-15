@@ -408,16 +408,25 @@ thread_local! {
 /// whole each time: a file whose page dictionaries carry kilobytes of private data (InDesign's
 /// `/PieceInfo`) took seconds to open, almost all of it re-measuring objects already measured
 /// (#5873).
+///
+/// Each entry also says when it was last used, so that what goes when the cache is full is what
+/// was used longest ago ([`Self::evict_oldest`]).
 #[derive(Default)]
 pub(crate) struct ObjectCache {
-    entries: HashMap<u32, (Loaded, usize, Reads)>,
+    entries: HashMap<u32, (Loaded, usize, Reads, u64)>,
     owned: usize,
+    clock: u64,
 }
 
 impl ObjectCache {
-    /// What loading `num` gave, and what that load read.
-    pub(super) fn get(&self, num: &u32) -> Option<(&Loaded, &Reads)> {
-        self.entries.get(num).map(|(object, _, reads)| (object, reads))
+    /// What loading `num` gave, and what that load read; counts as a use of it.
+    pub(super) fn get(&mut self, num: &u32) -> Option<(&Loaded, &Reads)> {
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        self.entries.get_mut(num).map(|(object, _, reads, used)| {
+            *used = clock;
+            (&*object, &*reads)
+        })
     }
 
     #[cfg(test)]
@@ -428,10 +437,32 @@ impl ObjectCache {
     /// Keep what loading `num` gave, which holds `owned` bytes ([`loaded_bytes`]), and what it read.
     pub(super) fn insert(&mut self, num: u32, object: Loaded, owned: usize, reads: Reads) {
         let owned = owned.saturating_add(reads.bytes());
-        if let Some((_, before, _)) = self.entries.insert(num, (object, owned, reads)) {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some((_, before, _, _)) = self.entries.insert(num, (object, owned, reads, self.clock)) {
             self.owned = self.owned.saturating_sub(before);
         }
         self.owned = self.owned.saturating_add(owned);
+    }
+
+    /// When the cache holds more than `objects` objects or `bytes` bytes, takes away what was used
+    /// longest ago, down to three quarters of each, but never `keep` (the object just loaded).
+    /// Emptying the whole cache instead made a long book read its pages again on every edit: the
+    /// page tree walk alone loads more objects than the cache holds.
+    pub(super) fn evict_oldest(&mut self, keep: u32, objects: usize, bytes: usize) {
+        if self.entries.len() <= objects && self.owned <= bytes {
+            return;
+        }
+        let (objects, bytes) = (objects / 4 * 3, bytes / 4 * 3);
+        let mut by_age: Vec<(u64, u32)> = self.entries.iter().filter(|(n, _)| **n != keep).map(|(n, e)| (e.3, *n)).collect();
+        by_age.sort_unstable();
+        for (_, num) in by_age {
+            if self.entries.len() <= objects && self.owned <= bytes {
+                break;
+            }
+            if let Some((_, owned, _, _)) = self.entries.remove(&num) {
+                self.owned = self.owned.saturating_sub(owned);
+            }
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -453,14 +484,15 @@ impl ObjectCache {
         self.owned = 0;
     }
 
+    #[cfg(test)]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&u32) -> bool) {
         self.entries.retain(|num, _| keep(num));
-        self.owned = self.entries.values().fold(0usize, |n, (_, owned, _)| n.saturating_add(*owned));
+        self.owned = self.entries.values().fold(0usize, |n, (_, owned, _, _)| n.saturating_add(*owned));
     }
 
     #[cfg(test)]
     pub(crate) fn values(&self) -> impl Iterator<Item = &Arc<Object>> {
-        self.entries.values().filter_map(|(object, _, _)| object.as_ref().ok())
+        self.entries.values().filter_map(|(object, _, _, _)| object.as_ref().ok())
     }
 }
 

@@ -103,12 +103,126 @@ pub fn pages(doc: &Document) -> Vec<Page> {
 /// Leaf page `index` (from 0) in document order, exactly as [`pages`] lists it, without building
 /// the pages before it or after it: only their place in the tree is walked. Reading one page of
 /// a long document this way costs a walk instead of a copy of every page's dictionary.
+///
+/// The walk is remembered ([`Walk`]): a long book's later pages were found by reading every page
+/// before them again on each call, and many calls are made for one click or one edit (Dokuman: a
+/// click on page 395 of a 402-page book took 1.3 s, most of it reading the 394 pages before it).
 pub fn page(doc: &Document, index: usize) -> Option<Page> {
-    let mut tree = PageTree::new(doc);
-    for _ in 0..index {
-        tree.leaf(false)?;
+    let walk = Walk::of(doc);
+    let leaf = walk.leaves.get(index)?;
+    let obj = doc.get(leaf.obj);
+    let d = obj.as_dict()?;
+    let mut dict = d.clone();
+    for (key, owner) in INHERITABLE.iter().zip(&leaf.inherited) {
+        if !d.contains(key)
+            && let Some((owner, _)) = owner
+            && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
+        {
+            dict.set(key.to_vec(), value.clone());
+        }
     }
-    tree.leaf(true)?
+    Some(Page { obj: leaf.obj, dict })
+}
+
+/// The leaf pages a walk of the page tree passes, in order, and what it read to find them: kept
+/// for the documents that read as it did (their clones, the snapshots undo keeps, and later states
+/// whose edits left the tree as it was).
+struct Walk {
+    source: pdfcraft_cos::SourceIdentity,
+    root: Option<ObjRef>,
+    leaves: Vec<Leaf>,
+    /// Each object the walk read, as the document had changed it then (`None`: as in the file).
+    read: Vec<Noted>,
+}
+
+/// An object a walk read, as the document had changed it then (`None`: as in the file), and what
+/// it was to the walk.
+type Noted = (ObjRef, Option<std::sync::Arc<Object>>, Read);
+
+/// A leaf page the walk passed: where it is and who it inherits from.
+struct Leaf {
+    obj: ObjRef,
+    inherited: Inherited,
+}
+
+/// What an object read by a walk was to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    /// The catalog, a `/Pages` node, a `/Kids` array or something skipped: any change to it
+    /// changes the walk.
+    Tree,
+    /// A leaf page, with which of [`INHERITABLE`] it has of its own (one bit each): a change that
+    /// keeps it a page with the same of them leaves the walk as it was.
+    Page(u8),
+}
+
+/// The [`INHERITABLE`] entries `d` has, one bit each.
+fn own_inheritable(d: &Dict) -> u8 {
+    INHERITABLE.iter().enumerate().filter(|(_, key)| d.contains(key)).fold(0, |mask, (i, _)| mask | (1 << i))
+}
+
+/// Whether a walk reads `d` as a `/Pages` node.
+fn is_pages(d: &Dict) -> bool {
+    d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"))
+}
+
+thread_local! {
+    /// The walks made last, newest first.
+    static WALKS: std::cell::RefCell<Vec<std::sync::Arc<Walk>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Walks kept: the document being edited, its working copy and a few undo states.
+const WALKS_KEPT: usize = 8;
+
+impl Walk {
+    /// The walk of `doc`'s page tree: a kept one when `doc` reads as it did for it, else a new one.
+    fn of(doc: &Document) -> std::sync::Arc<Walk> {
+        let kept = WALKS.with(|w| w.borrow().iter().find(|walk| walk.holds_for(doc)).cloned());
+        if let Some(walk) = kept {
+            return walk;
+        }
+        let walk = std::sync::Arc::new(Walk::new(doc));
+        WALKS.with(|w| {
+            let mut w = w.borrow_mut();
+            w.insert(0, walk.clone());
+            w.truncate(WALKS_KEPT);
+        });
+        walk
+    }
+
+    fn new(doc: &Document) -> Walk {
+        let mut tree = PageTree::new(doc);
+        tree.trail = Some(doc.root().into_iter().map(|r| (r, doc.changed_object(r), Read::Tree)).collect());
+        let mut leaves = Vec::new();
+        while tree.leaf(false).is_some() {
+            if let Some((obj, inherited)) = tree.last.take() {
+                leaves.push(Leaf { obj, inherited });
+            }
+        }
+        Walk { source: doc.source_identity(), root: doc.root(), leaves, read: tree.trail.take().unwrap_or_default() }
+    }
+
+    /// Whether walking `doc`'s tree passes the same pages with the same inherited values.
+    fn holds_for(&self, doc: &Document) -> bool {
+        if self.source != doc.source_identity() || self.root != doc.root() {
+            return false;
+        }
+        self.read.iter().all(|(r, then, read)| {
+            let now = doc.changed_object(*r);
+            let same = match (then, &now) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            same || match read {
+                Read::Tree => false,
+                Read::Page(mask) => {
+                    let obj = doc.get(*r);
+                    obj.as_dict().is_some_and(|d| !is_pages(d) && own_inheritable(d) == *mask)
+                }
+            }
+        })
+    }
 }
 
 /// Approximate bytes of inherited values copied into leaf dictionaries by one page walk.
@@ -160,6 +274,9 @@ struct PageTree<'a> {
     // Weight left for copying inherited values into leaves. A large direct value on an
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
+    // For a [`Walk`]: each object read, and the leaf passed last with what it inherits.
+    trail: Option<Vec<Noted>>,
+    last: Option<(ObjRef, Inherited)>,
 }
 
 impl<'a> PageTree<'a> {
@@ -173,7 +290,14 @@ impl<'a> PageTree<'a> {
             .into_iter()
             .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget }
+        Self { doc, seen: Default::default(), pending, budget, trail: None, last: None }
+    }
+
+    /// Notes `r` as read, for a [`Walk`].
+    fn note(&mut self, r: ObjRef, read: Read) {
+        if let Some(trail) = self.trail.as_mut() {
+            trail.push((r, self.doc.changed_object(r), read));
+        }
     }
 }
 
@@ -208,17 +332,25 @@ impl PageTree<'_> {
                 continue;
             }
             let obj = self.doc.get(node);
+            let read = match obj.as_dict() {
+                Some(d) if !is_pages(d) => Read::Page(own_inheritable(d)),
+                _ => Read::Tree,
+            };
+            let parent_inherited = parent.inherited.clone();
+            self.note(node, read);
             let Some(d) = obj.as_dict() else { continue };
-            let mut inherited = parent.inherited.clone();
+            let mut inherited = parent_inherited;
             for (key, owner) in INHERITABLE.iter().zip(&mut inherited) {
                 if let Some(value) = d.get(key) {
                     *owner = Some((obj.clone(), weight(value, 0)));
                 }
             }
-            let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
-            if is_pages {
+            if is_pages(d) {
                 let owner = match d.get(b"Kids") {
-                    Some(Object::Ref(r)) => self.doc.get(*r),
+                    Some(Object::Ref(r)) => {
+                        self.note(*r, Read::Tree);
+                        self.doc.get(*r)
+                    }
                     Some(Object::Array(_)) => obj.clone(),
                     _ => continue,
                 };
@@ -240,6 +372,9 @@ impl PageTree<'_> {
                             dict.set(key.to_vec(), value.clone());
                         }
                     }
+                }
+                if self.trail.is_some() {
+                    self.last = Some((node, inherited));
                 }
                 return Some(dict.map(|dict| Page { obj: node, dict }));
             }
@@ -585,5 +720,44 @@ mod tests {
             let d = doc_with(0, pages_attrs, page_attrs);
             assert_eq!(pages(&d)[0].user_unit(&d), unit, "{pages_attrs} {page_attrs}");
         }
+    }
+
+    /// A page found by number is the one the whole tree lists, also when the walk to it is
+    /// remembered and the document changes after: a page's own content leaves the walk as it was,
+    /// a page added to the tree, a parent's inherited box or a page's own box of its own does not.
+    #[test]
+    fn a_remembered_walk_follows_the_documents_changes() {
+        let mut d = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] >>".to_string(),
+        ]);
+        let same = |d: &Document| {
+            let all = pages(d);
+            assert_eq!((0..all.len() + 1).map(|i| page(d, i)).collect::<Vec<_>>(), all.into_iter().map(Some).chain([None]).collect::<Vec<_>>());
+        };
+        same(&d);
+        let before = d.clone();
+        d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Contents".to_vec(), Object::Int(7))).unwrap();
+        same(&d);
+        d.update_dict(ObjRef::new(4, 0), |p| {
+            p.remove(b"MediaBox");
+        })
+        .unwrap();
+        same(&d);
+        assert_eq!(page(&d, 1).map(|p| p.crop(&d)), Some([0.0, 0.0, 300.0, 400.0]));
+        let added = d.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        d.update_dict(ObjRef::new(2, 0), |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(added), Object::Ref(ObjRef::new(3, 0)), Object::Ref(ObjRef::new(4, 0))]));
+            p.set(b"MediaBox".to_vec(), Object::Array([0, 0, 100, 200].map(Object::Int).to_vec()));
+        })
+        .unwrap();
+        same(&d);
+        assert_eq!(page(&d, 0).map(|p| p.obj), Some(added));
+        assert_eq!(page(&d, 2).map(|p| p.crop(&d)), Some([0.0, 0.0, 100.0, 200.0]));
+        // The state before the changes still reads as it did.
+        same(&before);
+        assert_eq!(page(&before, 1).map(|p| p.crop(&before)), Some([0.0, 0.0, 500.0, 500.0]));
     }
 }
