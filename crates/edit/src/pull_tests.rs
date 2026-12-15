@@ -422,3 +422,44 @@ fn a_table_pushed_under_the_foot_moves_on_and_leaves_nothing_behind() {
         assert_eq!(seen.iter().filter(|s| s.contains(cell)).count(), 1, "{cell}: {seen:?}");
     }
 }
+
+/// Empty rows typed after a page's last paragraph (Enter pressed 200 times in a new document)
+/// are rows of its text: what is typed under them overflows the page and moves on to the top of
+/// the next one, and the empty rows that no longer fit go. The page only counted the rows with
+/// letters, never overflowed, and what was typed under the empty rows was left 2 000 points
+/// under the page's foot, where nothing shows it.
+#[test]
+fn what_is_typed_under_empty_rows_past_the_foot_moves_on() {
+    let blank = "/PCBlank BMC EMC ".repeat(200);
+    let first = format!("BT /T1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Start line.) Tj {blank}ET {}", line(700.0 - 12.0 * 201.0, "End line."));
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let mut doc = book(&[&first, &full("Second page first.")]);
+    let start = text::text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.editor_text.starts_with("Start")).unwrap();
+    assert_eq!(end_rows(&start.editor_text), 200.0);
+    assert!(text::page_overflows(&doc, 0).unwrap());
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 0), rows(&doc, 1));
+    assert_eq!(here, vec![("Start line.".to_owned(), 700.0)], "{here:?}");
+    assert_eq!(there[0], ("End line.".to_owned(), 700.0), "{there:?}");
+    assert_eq!(there[1].0, "Second page first.", "{there:?}");
+    // The empty rows left on the page end above its foot, and nothing overflows it any more.
+    let start = text::text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.editor_text.starts_with("Start")).unwrap();
+    let kept = end_rows(&start.editor_text);
+    assert!((30.0..60.0).contains(&kept), "{kept} empty rows kept");
+    assert!(!text::page_overflows(&doc, 0).unwrap());
+}
+
+/// Empty rows alone that go past the page's foot move nothing on: Enter pressed again and again
+/// at the end of a page's last paragraph adds no page.
+#[test]
+fn empty_rows_alone_past_the_foot_do_not_overflow() {
+    let blank = "/PCBlank BMC EMC ".repeat(200);
+    let first = format!("BT /T1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Start line.) Tj {blank}ET");
+    let doc = book(&[&first, &[line(700.0, "Second page first."), line(100.0, "Its last line.")].join(" ")]);
+    assert!(!text::page_overflows(&doc, 0).unwrap());
+}
+
+fn end_rows(text: &str) -> f64 {
+    text[text.trim_end().len()..].matches('\n').count() as f64
+}

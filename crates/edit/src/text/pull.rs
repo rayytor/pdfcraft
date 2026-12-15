@@ -75,6 +75,10 @@ struct Body {
     /// Where its widest paragraphs start on the left.
     left: Option<f64>,
     media: [f64; 4],
+    /// For each of `things`, how low it draws something: its box's lower edge, but for a paragraph
+    /// that ends with empty rows typed after it ([`TextBlock::editor_text`] ends with line ends)
+    /// the lower edge of its last row with letters. Its box in `things` takes in those rows.
+    drawn: Vec<f64>,
 }
 
 impl Body {
@@ -174,6 +178,27 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let added: BTreeSet<_> = crate::added_on(doc, page).into_iter().map(|a| a.obj).collect();
     let images = crate::images::selectable_images(doc, page, &added)?;
     let paths = page_paths(doc, page)?;
+    // The empty rows a paragraph ends with (Enter pressed at its end) are rows of the page's
+    // text, as a word processor's empty paragraphs are: they take room, and what is typed under
+    // them stands lower by as much. A paragraph's box takes them in: without them a page whose
+    // last paragraph had 200 empty rows typed after it never overflowed, and what was typed
+    // under them was left far under the page's foot, where nothing shows it.
+    let mut lines = None;
+    let mut rects = Vec::with_capacity(blocks.len());
+    for b in &blocks {
+        let mut rect = b.rect;
+        let blank = super::editor::end_rows(&b.editor_text);
+        if blank > 0.5 && b.rotation.abs() < 0.01 {
+            if lines.is_none() {
+                lines = Some(text_lines(doc, page)?);
+            }
+            let step = lines.as_deref().and_then(|l| super::editor::source_row_step(l, b)).unwrap_or(b.size * 1.2);
+            if step.is_finite() && step > 0.0 {
+                rect[1] -= blank * step;
+            }
+        }
+        rects.push(rect);
+    }
     // The page's own shapes, and those an earlier pull put here; not those of added items and marks.
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
@@ -184,7 +209,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     // page pushes what was under it further down than one page's height, in one piece, and
     // that is still the page's text to move on; something drawn alone far off the page is not.
     let floor = {
-        let mut tops: Vec<[f64; 4]> = blocks.iter().enumerate().filter(|(i, _)| !fixed.contains(i)).map(|(_, b)| b.rect).collect();
+        let mut tops: Vec<[f64; 4]> = rects.iter().enumerate().filter(|(i, _)| !fixed.contains(i)).map(|(_, r)| *r).collect();
         tops.extend(images.iter().filter_map(|(_, image)| image.visible_rect));
         tops.extend(paths.iter().filter(|p| p.painted && !p.rule).map(|p| p.rect));
         tops.retain(|r| r[1] < media[3] && r.iter().all(|v| v.is_finite()));
@@ -232,14 +257,17 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     };
     let in_body = |r: [f64; 4]| placed(r) && !(by_footer(r) && repeats(r));
     let mut things = Vec::new();
+    let mut drawn = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         if !fixed.contains(&i) && placed(b.rect) {
-            things.push((Thing::Paragraph(i), b.rect));
+            things.push((Thing::Paragraph(i), rects[i]));
+            drawn.push(b.rect[1]);
         }
     }
     for (i, image) in images {
         if let Some(r) = image.visible_rect.filter(|r| in_body(*r)) {
             things.push((Thing::Picture(i), r));
+            drawn.push(r[1]);
         }
     }
     let mut clips = Vec::new();
@@ -252,6 +280,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
             clips.push(i);
         } else if in_body(p.rect) {
             things.push((Thing::Path(i), p.rect));
+            drawn.push(p.rect[1]);
         }
     }
     let wide = |b: &&TextBlock| b.rect[2] - b.rect[0] >= width * 0.4;
@@ -261,7 +290,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
         .filter(wide)
         .map(|b| b.rect[0])
         .reduce(f64::min);
-    Ok(Body { blocks, paths, things, clips, foot, left, media })
+    Ok(Body { blocks, paths, things, clips, foot, left, media, drawn })
 }
 
 /// The things in bands from the top down: each band's things (indexes into `things`), its top
@@ -504,6 +533,44 @@ fn overflow(rows: &[(Vec<usize>, f64, f64)], limit: f64) -> Option<usize> {
     rows.iter().position(|(_, _, bottom)| *bottom < limit - 0.5)
 }
 
+/// [`overflow`] of the bands of `here`'s things, by what they draw: empty rows a paragraph ends
+/// with that go under `limit` don't make it overflow (what follows them does, and they make room
+/// for it on the next page as they would on this one, [`trim_blank_rows`]). Enter pressed again
+/// and again at the end of a page's last paragraph moves nothing on and adds no page.
+fn overflow_drawn(here: &Body, rows: &[Band], limit: f64) -> Option<usize> {
+    rows.iter().position(|(members, ..)| members.iter().filter_map(|i| here.drawn.get(*i)).any(|bottom| *bottom < limit - 0.5))
+}
+
+/// Takes away the empty rows the paragraphs of `bands` end with that go under `limit`, on `page`
+/// of `doc` (read as `here` was): what followed them moved on to the next page, and those rows,
+/// which draw nothing, are where this page ends now.
+fn trim_blank_rows(doc: &mut Document, page: usize, here: &Body, bands: &[Band], limit: f64) -> Result<(), EditError> {
+    let mut trims = Vec::new();
+    for i in bands.iter().flat_map(|(members, ..)| members.iter().copied()) {
+        let (Some((Thing::Paragraph(p), rect)), Some(drawn)) = (here.things.get(i), here.drawn.get(i)) else {
+            continue;
+        };
+        let Some(block) = here.blocks.get(*p) else { continue };
+        let blank = super::editor::end_rows(&block.editor_text);
+        if blank < 0.5 || rect[1] >= limit - 0.5 {
+            continue;
+        }
+        let step = (drawn - rect[1]) / blank;
+        if !(step.is_finite() && step > 0.0) {
+            continue;
+        }
+        let keep = ((drawn - limit + 0.5) / step).floor().clamp(0.0, blank) as usize;
+        trims.push((*p, keep));
+    }
+    for (p, keep) in trims {
+        let now = text_blocks(doc, page)?;
+        if let Some(found) = BlockKey::of(&here.blocks[p]).find(&now, p) {
+            super::rewrite::set_blank_rows(doc, page, &now[found], keep, None, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// How many leading rows of band 0 stay above `limit` when band 0 itself overflows and is a single
 /// splittable paragraph (leaving at least [`MIN_ROWS`] rows on each side).
 fn split_first_band(doc: &Document, page: usize, here: &Body, band: &[usize], limit: f64) -> Result<Option<(Vec<Row>, usize)>, EditError> {
@@ -539,7 +606,7 @@ pub fn page_overflows_from(doc: &Document, page: usize, lowest: Option<f64>) -> 
         return Ok(false);
     };
     let rows = bands(&here.things);
-    match overflow(&rows, limit) {
+    match overflow_drawn(&here, &rows, limit) {
         Some(first) if first > 0 => Ok(true),
         Some(0) => Ok(split_first_band(doc, page, &here, &rows[0].0, limit)?.is_some()),
         _ => Ok(false),
@@ -599,7 +666,7 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
         return Ok(false);
     };
     let rows = bands(&here.things);
-    let Some(first) = overflow(&rows, limit) else {
+    let Some(first) = overflow_drawn(&here, &rows, limit) else {
         return Ok(false);
     };
     if first == 0 {
@@ -674,6 +741,7 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
     }
     paste_objects(&mut work, next, &copied, [dx, land - top])?;
     remove(&mut work, page, &here, &moved)?;
+    trim_blank_rows(&mut work, page, &here, &rows[..first], limit)?;
     // The rows of the first band that fit above the limit come back.
     pull(&mut work, page, Some((limit - media[1], gap)), None)?;
     *doc = work;
