@@ -192,3 +192,34 @@ fn a_moved_heading_made_bold_keeps_its_empty_rows() {
     typed(&mut s, id, 2, &body, BlockStyle { ranges: r(0..body.len(), Some(false), None), ..Default::default() });
     assert_eq!(texts(&s)[2], body);
 }
+
+/// The baselines of the page's rows, top down, with their text.
+fn baselines(s: &Session, id: DocId) -> Vec<(f64, String)> {
+    let doc = s.get(id).unwrap();
+    let mut rows: Vec<(f64, String)> = doc.text_lines(0).iter().map(|l| (l.baseline()[1], l.text.clone())).collect();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows
+}
+
+/// Two Enters after a paragraph, a heading, one Enter and the paragraph under it: the heading is
+/// one empty row below the paragraph above, and the paragraph right under the heading. The
+/// empty row typed with Enter was taken for the gap the page sets between its paragraphs, and
+/// every paragraph typed after it was set that far apart once more (two rows, then three).
+#[test]
+fn an_empty_row_typed_with_enter_is_no_gap_between_paragraphs() {
+    let (mut s, id) = new_document(REPORT);
+    typed(&mut s, id, 0, &format!("{REPORT}\n"), BlockStyle::default());
+    typed(&mut s, id, 0, &format!("{REPORT}\n\n"), BlockStyle { rows_made: 1, ..Default::default() });
+    typed(&mut s, id, 0, &format!("{REPORT}\n\nProgress"), BlockStyle { rows_made: 2, ..Default::default() });
+    let heading = s.get(id).unwrap().text_blocks(0).len() - 1;
+    typed(&mut s, id, heading, "Progress\n", BlockStyle::default());
+    typed(&mut s, id, heading, "Progress\nDuring the quarter the team finished the module.", BlockStyle { rows_made: 1, ..Default::default() });
+    let rows = baselines(&s, id);
+    let at = |word: &str| rows.iter().position(|r| r.1.contains(word)).unwrap_or_else(|| panic!("{word} in {rows:?}"));
+    let (progress, during) = (at("Progress"), at("During"));
+    let step = rows[0].0 - rows[1].0;
+    let above = rows[progress - 1].0 - rows[progress].0;
+    let under = rows[progress].0 - rows[during].0;
+    assert!((above - 2.0 * step).abs() < 0.5, "the heading is {above} under the paragraph, rows are {step} apart: {rows:?}");
+    assert!((under - step).abs() < 0.5, "the paragraph is {under} under the heading, rows are {step} apart: {rows:?}");
+}

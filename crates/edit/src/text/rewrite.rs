@@ -1691,11 +1691,13 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
-        // Above: its last row to this one's first; below: this one's last row to its first.
+        // Above: its last row to this one's first; below: this one's last row to its first. The
+        // empty rows typed at the end of the upper one (Enter) are rows, not a gap between them.
+        let blank = |upper: &TextBlock| super::editor::end_rows(&upper.reflow_text) * leading;
         let (gap, side) = if b_last > first {
-            (b_last - first - leading, &mut above)
+            (b_last - first - leading - blank(b), &mut above)
         } else if b_first < last {
-            (last - b_first - leading, &mut below)
+            (last - b_first - leading - blank(this), &mut below)
         } else {
             continue;
         };
