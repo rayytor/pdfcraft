@@ -47,7 +47,9 @@ fn neighbour_left(lines: &[TextLine], block: &TextBlock) -> Option<f64> {
         // Quarter-point buckets: equal edges found through different runs still agree.
         *edges.entry((line.rect[0] * 4.0).round() as i64).or_insert(0) += 1;
     }
-    let (best, _) = edges.into_iter().max_by_key(|(_, count)| *count)?;
+    // Of edges as common as each other, the leftmost: the map's order differs from run to run,
+    // and with it whether a title read as centred (the "IRREGULAR VERBS LIST" of a lesson book).
+    let (best, _) = edges.into_iter().max_by_key(|(edge, count)| (*count, std::cmp::Reverse(*edge)))?;
     Some(best as f64 / 4.0)
 }
 

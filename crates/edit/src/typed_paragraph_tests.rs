@@ -489,3 +489,21 @@ fn a_heading_over_a_lone_row_stays_apart_when_the_paragraph_under_them_is_rewrit
     let after: Vec<String> = text_blocks(&doc, 0).unwrap().iter().map(|b| b.reflow_text.clone()).collect();
     assert_eq!(after, [before[0].clone(), before[1].clone(), typed]);
 }
+
+/// The edge the rest of a page's text sits on is the same every time the page is read, when two
+/// edges are as common as each other: the leftmost. Which one came out followed the order of a
+/// hash map, which differs from run to run, and with it whether a title just right of the other
+/// edge read as centred (the "IRREGULAR VERBS LIST" of a lesson book) and was kept centred.
+#[test]
+fn a_title_reads_the_same_each_time_beside_two_edges_as_common_as_each_other() {
+    let doc = page(
+        "BT /F1 12 Tf 268 700 Td (Centred title) Tj ET \
+         BT /F1 10 Tf 12 TL 72 600 Td (left one) Tj T* (left two) Tj T* (left three) Tj ET \
+         BT /F1 10 Tf 12 TL 271 560 Td (right one) Tj T* (right two) Tj T* (right three) Tj ET",
+    );
+    let title = text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "Centred title").unwrap();
+    let first = block_alignment(&doc, 0, title).unwrap();
+    for _ in 0..40 {
+        assert_eq!(block_alignment(&doc, 0, title).unwrap(), first);
+    }
+}
