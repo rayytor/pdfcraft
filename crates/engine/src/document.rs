@@ -112,6 +112,27 @@ pub enum EditNotice {
     /// A paragraph's font lacked letters the edit typed, and another font drew them (see
     /// [`FontNotice`]); one notice per paragraph font and stand-in.
     FontSubstitute(FontNotice),
+    /// The edit pushed text of a page under its visible lower edge (see [`CutOff`]): there it
+    /// shows nowhere, in the window, in print or in the saved file, until it is moved back.
+    CutOff(CutOff),
+}
+
+/// Text rows of `page` (0-based) that an edit of its text pushed under the page's visible lower
+/// edge (its crop box) and that were not there before: `rows` of them, holding `letters`
+/// letters (white space not counted). A caller that does not move such text on to the next page
+/// should say that it was cut off; Undo brings it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CutOff {
+    pub page: usize,
+    pub rows: usize,
+    pub letters: usize,
+}
+
+impl std::fmt::Display for CutOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rows = if self.rows == 1 { "row" } else { "rows" };
+        write!(f, "page {}: {} {rows} of text ({} letters) went under the foot of the page and show nowhere", self.page + 1, self.rows, self.letters)
+    }
 }
 
 /// Letters typed into paragraph `block` of `page` (0-based, as in
@@ -148,6 +169,7 @@ impl std::fmt::Display for EditNotice {
         match self {
             EditNotice::Undrawn(n) => n.fmt(f),
             EditNotice::FontSubstitute(n) => n.fmt(f),
+            EditNotice::CutOff(c) => c.fmt(f),
             EditNotice::BackdropsLeftOff { pages } => {
                 let (which, own) = if pages.len() == 1 { ("page", "its") } else { ("pages", "their") };
                 write!(
@@ -317,6 +339,15 @@ impl Document {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The text the last edit pushed under the foot of its page ([`EditNotice::CutOff`]), or
+    /// `None` when it pushed none there.
+    pub fn cut_off(&self) -> Option<CutOff> {
+        self.edit_notices.iter().find_map(|n| match n {
+            EditNotice::CutOff(c) => Some(*c),
+            _ => None,
+        })
     }
 
     /// How the document opens (Document Properties ▸ Initial View).

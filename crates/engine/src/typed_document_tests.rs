@@ -223,3 +223,25 @@ fn an_empty_row_typed_with_enter_is_no_gap_between_paragraphs() {
     assert!((above - 2.0 * step).abs() < 0.5, "the heading is {above} under the paragraph, rows are {step} apart: {rows:?}");
     assert!((under - step).abs() < 0.5, "the paragraph is {under} under the heading, rows are {step} apart: {rows:?}");
 }
+
+/// Text typed past the foot of the page, where nothing moves it on, is said to be cut off: how
+/// many rows and letters went under the page's lower edge. Text that fits says nothing.
+#[test]
+fn text_pushed_under_the_foot_of_the_page_is_reported_cut_off() {
+    let (mut s, id) = new_document("A short first paragraph.");
+    assert_eq!(s.get(id).unwrap().cut_off(), None);
+    let long: String = (0..60).map(|i| format!("Row number {i} of the long text.\n")).collect();
+    typed(&mut s, id, 0, long.trim_end(), BlockStyle::default());
+    let cut = s.get(id).unwrap().cut_off().expect("rows went under the foot");
+    let lines = s.get(id).unwrap().text_lines(0);
+    let under = lines.iter().filter(|l| (l.rect[1] + l.rect[3]) / 2.0 < 0.0).count();
+    assert!(under > 0);
+    assert_eq!((cut.page, cut.rows), (0, under), "{cut:?}");
+    let letters: usize =
+        lines.iter().filter(|l| (l.rect[1] + l.rect[3]) / 2.0 < 0.0).map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count()).sum();
+    assert_eq!(cut.letters, letters);
+    // A letter typed in the first row (a paragraph of its own: each line was sent as one) cuts
+    // off nothing more.
+    typed(&mut s, id, 0, "XRow number 0 of the long text.", BlockStyle::default());
+    assert_eq!(s.get(id).unwrap().cut_off(), None);
+}

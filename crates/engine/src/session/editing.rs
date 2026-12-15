@@ -957,6 +957,42 @@ pub(super) fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: b
     }
 }
 
+/// The text rows of upright page `page` whose middle lies under the page's visible lower edge
+/// in `next` and not in `prev` (compared by their text), with their letters.
+fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize) -> Option<crate::CutOff> {
+    let below = |doc: &pdfcraft_cos::Document| -> Option<Vec<String>> {
+        let p = pdfcraft_model::page(doc, page)?;
+        if p.rotation(doc).rem_euclid(360) != 0 {
+            return None;
+        }
+        let foot = p.crop(doc)[1];
+        let lines = pdfcraft_edit::text::text_lines(doc, page).ok()?;
+        Some(
+            lines
+                .into_iter()
+                .filter(|l| (l.rect[1] + l.rect[3]) / 2.0 < foot && l.text.chars().any(|c| !c.is_whitespace()))
+                .map(|l| l.text)
+                .collect(),
+        )
+    };
+    let now = below(next)?;
+    if now.is_empty() {
+        return None;
+    }
+    let mut before = below(prev).unwrap_or_default();
+    let mut cut = Vec::new();
+    for row in now {
+        match before.iter().position(|b| *b == row) {
+            Some(i) => {
+                before.swap_remove(i);
+            }
+            None => cut.push(row),
+        }
+    }
+    let letters = cut.iter().map(|r| r.chars().filter(|c| !c.is_whitespace()).count()).sum();
+    (!cut.is_empty()).then_some(crate::CutOff { page, rows: cut.len(), letters })
+}
+
 /// What `edit`, taking `prev` to `next`, wants said: never silent (AGENTS.md §4).
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
@@ -965,6 +1001,12 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
     } else {
         Vec::new()
     };
+    // Text a text edit pushed under the foot of its page, where it shows nowhere.
+    if let Edit::EditTextBlock { page, .. } | Edit::CreateTextBlock { page, .. } = edit
+        && let Some(cut) = guard(|| cut_off(prev, next, *page)).ok().flatten()
+    {
+        notices.push(EditNotice::CutOff(cut));
+    }
     // Pages whose own white backdrop Remove background couldn't turn back on.
     if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background } | Edit::RemoveMarksOnPages { kind: MarkKind::Background, .. }) {
         let pages = guard(|| pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
