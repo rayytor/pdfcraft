@@ -555,3 +555,26 @@ fn rows_made_bold_stay_one_paragraph_with_the_rows_kept_after_them() {
     assert_eq!(texts.len(), 2, "{texts:?}");
     assert_eq!(blocks[0].rows.len(), 4, "{texts:?}");
 }
+
+/// A line end typed into a paragraph whose rows each end well short of its edge (a narrow table
+/// cell: every row break is a break the reader keeps) splits it in two there, and only there: the
+/// paragraph's other row breaks stay breaks inside the two. Every row became a paragraph of its
+/// own, and Dokuman, which typed on into the paragraph by its number, wrote the rest of the cell a
+/// second time over them.
+#[test]
+fn a_line_end_typed_in_a_cell_of_short_rows_splits_it_only_there() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 200 700 Td (Practising,) Tj T* (producing, and) Tj T* (reconstructing) Tj T* (a text about) Tj T* \
+         (two families) Tj T* (by comparing) Tj T* (their jobs.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    assert_eq!(blocks[0].reflow_text.matches('\n').count(), 6, "{:?}", blocks[0].reflow_text);
+    let text = blocks[0].reflow_text.replace("a text about", "a text aboutxyz\n");
+    let style = BlockStyle { paragraphs: true, list_item: true, push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 0, Some(&text), &style).unwrap();
+    let texts: Vec<String> = text_blocks(&doc, 0).unwrap().iter().map(|b| b.editor_text.trim().to_owned()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].starts_with("Practising,") && texts[0].ends_with("aboutxyz"), "{texts:?}");
+    assert!(texts[1].starts_with("two families") && texts[1].ends_with("their jobs."), "{texts:?}");
+}

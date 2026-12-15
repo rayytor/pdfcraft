@@ -24,6 +24,8 @@
 //! `Draft::ranges` builds them: a property is sent only for the letters whose source look
 //! differs from the one asked for (bold on an already bold word sends nothing).
 //!
+//! With `PARAGRAPHS=1` in the environment the line ends the edit adds end paragraphs, as a line end
+//! typed in Dokuman does (`paragraphs` and `list_item`).
 //! `--typed` types the change one character at a time as Dokuman does on each key press: undo
 //! the previous draft, apply the next. Without it the final text is applied once.
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
@@ -139,8 +141,13 @@ fn run() -> Result<(), String> {
             }
             // The drafts the key presses produce, the last one being the target.
             let drafts: Vec<String> = if typed { typing(&original, &target) } else { vec![target.clone()] };
+            // With PARAGRAPHS set, the line ends typed end paragraphs, as Dokuman sends a typed
+            // line end (`paragraphs` and `list_item`).
+            let paragraphs = std::env::var_os("PARAGRAPHS").is_some();
             let style = |draft: &str| BlockStyle {
                 push_below: true,
+                paragraphs,
+                list_item: paragraphs,
                 ranges: if draft == target { ranges.clone() } else { Vec::new() },
                 ..Default::default()
             };

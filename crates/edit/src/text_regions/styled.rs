@@ -3236,14 +3236,37 @@ fn push_blank_rows(block_ops: &mut Vec<Op>, count: usize, hang: bool, gap: f64) 
 /// For each row break of `draft` (a CRLF is one), whether it is a line break inside a paragraph
 /// rather than the end of one: a U+2028, or a newline the paragraph already had where a rewrite
 /// kept a break on purpose (`/PCHard`: a line break typed before is read back so).
-fn line_separated(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<bool> {
+fn line_separated(block: &TextBlock, draft: &str) -> Vec<bool> {
     let (map, _, _) = draft_origins(block, draft);
     let editor: Vec<char> = block.editor_text.chars().collect();
-    // Whether the row after the editor text's newline at `at` starts after a kept break.
-    let kept = |at: usize| {
-        let row = editor.iter().take(at).filter(|c| **c == '\n').count() + 1;
-        block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).is_some_and(|l| l.hard_break)
+    // The rows the page reads as one paragraph are one: a row break the paragraph had, among
+    // its rows with letters, stays a break inside it, whatever ended the row (a wrap the reader
+    // could not rejoin, a short row of a narrow table cell, a line break typed before). Only the
+    // line ends typed now end a paragraph. Each row of a table cell's paragraph (rows that end
+    // well short of the cell's edge) became a paragraph of its own when Enter was typed in the
+    // cell: the window kept typing into the paragraph by its number, which was now only the
+    // cell's first row, and the next key wrote the cell's text a second time over the rest.
+    // An empty row the paragraph ends with (Enter pressed after its last row) is no row of it:
+    // a row typed after it is a paragraph of its own.
+    let last_letter = editor.iter().rposition(|c| !c.is_whitespace()).unwrap_or(0);
+    // A wrap the reader rejoins (a space in the reflow text) is no break: a line end typed there
+    // ends the paragraph. Only a row break the reflow text keeps is the paragraph's own.
+    let kept: std::collections::HashSet<usize> = {
+        // The editor text's newlines (by character) that the reflow text keeps.
+        let char_of: std::collections::HashMap<usize, usize> =
+            block.editor_text.char_indices().enumerate().filter(|(_, (_, c))| *c == '\n').map(|(i, (byte, _))| (byte, i)).collect();
+        if block.reflow_origin.is_empty() {
+            if block.reflow_text == block.editor_text { char_of.values().copied().collect() } else { Default::default() }
+        } else {
+            block
+                .reflow_text
+                .char_indices()
+                .filter(|(_, c)| *c == '\n')
+                .filter_map(|(at, _)| block.reflow_origin.get(at).copied().flatten().and_then(|byte| char_of.get(&byte).copied()))
+                .collect()
+        }
     };
+    let kept_in_reflow = |e: usize| kept.contains(&e);
     let mut chars = draft.chars().enumerate().peekable();
     let mut breaks = Vec::new();
     while let Some((j, c)) = chars.next() {
@@ -3251,7 +3274,8 @@ fn line_separated(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<boo
             continue;
         }
         if row_break(c) {
-            let had = c == '\n' && map.get(j).copied().flatten().is_some_and(|e| editor.get(e) == Some(&'\n') && kept(e));
+            let had =
+                c == '\n' && map.get(j).copied().flatten().is_some_and(|e| editor.get(e) == Some(&'\n') && e < last_letter && kept_in_reflow(e));
             breaks.push(c == '\u{2028}' || had);
         }
     }
@@ -4033,7 +4057,7 @@ pub(crate) fn rewrite_styled_block(
     // processor, or one typed so before) rather than a line end: among paragraphs such a line goes
     // on the next row at the paragraph's own pitch, without a paragraph's indent, gap or `/P` of
     // its own.
-    let in_line = line_separated(block, lines, draft);
+    let in_line = line_separated(block, draft);
     let continues = |line: usize| line.checked_sub(1).and_then(|l| in_line.get(l)).copied().unwrap_or(false);
     // A list item (Dokuman): a line of the draft that opens with a bullet or a number hangs, unless
     // the source's rows hang already (they keep their own starts): its first row starts at the
