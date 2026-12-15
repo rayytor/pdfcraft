@@ -89,3 +89,66 @@ fn a_paragraph_with_a_bold_phrase_is_justified() {
     let doc = s.get(id).unwrap();
     assert!(doc.text_blocks(0)[0].text.starts_with("The quarterly report"), "{:?}", doc.text_blocks(0)[0].text);
 }
+
+/// The rows of the page, top down: (baseline, top of the letters, bottom of the letters, size).
+fn rows(s: &Session, id: DocId) -> Vec<(f64, f64, f64, f64)> {
+    let doc = s.get(id).unwrap();
+    let mut rows: Vec<(f64, f64, f64, f64)> = doc.text_lines(0).iter().map(|l| (l.baseline()[1], l.rect[3], l.rect[1], l.size)).collect();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rows
+}
+
+/// Three rows typed with Enter between them, then the middle one selected and made 24 pt (as the
+/// window sends it): it moves down rather than up into the row above, and the row below moves
+/// down to make room for it.
+#[test]
+fn a_row_made_larger_pushes_the_rows_apart() {
+    let (mut s, id) = new_document("First row of text");
+    for (block, text, rows_made) in [
+        (0, "First row of text\n", 0),
+        (0, "First row of text\nSecond row Big", 1),
+        (1, "Second row Big\n", 0),
+        (1, "Second row Big\nThird row of text", 1),
+    ] {
+        typed(&mut s, id, block, text, BlockStyle { rows_made, ..Default::default() });
+    }
+    let before = rows(&s, id);
+    assert_eq!(before.len(), 3, "{before:?}");
+    let big = RangeStyle { range: 0..14, size: Some(24.0), ..Default::default() };
+    typed(&mut s, id, 1, "Second row Big", BlockStyle { ranges: vec![big], ..Default::default() });
+    let after = rows(&s, id);
+    assert_eq!(after.len(), 3, "{after:?}");
+    // The first row stays; the large row's capitals start below its descenders, and the third
+    // row's capitals below the large row's descenders.
+    assert!((after[0].0 - before[0].0).abs() < 0.01, "{before:?} -> {after:?}");
+    let descent = |r: (f64, f64, f64, f64)| r.0 - 0.2 * r.3;
+    let capitals = |r: (f64, f64, f64, f64)| r.0 + 0.7 * r.3;
+    assert!(capitals(after[1]) < descent(after[0]), "the large row reaches into the one above: {after:?}");
+    assert!(capitals(after[2]) < descent(after[1]), "the row below runs into the large row: {after:?}");
+}
+
+/// The row under a row made larger keeps the room under the larger letters' descenders: its
+/// capitals stay as far below them as a row's are below a row of its own size.
+#[test]
+fn the_row_under_a_larger_row_is_as_far_from_its_descenders_as_from_a_row_of_its_size() {
+    let (mut s, id) = new_document("First row of text");
+    for (block, text, rows_made) in [
+        (0, "First row of text\n", 0),
+        (0, "First row of text\nSecond row Big", 1),
+        (1, "Second row Big\n", 0),
+        (1, "Second row Big\nThird row of text", 1),
+    ] {
+        typed(&mut s, id, block, text, BlockStyle { rows_made, ..Default::default() });
+    }
+    let before = rows(&s, id);
+    let clear = |upper: (f64, f64, f64, f64), lower: (f64, f64, f64, f64)| (upper.0 - 0.2 * upper.3) - (lower.0 + 0.7 * lower.3);
+    let room = clear(before[0], before[1]);
+    let big = RangeStyle { range: 0..14, size: Some(24.0), ..Default::default() };
+    typed(&mut s, id, 1, "Second row Big", BlockStyle { ranges: vec![big], ..Default::default() });
+    let after = rows(&s, id);
+    assert!(
+        clear(after[1], after[2]) >= room - 0.1,
+        "{room} of room between 12 pt rows, {} under the large one: {after:?}",
+        clear(after[1], after[2])
+    );
+}

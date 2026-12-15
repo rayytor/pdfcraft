@@ -1293,6 +1293,19 @@ fn row_sizes(rows: &StyledRows, lines: &[TextLine]) -> Vec<f64> {
     rows.iter().map(|row| row.iter().filter_map(|c| lines.get(c.1)).map(|l| l.size).fold(0.0, f64::max)).collect()
 }
 
+/// The depth of a row's descenders, in ems.
+const BELOW: f64 = 0.2;
+/// The height of a row's capitals, in ems.
+const ABOVE: f64 = 0.9;
+
+/// How far down the first row's baseline goes when its letters are made `new` points high where
+/// they were `old` (negative: up). Its capitals' top stays where it was, as a word processor keeps
+/// a paragraph's top and lets a larger font take room below it: the rows above are not run into
+/// (a row made 24 pt under a 12 pt one overlapped it), and what lies below moves down by as much.
+fn first_row_drop(old: f64, new: f64) -> f64 {
+    if old > 0.1 && new > 0.1 && (new - old).abs() > 0.01 { ABOVE * (new - old) } else { 0.0 }
+}
+
 /// How many times the source's leading the step from row `row` to the one below is. Between rows
 /// made equally larger it is as many times larger. Between rows of different sizes it is as large
 /// as the larger letters need, the room below the upper row's baseline and above the lower one's,
@@ -1305,9 +1318,6 @@ fn step_growth(growths: &[f64], sizes: &[f64], leading: f64, row: usize) -> f64 
         return here;
     }
     let (upper, lower) = (sizes.get(row).copied().unwrap_or(0.0), sizes.get(row + 1).copied().unwrap_or(0.0));
-    // The depth of a row's descenders and the height of its capitals, in ems.
-    const BELOW: f64 = 0.2;
-    const ABOVE: f64 = 0.9;
     let needed = if leading > 0.1 { (BELOW * upper + ABOVE * lower) / leading } else { 0.0 };
     here.min(below).max(needed)
 }
@@ -4086,6 +4096,15 @@ pub(crate) fn rewrite_styled_block(
     }
     let raised = raised_lines(block, lines);
     let mut baseline = block.rows.first().and_then(|r| main_line(r, lines)).unwrap_or(first).origin.baseline;
+    // A first row made larger or smaller keeps its top: its baseline moves by the change.
+    let old_first = block.rows.first().into_iter().flatten().filter_map(|i| lines.get(*i)).map(|l| l.size).fold(0.0, f64::max);
+    let new_first = rows
+        .first()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| lines.get(c.1).map(|l| overrides.get(&c.1).and_then(|r| r.size).or(style.size).unwrap_or(l.size)))
+        .fold(0.0, f64::max);
+    baseline -= first_row_drop(old_first, new_first);
     for (row_index, row) in rows.iter().enumerate() {
         let anchor = block.rows.get(row_index).and_then(|r| r.first()).and_then(|i| lines.get(*i));
         if style.line_spacing.is_none()

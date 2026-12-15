@@ -19,6 +19,8 @@ pub struct TextEditorFont {
 /// Reserved document-font choice for explicitly replacing text with the bundled Thai face.
 /// This is a selector, never a font resource written into a PDF.
 const BUILTIN_THAI_FONT: &str = "builtin:thai";
+/// How deep a row's descenders reach below its baseline, in ems.
+const DESCENT: f64 = 0.2;
 
 pub(super) fn builtin_thai_choice(fonts: &Dict) -> String {
     let mut choice = BUILTIN_THAI_FONT.to_owned();
@@ -190,6 +192,8 @@ pub(crate) fn layout_draft_kept(
     let mut lowest: Option<f64> = None;
     // The draft's rows, by their baselines and the leading each was written with.
     let mut rows: Vec<(f64, f64)> = Vec::new();
+    // Each written row's baseline and size, for the depth of the lowest one's descenders.
+    let mut sized: Vec<(f64, f64)> = Vec::new();
     for line in text_lines(&draft, page)? {
         if let Some(rects) = untouched.get_mut(&key(&line))
             && let Some(at) = rects.iter().position(|(r, size, color)| {
@@ -215,6 +219,7 @@ pub(crate) fn layout_draft_kept(
         if !line.text.trim().is_empty() {
             lowest = Some(lowest.map_or(line.baseline()[1], |b: f64| b.min(line.baseline()[1])));
             rows.push((line.baseline()[1], line.wrap_leading()));
+            sized.push((line.baseline()[1], line.size));
         }
     }
     // Empty rows typed at the end (Enter pressed after the last word) are drawn as nothing, but
@@ -235,6 +240,19 @@ pub(crate) fn layout_draft_kept(
     }
     let source_lowest =
         source.lines.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty()).map(|l| l.baseline()[1]).reduce(f64::min);
+    // A lowest row made larger reaches lower by the depth its larger descenders add (smaller: less
+    // low), which what lies below makes room for (or takes back) as for a row's move.
+    let size_at = |rows: &mut dyn Iterator<Item = (f64, f64)>, baseline: Option<f64>| {
+        baseline.map_or(0.0, |b| rows.filter(|(at, _)| (at - b).abs() < 0.01).map(|(_, size)| size).fold(0.0, f64::max))
+    };
+    let old_size = size_at(
+        &mut source.lines.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty()).map(|l| (l.baseline()[1], l.size)),
+        source_lowest,
+    );
+    let new_size = size_at(&mut sized.iter().copied(), lowest);
+    if old_size > 0.1 && new_size > 0.1 && empty_rows == 0.0 {
+        lowest = lowest.map(|low| low - DESCENT * (new_size - old_size));
+    }
     let upright = source.rotation.abs() < 0.01;
     let overflow = rect
         .is_some_and(|r| r[0] < source.rect[0] - 0.5 || r[1] < source.rect[1] - 0.5 || r[2] > source.rect[2] + 0.5 || r[3] > source.rect[3] + 0.5);
