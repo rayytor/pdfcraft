@@ -2,7 +2,7 @@ use super::super::TextScript;
 use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_script, rule_ops, rules_with};
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
-use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left};
+use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
     Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
@@ -2811,7 +2811,9 @@ fn exact_run(
 }
 
 /// The widths of the markers of a list item's lines (see [`hang_widths`]); none when the paragraph
-/// is no list item, flows around pictures, or hangs already.
+/// is no list item, flows around pictures, or hangs already. A paragraph whose source drew its
+/// wrapped rows with a tab to a hanging indent ([`tab_hang`], a dialogue's turns) hangs there each
+/// line that has a tab (its speaker's name and the tab after it); its others start at the edge.
 fn item_hangs(
     style: &BlockStyle,
     free: bool,
@@ -2820,7 +2822,13 @@ fn item_hangs(
     chars: &[StyledChar],
     measure: &impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<Vec<Option<f64>>, EditError> {
-    if style.list_item && free && !hangs_already(block, lines) { hang_widths(chars, measure) } else { Ok(Vec::new()) }
+    if !free {
+        return Ok(Vec::new());
+    }
+    if let Some(hang) = tab_hang(block, lines) {
+        return Ok(chars.split(|c| c.0 == '\n').map(|line| line.iter().any(|c| c.0 == '\t').then_some(hang)).collect());
+    }
+    if style.list_item && !hangs_already(block, lines) { hang_widths(chars, measure) } else { Ok(Vec::new()) }
 }
 
 /// How far in a row of a list item's line starts when its first row is at the left edge: not at

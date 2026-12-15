@@ -638,6 +638,20 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             if first.soft_break && first.scope.is_some() && last.is_some_and(|l| l.scope == first.scope && same_plane(l, first)) {
                 return true;
             }
+            // So does a row a rewrite began with a line end (`/PCHard`) inside the paragraph it
+            // marked as one, when the row before is one a wrap began that hung under the text of
+            // its line ([`tab_hang`]) and this one opens the next line, a name and a tab, at the
+            // paragraph's edge, left of it (a dialogue's next turn).
+            let hung_before = prev_row.first().and_then(|i| lines.get(*i)).is_some_and(|l| l.soft_break);
+            if first.hard_break
+                && hung_before
+                && first.text.contains('\t')
+                && first.scope.is_some()
+                && last.is_some_and(|l| l.scope == first.scope && same_plane(l, first))
+                && frame[0] < pr[0] - first.size.max(1.0) * 0.5
+            {
+                return true;
+            }
             let gap = prev.frame_origin().1 - first.frame_origin().1;
             let tol = prev.size.max(first.size).max(1.0);
             // The block opens with a list marker and this row sits further right: the item's text
@@ -825,9 +839,35 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// file written elsewhere wraps a body line.
 /// `limits` gives, by row, the left edge of what stands beside it ([`row_limits`]; empty: none).
 fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> String {
+    reflow_rows(block, lines, limits).0
+}
+
+/// How far in the rows a wrap began start when the source drew them with a tab to a hanging
+/// indent: a dialogue's turns, "Lata:⇥Hi, Eric. …", each wrapped row of which opens with a tab
+/// that takes it under the text after the speaker's name. `None` when no wrapped row opens with
+/// a tab, or those that do start at different places.
+pub(crate) fn tab_hang(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    let (_, soft) = reflow_rows(block, lines, &[]);
+    let mut hangs = block.rows.iter().zip(&soft).skip(1).filter(|(_, soft)| **soft).filter_map(|(row, _)| {
+        let first = row.first().and_then(|i| lines.get(*i))?;
+        first.text.trim_start_matches(' ').starts_with('\t').then(|| tab_led_left(row, lines)).flatten()
+    });
+    let hang = hangs.next()? - block.rect[0];
+    (hang > 0.5 && hangs.all(|left| (left - block.rect[0] - hang).abs() < 1.0)).then_some(hang)
+}
+
+/// Where the letters of a row that opens with tabs start: its first word's ink.
+fn tab_led_left(row: &[usize], lines: &[TextLine]) -> Option<f64> {
+    row.iter().filter_map(|i| lines.get(*i)).find_map(|line| line.ink.first().map(|word| word[0]))
+}
+
+/// [`reflow_text`], and for each row whether a wrap began it (it goes on the line of the row
+/// before it).
+fn reflow_rows(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> (String, Vec<bool>) {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
+    let mut soft = vec![false; parts.len()];
     if parts.len() != block.rows.len() {
-        return block.editor_text.clone();
+        return (block.editor_text.clone(), soft);
     }
     // Lines of verse (and a caption's or an address's lines): (nearly) every row opens with a
     // capital, in a paragraph that is not justified. Those rows end where the poet ended them,
@@ -850,6 +890,7 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
                 true => break_gap(block, lines, index, beside, false),
                 false => break_gap(block, lines, index, beside, true),
             };
+            let hyphenated = gap.is_some() && out.ends_with('-');
             match gap {
                 Some(_) if out.ends_with('-') => {
                     out.pop();
@@ -871,13 +912,27 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) ->
             // The spaces a wrapped row opens with set its indent, not a word gap: the rejoined
             // text has the one gap of the wrap (and a rewrite starts the row where its letters do).
             if !out.ends_with('\n') {
-                out.push_str(part.trim_start_matches(' '));
+                if let Some(flag) = soft.get_mut(index) {
+                    *flag = true;
+                }
+                // So do the tabs a wrapped row opens with, and those the row before ends in: they
+                // take the row to a hanging indent ([`tab_hang`]), which the rewrite sets itself.
+                let rest = part.trim_start_matches(' ');
+                if rest.starts_with('\t') {
+                    out.truncate(out.trim_end_matches([' ', '\t']).len());
+                    if !hyphenated {
+                        out.push_str(&" ".repeat(gap.unwrap_or(1).max(1)));
+                    }
+                    out.push_str(rest.trim_start_matches([' ', '\t']));
+                    continue;
+                }
+                out.push_str(rest);
                 continue;
             }
         }
         out.push_str(part);
     }
-    out
+    (out, soft)
 }
 
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`

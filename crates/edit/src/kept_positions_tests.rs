@@ -640,3 +640,37 @@ fn a_subscript_set_a_hair_back_under_its_letter_is_on_the_letters_row() {
         assert_eq!(blocks[0].editor_text, "the force Fnet = m a is the law\nand then it stops there.", "{start}");
     }
 }
+
+/// A dialogue drawn as one paragraph: each turn opens with the speaker's name and a tab, and the
+/// rows a wrap began open with a tab that takes them under the turn's text (a lesson book's
+/// "Lata:⇥Hi, Eric. …", whose next row is "⇥programme tonight …"). The tabs at a wrap are no part
+/// of the text, and a word typed into a turn leaves its wrapped rows under its text, not at the
+/// paragraph's edge, and the next turn at the edge, all one paragraph still.
+#[test]
+fn a_dialogue_whose_wrapped_rows_open_with_a_tab_keeps_them_under_the_text() {
+    // Code 9 is a tab 15 pt wide, the rest of the font half an em; the turns' text starts at 102.
+    let content = "BT /T1 10 Tf 1 0 0 1 72 700 Tm (Lata:\\tHi Eric, guess what, I am going to be on the radio show) Tj \
+                   1 0 0 1 72 688 Tm (\\t) Tj 1 0 0 1 102 688 Tm (tonight to talk about it.) Tj \
+                   1 0 0 1 72 676 Tm (Eric:\\tWow, so proud of you!) Tj ET";
+    let widths = std::iter::once("1500").chain(std::iter::repeat_n("500", 113)).collect::<Vec<_>>().join(" ");
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <00> <FF> endcodespacerange \
+                2 beginbfrange <09> <09> <0009> <20> <7A> <0020> endbfrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let font = format!("/FirstChar 9 /LastChar 122 /Widths [{widths}] /Encoding /WinAnsiEncoding /ToUnicode 6 0 R");
+    let mut doc = build(content, &font, "", vec![format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())]);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let block = &blocks[0];
+    assert_eq!(
+        block.reflow_text,
+        "Lata:\tHi Eric, guess what, I am going to be on the radio show tonight to talk about it.\nEric:\tWow, so proud of you!"
+    );
+    let draft = block.reflow_text.replacen("guess what", "guess what now", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { push_below: true, list_item: true, ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.iter().map(|b| b.reflow_text.as_str()).collect::<Vec<_>>(), [draft.as_str()]);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let starts: Vec<f64> = blocks[0].rows.iter().map(|row| lines[row[0]].rect[0]).collect();
+    assert_eq!(starts.len(), 3, "{lines:?}");
+    assert!((starts[1] - 102.0).abs() < 0.5 && starts[2] == 72.0, "{starts:?}");
+}
