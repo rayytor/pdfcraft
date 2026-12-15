@@ -413,3 +413,58 @@ fn a_link_drawn_after_the_paragraph_reads_in_the_gap_its_row_leaves() {
     assert_eq!(blocks.len(), 2, "{texts:?}");
     assert!(texts[0].contains("Documents (https://xyz.org) in effect on the date"), "{texts:?}");
 }
+
+/// A page tagged as a court opinion is: a paragraph's rows in `/P` sequences, the hyphen of a
+/// word split at a row's end in a `/HyphenSpan` of its own, and the structure tree saying that
+/// they are all one paragraph.
+fn tagged_page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /StructParents 0 >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /StructTreeRoot /K [7 0 R 8 0 R 9 0 R] /ParentTree << /Nums [0 [7 0 R 8 0 R 8 0 R 8 0 R 9 0 R]] >> >>".into(),
+        "<< /Type /StructElem /S /H1 /P 6 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [1 2 3] >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 4 >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// On a tagged page, a rewrite of a paragraph's last rows (a word in another colour in it: the
+/// rewrite marks what it writes as a paragraph) is part of the tagged paragraph, and the paragraph
+/// stays one with the rows the rewrite kept. It was read as two, cut at the hyphen of the last
+/// row kept, and the window lost the caret after a letter typed in a paragraph of a court opinion
+/// (`05` page 21).
+#[test]
+fn rows_rewritten_inside_a_tagged_paragraph_stay_one_paragraph_with_the_rows_kept() {
+    let mut doc = tagged_page(
+        "/P <</MCID 0>> BDC BT /F1 14 Tf 72 730 Td (A heading) Tj EMC /P <</MCID 1>> BDC /F1 10 Tf 12 TL 0 -30 Td \
+         (The first row of a tagged paragraph has a word in ) Tj 1 0 0 rg (red) Tj 0 0 0 rg ( and goes on to the) Tj \
+         T* (line's end, and the second row of it ends in a word split at the hyphen: in) Tj EMC /HyphenSpan <</MCID 2>> BDC (-) Tj EMC \
+         /P <</MCID 3>> BDC T* (dependent of the next row, which goes on to the end of the) Tj T* (paragraph in its fourth and last row.) Tj EMC \
+         /P <</MCID 4>> BDC 0 -30 Td (Another paragraph.) Tj EMC ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    let typed = blocks[1].reflow_text.replace("fourth and last row.", "fourth and very last row.");
+    rewrite_block(&mut doc, 0, 1, Some(&typed), &BlockStyle::default()).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert_eq!(texts[1], typed);
+}

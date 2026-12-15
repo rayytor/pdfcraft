@@ -3039,7 +3039,15 @@ fn shared_scope(block: &TextBlock, lines: &[TextLine]) -> Option<usize> {
 /// A neighbour in the same text object has no `BT` of its own. Closing after the shared `ET`
 /// would take that neighbour into the marker. The marker then opens after `BT` and closes
 /// before the neighbour's text, so `BT` and `ET` stay matched.
+///
+/// No marker is written where it would not nest with the page's own marked-content sequences
+/// (see [`marked_balanced`]).
 fn paragraph_marker(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option<(usize, Option<usize>, usize)> {
+    marker_place(block, lines, ops).filter(|(open, _, close)| marked_balanced(ops, *open, *close))
+}
+
+/// [`paragraph_marker`]'s place, before the check that it nests.
+fn marker_place(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option<(usize, Option<usize>, usize)> {
     let (start, next) = paragraph_span(block, lines)?;
     if let Some(region) = shared_scope(block, lines)
         && let Some(at) = next
@@ -3089,6 +3097,26 @@ fn paragraph_marker(block: &TextBlock, lines: &[TextLine], ops: &[Op]) -> Option
     // `None` is the next-line index: the close is after this paragraph's `ET`, not at the
     // following line's `BT`.
     Some((start, None, after_text))
+}
+
+/// Whether the operators from `open` up to `close` open and close their marked-content sequences
+/// among themselves: a marker around them then nests as the page's own do. One opened inside a
+/// sequence the page tagged (a paragraph's rows in `/P <</MCID 2>>`, the hyphen of its split word
+/// in a `/HyphenSpan` of its own, its next rows in `/P <</MCID 4>>`) would be closed by the page's
+/// `EMC` of that sequence, and leave the sequence open over the rest of the paragraph.
+fn marked_balanced(ops: &[Op], open: usize, close: usize) -> bool {
+    let mut depth = 0usize;
+    for op in ops.iter().take(close).skip(open) {
+        match op.op.as_slice() {
+            b"BMC" | b"BDC" => depth += 1,
+            b"EMC" => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 struct RewriteAnchor<'a> {
