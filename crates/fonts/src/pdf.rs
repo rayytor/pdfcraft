@@ -1814,6 +1814,23 @@ fn glyph_component(part: &str) -> Option<String> {
     u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(String::from)
 }
 
+/// WinAnsiEncoding's unused codes above 0x20 (0x7F, 0x81, 0x8D, 0x8F, 0x90, 0x9D) draw the
+/// `bullet` glyph (ISO 32000 Annex D, note 6), and PDFium and Poppler draw and read them so; those
+/// of them the font gives a width read as `•`. A Word file's list (test file 09) set its bullets
+/// at 0x81: the reader read nothing there, a list item's row opened with a gap, and a rewrite of
+/// the item wrote no bullet. Writing a bullet still takes 0x95: these codes are kept as variants.
+fn win_ansi_unused_bullets(doc: &Document, font: &Dict, out: &mut Unicode) {
+    let first = font.get(b"FirstChar").and_then(|x| doc.resolve(x).as_f64()).unwrap_or(0.0) as i64;
+    let Some(widths) = font.get(b"Widths").and_then(|x| doc.resolve(x).as_array().cloned()) else { return };
+    for code in [0x7Fu32, 0x81, 0x8D, 0x8F, 0x90, 0x9D] {
+        let width = usize::try_from(i64::from(code) - first).ok().and_then(|i| widths.get(i)).and_then(|w| doc.resolve(w).as_f64());
+        if width.is_some_and(|w| w > 0.0) && !out.encoding.contains_key(&code) {
+            out.encoding.insert(code, "\u{2022}".to_string());
+            out.variants.insert(code);
+        }
+    }
+}
+
 /// [`glyph_text`] for names that stand for exactly one character.
 pub fn glyph_unicode(name: &str) -> Option<char> {
     let mut chars = glyph_text(name)?.chars().collect::<Vec<_>>().into_iter();
@@ -2003,6 +2020,9 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             if let Some(c) = char::from_u32(*u).filter(|_| *u != 0) {
                 out.encoding.insert(code as u32, c.to_string());
             }
+        }
+        if base_name.as_deref() == Some(b"WinAnsiEncoding") {
+            win_ansi_unused_bullets(doc, font, &mut out);
         }
         // A font named as Symbol or ZapfDingbats keeps reporting nothing: its names may be as
         // un-Latin as its codes (WordPerfect's WPTypographicSymbols calls its apostrophe `equal`).
@@ -2458,6 +2478,34 @@ mod encoding_tests {
         let m = Metrics::from_dict(&doc, &font);
         assert_eq!(m.decode(b"jhi"), "|\u{27E8}\u{27E9}");
         assert_eq!(m.encode("\u{27E9}"), Some(vec![105]));
+    }
+
+    /// WinAnsi's unused codes with a width read as the bullet they draw, and a bullet is still
+    /// written with 0x95: Word set test file 09's list bullets at 0x81, read as nothing.
+    #[test]
+    fn win_ansi_unused_codes_read_as_bullets() {
+        let mut doc = Document::new_empty();
+        let mut widths = vec![Object::Int(500); 0x9E - 0x20];
+        widths[0x8D - 0x20] = Object::Int(0);
+        let font: Dict = [
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Times-Roman")),
+            (b"FirstChar".to_vec(), Object::Int(0x20)),
+            (b"LastChar".to_vec(), Object::Int(0x9D)),
+            (b"Widths".to_vec(), Object::Array(widths)),
+            (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+        ]
+        .into_iter()
+        .collect();
+        let font = doc.add(font);
+        let font = doc.resolve(&Object::Ref(font)).as_dict().cloned().unwrap();
+        let m = Metrics::from_dict(&doc, &font);
+        assert_eq!(m.decode(&[0x81, 0x20, 0x41]), "\u{2022} A");
+        assert_eq!(m.decode(&[0x95]), "\u{2022}");
+        // No width, no glyph: nothing is read there.
+        assert_eq!(m.decode(&[0x8D]), "");
+        assert_eq!(m.encode("\u{2022}"), Some(vec![0x95]));
     }
 
     #[test]
