@@ -156,6 +156,31 @@ fn run() -> Result<(), String> {
                 applied = true;
             }
             eprintln!("{} apply(s) in {:.2?}", drafts.len(), started.elapsed());
+            // With FLOW set, what overflows moves on page by page as Dokuman's window moves it
+            // (`push_on`), a page added after the last one when that one overflows.
+            if std::env::var_os("FLOW").is_some() {
+                let mut p = page;
+                loop {
+                    let d = session.get(id).ok_or("gone")?;
+                    let last = p + 1 >= d.page_boxes().len();
+                    if last && !d.page_overflows(p) {
+                        break;
+                    }
+                    let edit = if last { Edit::PushToNextPageAuto { page: p } } else { Edit::PushToNextPage { page: p } };
+                    match session.apply(id, edit) {
+                        Ok(_) => eprintln!("flow: page {} moved on", p + 1),
+                        Err(e) => {
+                            eprintln!("flow: page {}: {e}", p + 1);
+                            break;
+                        }
+                    }
+                    p += 1;
+                    if std::env::var_os("FLOW_SAVE").is_some() {
+                        let bytes = session.save_bytes(id).map_err(|e| e.to_string())?;
+                        std::fs::write(format!("{out}.{p}.pdf"), bytes.as_slice()).map_err(|e| format!("{out}: {e}"))?;
+                    }
+                }
+            }
             // What the last apply said about fonts (Document::font_substitutes).
             for notice in session.get(id).ok_or("gone")?.font_substitutes() {
                 println!("font: {notice:?}");
@@ -305,6 +330,15 @@ fn change(text: &str, op: &str) -> Result<String, String> {
     }
     if let Some(rest) = op.strip_prefix("after=") {
         let (word, add) = rest.split_once('=').ok_or("after=WORD=TEXT")?;
+        // `@FILE` stands for the text of FILE (a long paste).
+        let read;
+        let add = match add.strip_prefix('@') {
+            Some(file) => {
+                read = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                read.as_str()
+            }
+            None => add,
+        };
         let at = text.find(word).ok_or_else(|| format!("{word:?} is not in the paragraph"))? + word.len();
         return Ok(format!("{}{add}{}", &text[..at], &text[at..]));
     }
