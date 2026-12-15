@@ -3934,7 +3934,7 @@ pub(crate) fn rewrite_styled_block(
     };
     // Lines typed into the paragraph as paragraphs of their own start as its first row does: with
     // its indent (a row after a line end is the start of one).
-    let new_paragraphs = style.paragraphs && draft.matches('\n').count() > block.reflow_text.matches('\n').count();
+    let new_paragraphs = style.paragraphs && crate::text::line_end_added(draft, &block.reflow_text);
     // Which draft lines follow a line break inside their paragraph (U+2028, Shift+Enter in a word
     // processor, or one typed so before) rather than a line end: among paragraphs such a line goes
     // on the next row at the paragraph's own pitch, without a paragraph's indent, gap or `/P` of

@@ -478,9 +478,7 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
             // A page with no gap between its paragraphs (a list's tight rows) has none for the new
             // one: said here, as after the room for it is made (`push_below`) its neighbours lie a
             // row farther and the page would seem to have a gap.
-            None if style.space_after.is_none()
-                && blocks.get(block).is_some_and(|b| text.is_some_and(|t| t.matches('\n').count() > b.reflow_text.matches('\n').count())) =>
-            {
+            None if style.space_after.is_none() && blocks.get(block).is_some_and(|b| text.is_some_and(|t| line_end_added(t, &b.reflow_text))) => {
                 gapped = BlockStyle { typed_gap: Some(0.0), ..style.clone() };
                 &gapped
             }
@@ -510,6 +508,15 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
     }
     *doc = work;
     Ok(edit)
+}
+
+/// Whether `text` has a line end its paragraph's text `old` has not: one more, or one more
+/// before its last letter. The empty row a line end typed at the paragraph's end made (Enter, then
+/// the next paragraph typed on that row in a later edit) has its line end in `old` already, but
+/// only as an empty row: the paragraph typed on it is new, and set apart as one split off is.
+pub(crate) fn line_end_added(text: &str, old: &str) -> bool {
+    let inner = |t: &str| t.trim_end_matches('\n').matches('\n').count();
+    text.matches('\n').count() > old.matches('\n').count() || inner(text) > inner(old)
 }
 
 /// [`rewrite_block`] without [`BlockStyle::push_below`] and without checking what it leaves.
@@ -1656,7 +1663,7 @@ fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
 /// page has no gap to follow.
 fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text: Option<&str>, style: &BlockStyle) -> Option<f64> {
     let this = blocks.get(at)?;
-    let added = text.is_some_and(|t| t.matches('\n').count() > this.reflow_text.matches('\n').count());
+    let added = text.is_some_and(|t| line_end_added(t, &this.reflow_text));
     if !style.paragraphs || style.space_after.is_some() || !added || this.rotation.abs() >= 0.01 || this.invisible {
         return None;
     }

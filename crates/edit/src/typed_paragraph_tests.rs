@@ -362,3 +362,27 @@ BT /F1 10 Tf 12 TL 90 676 Td (The quick brown fox jumps over the lazy dog while 
     let (body_after, _) = body_top(&doc);
     assert!((body_before - body_after - 24.0).abs() < 0.5, "the body moved down by {}", body_before - body_after);
 }
+
+/// Enter at the end of a paragraph, then a paragraph typed on the new row (two edits, as the
+/// window sends them): the new paragraph is set apart and indented as the page's paragraphs are,
+/// as one split in the middle is.
+#[test]
+fn a_paragraph_typed_after_enter_at_a_paragraphs_end_gets_the_gap_and_the_indent() {
+    let mut doc = page(CONTENT);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let text = blocks[1].reflow_text.clone();
+    let style = |rows_made| BlockStyle { paragraphs: true, push_below: true, rows_made, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some(&format!("{text}\n")), &style(0)).unwrap();
+    let typed = format!("{text}\nA new paragraph typed after the line end, long enough to wrap onto a second row of its own here.");
+    rewrite_block(&mut doc, 0, 1, Some(&typed), &style(1)).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let rows: Vec<String> = blocks.iter().map(|b| b.reflow_text.clone()).collect();
+    assert_eq!(blocks.len(), 4, "{rows:?}");
+    let base = |b: &TextBlock, row: usize| lines[b.rows[row][0]].baseline()[1];
+    let left = |b: &TextBlock, row: usize| lines[b.rows[row][0]].rect[0];
+    let gap = base(&blocks[1], blocks[1].rows.len() - 1) - base(&blocks[2], 0);
+    assert!((gap - 24.0).abs() < 0.5, "the new paragraph starts {gap} pt under the row above it, not 24: {rows:?}");
+    assert!((left(&blocks[2], 0) - 90.0).abs() < 0.5, "it starts at {}, not indented to 90", left(&blocks[2], 0));
+    assert!((left(&blocks[2], 1) - 72.0).abs() < 0.5, "its next row starts at {}", left(&blocks[2], 1));
+}

@@ -67,6 +67,7 @@ pub use pull::{
 mod push;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
+pub(crate) use rewrite::line_end_added;
 mod unflow;
 mod wrap;
 pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, straighten_text, wrap_around_added};
