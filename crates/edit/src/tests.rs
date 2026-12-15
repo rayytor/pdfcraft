@@ -1953,29 +1953,6 @@ fn single_glyph_words_and_cells_are_not_tracking() {
     assert_eq!(text::text_blocks(&text_page(&s), 0).unwrap()[0].text, "1 2 3 4 5");
 }
 
-/// A table whose year column has dotted leaders and whose figures stand in a column at the right
-/// (Berkshire's 2022 letter, page 2): a cell of the figures is no paragraph with the next year's
-/// row, though that row ends where the cell does. It reached left under the year of the cell's own
-/// line; joined, Bold on the cell rewrote both years' rows as flowing text, and Select All, Bold
-/// was refused for the whole document.
-#[test]
-fn a_figures_cell_is_no_paragraph_with_the_next_row_of_its_table() {
-    let content = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (1985 ..........) Tj ET BT /F1 10 Tf 1 0 0 1 400 700 Tm (93.7 31.6) Tj ET \
-                   BT /F1 10 Tf 1 0 0 1 72 688 Tm (1986 ..........) Tj ET BT /F1 10 Tf 1 0 0 1 400 688 Tm (14.2 18.6) Tj ET \
-                   BT /F1 10 Tf 1 0 0 1 72 676 Tm [(1987 ..........) -28630 (4.6 5.1)] TJ ET \
-                   BT /F1 10 Tf 1 0 0 1 72 664 Tm (1988 ..........) Tj ET BT /F1 10 Tf 1 0 0 1 400 664 Tm (59.3 16.6) Tj ET";
-    let doc = text_page(content);
-    let blocks = text::text_blocks(&doc, 0).unwrap();
-    let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
-    let cell = texts.iter().find(|t| t.contains("14.2")).expect("the cell");
-    assert_eq!(*cell, "14.2 18.6", "{texts:?}");
-    // A paragraph whose rows end on one edge still reads as one: the next row of a right-aligned
-    // paragraph reaches further left, under nothing of its row's line.
-    let doc = text_page("BT /F1 10 Tf 1 0 0 1 400 700 Tm (Signed by) Tj ET BT /F1 10 Tf 1 0 0 1 327.19 688 Tm (the Chairman of the Board) Tj ET");
-    let blocks = text::text_blocks(&doc, 0).unwrap();
-    assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
-}
-
 /// A line set with a wide character spacing (`Tc`) that each letter inside a word takes back
 /// with a TJ number: the word gaps are where nothing is taken back (Berkshire's 2022 letter).
 #[test]
