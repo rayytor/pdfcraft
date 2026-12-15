@@ -1123,6 +1123,41 @@ fn turkish_dotted_and_dotless_i_match_in_any_case() {
     assert_eq!(lower.find("KIŞ"), vec![13..16]);
 }
 
+/// A dotless ı and a dotted i are two letters: "sık" does not find "sik", nor "sik" "sık"; a
+/// capital I finds both, and a dotted capital İ finds i. English text finds as before.
+#[test]
+fn dotless_and_dotted_i_are_found_apart() {
+    let mut v = Vec::new();
+    word(&mut v, "sık", 10.0, 10.0, 7.0);
+    word(&mut v, "sik", 50.0, 10.0, 7.0);
+    word(&mut v, "SIK", 90.0, 10.0, 7.0);
+    word(&mut v, "İzmir", 130.0, 10.0, 7.0);
+    let page = layout(v);
+    assert_eq!(page.plain_text(), "sık sik SIK İzmir");
+    let words = |needle: &str| -> Vec<String> { page.find(needle).into_iter().map(|r| page.text_of(r)).collect() };
+    assert_eq!(words("sık"), ["sık", "SIK"]);
+    assert_eq!(words("sik"), ["sik", "SIK"]);
+    assert_eq!(words("SIK"), ["sık", "sik", "SIK"]);
+    assert_eq!(words("İZMİR"), ["İzmir"]);
+    assert_eq!(words("izmir"), ["İzmir"]);
+    assert!(words("ızmir").is_empty());
+    // Find and replace reads a paragraph's text with the same rules.
+    let text = page.plain_text();
+    let found =
+        |needle: &str| -> Vec<&str> { find_in_text(&text, needle, false, true, usize::MAX).into_iter().filter_map(|r| text.get(r)).collect() };
+    assert_eq!(found("sık"), ["sık", "SIK"]);
+    assert_eq!(found("sik"), ["sik", "SIK"]);
+    assert_eq!(found("SIK"), ["sık", "sik", "SIK"]);
+    assert_eq!(found("İzmir"), ["İzmir"]);
+
+    // English: I and i find each other, in a word and alone; hits do not overlap.
+    assert_eq!(find_in_text("If I insist, it is in It.", "i", false, false, usize::MAX).len(), 8);
+    assert_eq!(find_in_text("If I insist, it is in It.", "IT", false, true, usize::MAX), vec![13..15, 22..24]);
+    assert_eq!(find_in_text("Mississippi", "ISSI", false, false, usize::MAX), vec![1..5]);
+    assert_eq!(find_in_text("iiii", "ii", false, false, usize::MAX), vec![0..2, 2..4]);
+    assert!(find_in_text("Is", "is", true, false, usize::MAX).is_empty(), "case-sensitive search stays exact");
+}
+
 /// Find and replace matches a paragraph's text with the find bar's own rules: the same
 /// matches as the page search, as byte ranges of the text (multi-byte letters included).
 #[test]

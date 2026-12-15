@@ -13,6 +13,34 @@
 //! and a line that ends in one always runs on.
 use super::device::ligature_letters;
 use super::{PageText, fold_case};
+
+/// [`fold_case`] for find, keeping the four Turkish and English i's apart: I, İ, ı and i; the
+/// query's letter decides which of them it finds ([`same_letter`]).
+fn fold_search(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'I' | 'i' | '\u{130}' | '\u{131}' => out.push(c),
+            _ => out.push_str(&fold_case(c.encode_utf8(&mut [0; 4]))),
+        }
+    }
+    out
+}
+
+/// Whether the query's letter `wanted` finds the page's letter `found`, both folded with
+/// [`fold_search`]. A dotless ı and a dotted i are two letters (Turkish "sık" is not "sik"), so
+/// neither finds the other; a capital I finds both (it is either's capital: English "I" and
+/// Turkish "ILIK"), and a dotted capital İ finds i. Lower-case i finds I and İ, and ı finds I.
+/// Folding all four to one i found "sik" for "sık".
+fn same_letter(wanted: char, found: char) -> bool {
+    wanted == found || matches!((wanted, found), ('I', 'i' | '\u{131}') | ('\u{130}', 'i') | ('i', 'I' | '\u{130}') | ('\u{131}', 'I'))
+}
+
+/// Whether a query holds a letter that finds more than itself, so the search compares letter by
+/// letter rather than by KMP's table, which needs a match to be an equality.
+fn has_i(needle: &[char]) -> bool {
+    needle.iter().any(|c| matches!(c, 'I' | 'i' | '\u{130}' | '\u{131}'))
+}
 use std::ops::Range;
 
 /// How a line ending in a hyphen between two letters is read.
@@ -41,7 +69,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
+    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_search(&ligature_letters(s.to_owned())) };
     let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
     let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
@@ -54,7 +82,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
     let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
     for (r, &reading) in readings.iter().enumerate() {
         let (chars, zero_width_space) = characters(page, &texts, &divided, reading);
-        let found = search(&chars, &zero_width_space, &needle, &prefix, whole_words, limit);
+        let found = search(&chars, &zero_width_space, &needle, &prefix, whole_words, limit, sensitive);
         hits.extend(found.into_iter().map(|hit| (hit, r)));
     }
     if readings.len() == 1 {
@@ -90,7 +118,7 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
+    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_search(&ligature_letters(s.to_owned())) };
     let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
     let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
@@ -115,7 +143,7 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
         }
     }
     let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).chain(std::iter::once(text.len())).collect();
-    search(&chars, &zero_width_space, &needle, &prefix_table(&needle), whole_words, limit)
+    search(&chars, &zero_width_space, &needle, &prefix_table(&needle), whole_words, limit, sensitive)
         .into_iter()
         .filter_map(|hit| Some(*starts.get(hit.start)?..*starts.get(hit.end)?))
         .collect()
@@ -225,6 +253,7 @@ fn search(
     prefix: &[usize],
     whole_words: bool,
     limit: usize,
+    sensitive: bool,
 ) -> Vec<Range<usize>> {
     if needle.len() > chars.len() {
         return Vec::new();
@@ -238,13 +267,26 @@ fn search(
     // A skipped zero width space before the first character or after the last is a boundary.
     let after_break = |i: usize| zero_width_space.get(i).copied().unwrap_or(false);
     let mut hits = Vec::new();
+    // With an i in the query, a hit is looked for at each end in turn; `from` is where the next
+    // may start (hits do not overlap).
+    let letters = !sensitive && has_i(needle);
+    let mut from = 0;
     for (i, &(c, owner)) in chars.iter().enumerate() {
-        matched = advance(needle, prefix, matched, c);
-        if matched != needle.len() {
-            continue;
-        }
         let end = i.saturating_add(1);
         let start = end.saturating_sub(needle.len());
+        if letters {
+            let ends_here = end >= needle.len()
+                && start >= from
+                && chars.get(start..end).is_some_and(|run| run.iter().zip(needle).all(|(found, wanted)| same_letter(*wanted, found.0)));
+            if !ends_here {
+                continue;
+            }
+        } else {
+            matched = advance(needle, prefix, matched, c);
+            if matched != needle.len() {
+                continue;
+            }
+        }
         let bounded = !whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
         if bounded {
             if let Some((_, first)) = chars.get(start)
@@ -257,6 +299,7 @@ fn search(
             }
             // Only accepted hits consume their full span: literal search is non-overlapping.
             matched = 0;
+            from = end;
         } else {
             // A word-boundary rejection must still allow an overlapping later candidate.
             matched = prefix.last().copied().unwrap_or_default();
