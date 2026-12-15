@@ -249,3 +249,30 @@ fn bold_in_a_serif_font_without_its_bold_face_stays_serif() {
     assert!(!fonts.iter().any(|(_, _, base, _)| base.starts_with("Helvetica")), "{fonts:?}");
     assert_eq!(result.fonts.first().map(|f| (f.used.as_str(), f.kind)), Some(("Times-Bold", SubstituteKind::BuiltIn)), "{:?}", result.fonts);
 }
+
+/// Bold and italic in a standard font the file doesn't embed (a new document's Helvetica) are the
+/// standard bold and italic faces, Helvetica-Bold and Helvetica-Oblique, with no font embedded:
+/// they were drawn with an installed stand-in (Liberation Sans Bold), embedded whole.
+#[test]
+fn bold_and_italic_in_a_standard_font_are_its_standard_faces() {
+    for (bold, face) in [(true, "Helvetica-Bold"), (false, "Helvetica-Oblique")] {
+        let mut doc = page_in("Helvetica");
+        let result = with_installed(true, || {
+            let block = text_blocks(&doc, 0).unwrap().remove(0);
+            let at = block.editor_text.find("world").unwrap();
+            let range = if bold {
+                RangeStyle { range: at..at + 5, bold: Some(true), ..Default::default() }
+            } else {
+                RangeStyle { range: at..at + 5, italic: Some(true), ..Default::default() }
+            };
+            let style = BlockStyle { ranges: vec![range], push_below: true, ..Default::default() };
+            rewrite_block(&mut doc, 0, 0, Some(&block.editor_text), &style).unwrap()
+        });
+        assert!(result.fonts.is_empty(), "nothing stood in: {:?}", result.fonts);
+        let lines = text_lines(&doc, 0).unwrap();
+        let word = lines.iter().find(|l| l.text.trim() == "world").expect("the restyled word");
+        assert_eq!(word.base_font, face, "{lines:?}");
+        let fonts = page_fonts_of(&doc);
+        assert!(fonts.iter().all(|(_, _, base, _)| base.starts_with("Helvetica")), "{fonts:?}");
+    }
+}

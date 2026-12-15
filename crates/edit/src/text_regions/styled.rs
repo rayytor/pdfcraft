@@ -59,7 +59,16 @@ impl FontResolver<'_> {
             }
             return Ok(Some(resource.to_owned()));
         }
-        if installed_face(&source.font).is_some() {
+        if let Some(resource) = installed_face(&source.font) {
+            // A standard font's bold or italic is a standard font too: Helvetica's bold is
+            // Helvetica-Bold, which every reader draws without a program in the file. Bold in a
+            // new document's Helvetica was drawn with an installed Liberation Sans Bold instead.
+            if standard_resource(self.doc, self.fonts, resource) {
+                let name = self.substitute_font(source);
+                if self.metrics.get(&name).is_some_and(|metrics| source_encodes(metrics, text)) {
+                    return Ok(Some(name));
+                }
+            }
             // The file has no such face: an installed one is embedded for it (`installed_font`).
             return Ok(None);
         }
@@ -168,6 +177,19 @@ impl FontResolver<'_> {
         set_standard_font(self.doc, self.fonts, &name, font);
         name
     }
+}
+
+/// Whether resource `resource` is one of the standard 14 fonts with no program of its own in the
+/// file (a simple font whose descriptor, if any, embeds nothing).
+fn standard_resource(doc: &Document, fonts: &Dict, resource: &str) -> bool {
+    let Some(font) = fonts.get(resource.as_bytes()).and_then(|f| doc.dict(f)) else { return false };
+    let standard = font.name(b"BaseFont").is_some_and(|b| pdfcraft_fonts::Std14::from_base_font(&String::from_utf8_lossy(b)).is_some());
+    let simple = font.name(b"Subtype").is_some_and(|s| s == b"Type1" || s == b"TrueType");
+    let embedded = font
+        .get(b"FontDescriptor")
+        .and_then(|d| doc.dict(d))
+        .is_some_and(|d| [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|k| d.get(k).is_some()));
+    standard && simple && !embedded
 }
 
 /// The kind of letters `source`'s font has, for choosing an installed stand-in of that kind:
