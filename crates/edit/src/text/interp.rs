@@ -968,6 +968,56 @@ fn reading_order(out: &mut [Shown]) {
     }
 }
 
+/// Puts a run drawn later than the row it stands in (a link's words, drawn after the paragraph,
+/// or after the page's other text, in their own colour) where it reads: between the two runs of
+/// that row that leave a gap for it, one after the other in the stream, the first ending where
+/// it starts, with the runs right after it that stand in that gap too. Several runs in one gap go
+/// in one by one. Runs of spaces only don't count: a page
+/// that draws a row's spaces first and its words after them reads right as it is.
+fn fill_line_gaps(out: &mut Vec<Shown>) {
+    let mut spans: Vec<_> = out.iter().map(|s| (s.span(), s.size.abs().max(1.0), s.state.vertical.is_none())).collect();
+    let mut j = 0;
+    while j + 1 < out.len() {
+        let ((dir, _, a_stop, across), size, upright) = spans[j];
+        let ((b_dir, b_start, _, b_across), _, b_upright) = spans[j + 1];
+        let same_line = |d: (f64, f64), a: f64| (d.0 - dir.0).abs() < 1e-3 && (d.1 - dir.1).abs() < 1e-3 && (a - across).abs() < size * 0.3;
+        let words = |s: &Shown| !s.text.trim().is_empty();
+        let gap = upright && b_upright && same_line(b_dir, b_across) && b_start - a_stop > size && words(&out[j]) && words(&out[j + 1]);
+        let filler = gap
+            .then(|| {
+                spans.iter().zip(out.iter()).skip(j + 2).position(|(((d, start, stop, a), s, up), run)| {
+                    *up && words(run)
+                        && same_line(*d, *a)
+                        && (*s / size - 1.0).abs() < 0.5
+                        && (start - a_stop).abs() <= size * 0.5
+                        && stop > start
+                        && *stop <= b_start + size * 0.5
+                })
+            })
+            .flatten()
+            .map(|at| at + j + 2);
+        if let Some(r) = filler {
+            // With the runs drawn right after it that stand in the gap too (the `]` of a `[` whose
+            // reference is the link): the link then goes in the gap they leave in turn.
+            let mut end = r + 1;
+            while end < out.len()
+                && words(&out[end])
+                && spans[end].2
+                && same_line(spans[end].0.0, spans[end].0.3)
+                && spans[end].0.1 >= a_stop - size * 0.5
+                && spans[end].0.2 <= b_start + size * 0.5
+            {
+                end += 1;
+            }
+            let runs: Vec<Shown> = out.drain(r..end).collect();
+            out.splice(j + 1..j + 1, runs);
+            let moved: Vec<_> = spans.drain(r..end).collect();
+            spans.splice(j + 1..j + 1, moved);
+        }
+        j += 1;
+    }
+}
+
 /// A TJ number this large (thousandths of an em) is a jump, not kerning or a word gap.
 const JUMP: f64 = 500.0;
 
@@ -1574,5 +1624,6 @@ pub(super) fn interpret(
     rules.settle(&mut out);
     highlights.settle(&mut out);
     reading_order(&mut out);
+    fill_line_gaps(&mut out);
     Ok(out)
 }

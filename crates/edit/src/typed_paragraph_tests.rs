@@ -386,3 +386,30 @@ fn a_paragraph_typed_after_enter_at_a_paragraphs_end_gets_the_gap_and_the_indent
     assert!((left(&blocks[2], 0) - 90.0).abs() < 0.5, "it starts at {}, not indented to 90", left(&blocks[2], 0));
     assert!((left(&blocks[2], 1) - 72.0).abs() < 0.5, "its next row starts at {}", left(&blocks[2], 1));
 }
+
+/// A link's words drawn by an operator of their own long after the row they stand in (after the
+/// next paragraph: a page that draws its links last, in their colour) read where they stand, in
+/// the gap the row leaves for them; the paragraph is one, and text typed in the link stays there.
+/// The row was read as three pieces, two paragraphs and the link, and letters typed after its
+/// "(" went on a row of their own (RFC 9110, page 2).
+#[test]
+fn a_link_drawn_after_the_paragraph_reads_in_the_gap_its_row_leaves() {
+    // Times 10 pt: "Documents (" is 51.38 wide and "https://x.org" 48.62.
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 72 700 Td (This paragraph has a link in its second row, drawn by an operator of its own) Tj \
+         T* (Documents \\() Tj 100 0 Td (\\) in effect on the date of publication.) Tj -100 -12 Td (And a third row after it.) Tj ET \
+         BT /F1 10 Tf 72 640 Td (Another paragraph.) Tj ET \
+         BT 0 0 1 rg /F1 10 Tf 123.38 688 Td (https://x.org) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(blocks.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Documents (https://x.org) in effect on the date"), "{texts:?}");
+    let typed = blocks[0].reflow_text.replace("x.org", "xyz.org");
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 0, Some(&typed), &style).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(blocks.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Documents (https://xyz.org) in effect on the date"), "{texts:?}");
+}
