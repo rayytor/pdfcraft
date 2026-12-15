@@ -507,3 +507,26 @@ fn a_title_reads_the_same_each_time_beside_two_edges_as_common_as_each_other() {
         assert_eq!(block_alignment(&doc, 0, title).unwrap(), first);
     }
 }
+
+/// On a tagged page whose paragraph's text object opens in the heading's sequence and closes it
+/// after `BT` (`BT 72 700 Td EMC /P <</MCID 1>> BDC …`), a word deleted in a paragraph's first row
+/// rewrites that row alone. Written before the `BT`, the row was in the heading's sequence and
+/// read apart from the row kept under it: the paragraph fell in two, and the window's next edit
+/// of it wrote its second row twice (test file 16, page 5).
+#[test]
+fn a_first_row_rewritten_in_a_text_object_the_heading_opened_stays_with_its_paragraph() {
+    let mut doc = tagged_page(
+        "/P <</MCID 0>> BDC BT /F1 14 Tf 72 730 Td (A heading) Tj ET BT 72 700 Td EMC /P <</MCID 1>> BDC /F1 10 Tf 12 TL \
+         (The first row of the paragraph has an extra word in it and goes on to the) Tj \
+         T* (second row, which is long enough that it never fits after the first.) Tj EMC \
+         /P <</MCID 4>> BDC 0 -30 Td (Another paragraph.) Tj EMC ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 3, "{:?}", blocks.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    let typed = blocks[1].reflow_text.replace("an extra word in it", "a word in it");
+    rewrite_block(&mut doc, 0, 1, Some(&typed), &BlockStyle::default()).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert_eq!(texts[1], typed);
+}

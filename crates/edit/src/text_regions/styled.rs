@@ -3127,6 +3127,28 @@ fn marked_balanced(ops: &[Op], open: usize, close: usize) -> bool {
     depth == 0
 }
 
+/// Whether `ops` (those of a text object from its `BT` up to a row's first show) close a
+/// marked-content sequence opened before the `BT`: the `BT` then stands in another sequence than
+/// the row (on a tagged page, the heading's above: `BT … EMC /P <</MCID 8>> BDC … TJ`). Rows
+/// written before that `BT` would be read as part of that sequence, apart from the paragraph's
+/// rows kept as they were, and the paragraph fell in two (Dokuman: test file 16, page 5, a word
+/// deleted in the first row of "Adalimumab is indicated…"; its next edit wrote the second row
+/// twice).
+fn closes_outer_sequence(ops: &[Op]) -> bool {
+    let mut depth = 0usize;
+    for op in ops {
+        match op.op.as_slice() {
+            b"BMC" | b"BDC" => depth += 1,
+            b"EMC" => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return true,
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
 struct RewriteAnchor<'a> {
     lead: &'a TextLine,
     drop: std::collections::HashSet<usize>,
@@ -3161,12 +3183,12 @@ fn rewrite_anchor<'a>(
     drop.extend(members.iter().flat_map(|line| line.ops.iter().copied()));
     drop.extend(rules_with(lines, &drop));
     let start = lead.ops.first().copied().unwrap_or(origin.bt_op);
-    let split = ops
-        .get(origin.bt_op..start)
-        .unwrap_or_default()
+    let between = ops.get(origin.bt_op..start).unwrap_or_default();
+    let split = between
         .iter()
         .enumerate()
-        .any(|(index, op)| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") && !drop.contains(&(origin.bt_op + index)));
+        .any(|(index, op)| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") && !drop.contains(&(origin.bt_op + index)))
+        || closes_outer_sequence(between);
     RewriteAnchor { lead, drop, start, split }
 }
 
