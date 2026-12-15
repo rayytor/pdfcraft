@@ -338,6 +338,22 @@ impl TextBlock {
         }
     }
 
+    /// For each of its rows, whether a wrap began it: the row goes on from the one before it in
+    /// `reflow_text`. All `false` (lines of their own) where that is not known.
+    pub(crate) fn wrapped_rows(&self) -> Vec<bool> {
+        let mut wrapped = vec![false; self.rows.len()];
+        if self.reflow_origin.len() != self.reflow_text.len() {
+            return wrapped;
+        }
+        let kept: std::collections::HashSet<usize> = self.reflow_origin.iter().flatten().copied().collect();
+        for (row, (at, _)) in self.editor_text.match_indices('\n').enumerate() {
+            if let Some(flag) = wrapped.get_mut(row + 1) {
+                *flag = !kept.contains(&at);
+            }
+        }
+        wrapped
+    }
+
     /// `ranges` of `editor_text` as ranges of `reflow_text`, and the source run of each character
     /// of `reflow_text` (a wrap's space: the run that follows it). A range that starts or ends on
     /// what the reflow left out (a row's end hyphen or spaces, a line end) takes in the spaces the

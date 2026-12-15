@@ -674,3 +674,40 @@ fn a_dialogue_whose_wrapped_rows_open_with_a_tab_keeps_them_under_the_text() {
     assert_eq!(starts.len(), 3, "{lines:?}");
     assert!((starts[1] - 102.0).abs() < 0.5 && starts[2] == 72.0, "{starts:?}");
 }
+
+/// Lines pasted into a paragraph that ends with a line of its own set in with spaces (a
+/// signature, its spaces drawn wide): the pasted line's wrapped rows start at the paragraph's left edge, as its other
+/// wrapped rows do, and the signature stays where it stood. The rows the source didn't have took
+/// the start of its last row, the signature's, and stood in a narrow column under it; and the
+/// signature, a line after the pasted line end, took the indent of the paragraph's first row
+/// (Dokuman: the last paragraph of the address on page 5 of a Turkish book).
+#[test]
+fn pasted_lines_wrap_at_the_left_edge_and_leave_the_signature_line_where_it_stood() {
+    let content = "BT /T1 10 Tf 12 TL 1 0 0 1 100 700 Tm (This paragraph opens with an indent and it runs on) Tj \
+                   1 0 0 1 72 688 Tm (to the right edge of the column where it wraps to a new) Tj \
+                   1 0 0 1 72 676 Tm (row that ends short.) Tj \
+                   1 0 0 1 72 664 Tm 3 Tw (                    Signature) Tj ET";
+    let mut doc = page(content);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(
+        blocks[0].reflow_text,
+        "This paragraph opens with an indent and it runs on to the right edge of the column where it wraps to a new row that ends short.\n                    Signature"
+    );
+    let signature = |doc: &Document| {
+        let line = text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text.contains("Signature")).unwrap();
+        line.text.chars().zip(&line.char_x).find(|(c, _)| *c == 'S').map(|(_, x)| *x).unwrap()
+    };
+    assert!((signature(&doc) - 232.0).abs() < 0.5, "{}", signature(&doc));
+    let pasted = "short. Pasted words go here.\nAnd a pasted line that runs on for more than one row of the paragraph it is put in.";
+    let draft = blocks[0].reflow_text.replacen("short.", pasted, 1);
+    let style = text::BlockStyle { push_below: true, paragraphs: true, list_item: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let opening = lines.iter().find(|l| l.text.starts_with("And a pasted")).unwrap_or_else(|| panic!("{lines:?}"));
+    let wrapped: Vec<&text::TextLine> =
+        lines.iter().filter(|l| l.baseline()[1] < opening.baseline()[1] - 1.0 && !l.text.contains("Signature")).collect();
+    assert!(!wrapped.is_empty() && wrapped.iter().all(|l| (l.rect[0] - 72.0).abs() < 0.5), "{wrapped:?}");
+    assert!((signature(&doc) - 232.0).abs() < 0.5, "the signature's letters start at {}", signature(&doc));
+}

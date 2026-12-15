@@ -3487,6 +3487,26 @@ fn kept_beside<'a>(beside: &'a [Option<f64>], indents: &[f64], around: &[[f64; 4
 
 /// The indent of flowing row `row` at the column's left edge: the first row's for the first, the
 /// least of the others' for the rest.
+/// The lines `draft` ends with that `block` ends with too, unchanged, by their number in `draft`,
+/// each with the source row it starts on (`wrapped`: [`TextBlock::wrapped_rows`]). None where the
+/// draft is the source's text: then every row is laid out from its own already.
+fn kept_last_lines(block: &TextBlock, wrapped: &[bool], draft: &str) -> HashMap<usize, usize> {
+    let starts: Vec<usize> = (0..block.rows.len()).filter(|row| !wrapped.get(*row).copied().unwrap_or(false)).collect();
+    let source: Vec<&str> = block.reflow_text.split('\n').collect();
+    let typed: Vec<&str> = draft.split('\n').collect();
+    if source.len() != starts.len() || draft == block.reflow_text {
+        return HashMap::new();
+    }
+    source
+        .iter()
+        .zip(&starts)
+        .rev()
+        .zip(typed.iter().enumerate().rev())
+        .take_while(|((own, _), (_, line))| own == line)
+        .map(|((_, start), (line, _))| (line, *start))
+        .collect()
+}
+
 fn flow_indent(indents: &[f64], row: usize) -> f64 {
     let least = if row == 0 { indents.first().copied() } else { indents.iter().skip(1).copied().reduce(f64::min) };
     least.unwrap_or(0.0)
@@ -3938,6 +3958,22 @@ pub(crate) fn rewrite_styled_block(
     // Centred text, an explicit width, indent or alignment lay rows out across the whole width. A row the
     // source didn't have starts where its last row does (a list item's hanging indent).
     let source_row = |row: usize| block.rows.get(row).or_else(|| block.rows.last().filter(|_| block.rows.len() >= 2));
+    // Which source row a row of the draft is laid out from: a row a wrap began from a source row a
+    // wrap began too (the last such row where the same row of the source is a line of its own, a
+    // signature set in with spaces, or where the source has no row so far down); a line the draft
+    // ends with that is one the source ends with, unchanged, from its own first row.
+    let wrapped = block.wrapped_rows();
+    let last_wrapped = wrapped.iter().rposition(|w| *w);
+    let own_lines = kept_last_lines(block, &wrapped, draft);
+    let row_source = |row: usize, hard: bool, line: usize| -> usize {
+        if hard {
+            return own_lines.get(&line).copied().unwrap_or(row);
+        }
+        match last_wrapped {
+            Some(last) if !wrapped.get(row).copied().unwrap_or(false) => last,
+            _ => row,
+        }
+    };
     let indents: Vec<f64> = if style.width.is_none() && style.indent.is_none() && style.align.is_none() && style.aligns.is_empty() && !centered {
         block.rows.iter().map(|row| row_visible_left(row, lines).map_or(0.0, |x| (x - block.rect[0]).clamp(0.0, width / 2.0))).collect()
     } else {
@@ -3985,7 +4021,15 @@ pub(crate) fn rewrite_styled_block(
         let hung = hangs.get(line).copied().flatten();
         let indent = hung_indent(hung, hard);
         let first_indent = first_row_indent(style, block, &indents);
-        let indent = indent.unwrap_or(if new_paragraphs && hard && row > 0 && !continues(line) { first_indent } else { indent_of(row) });
+        let indent = indent.unwrap_or(match own_lines.get(&line) {
+            // The source's own line had the room from where its row starts, the spaces it opens
+            // with included.
+            Some(own) if hard => {
+                block.rows.get(*own).and_then(|r| row_rect(r, lines)).map_or_else(|| indent_of(*own), |r| (r[0] - block.rect[0]).max(0.0))
+            }
+            _ if new_paragraphs && hard && row > 0 && !continues(line) => first_indent,
+            _ => indent_of(row_source(row, hard, line)),
+        });
         let room = width - indent;
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
     };
@@ -4172,8 +4216,15 @@ pub(crate) fn rewrite_styled_block(
         let asked = body_alignment(body_after, asked);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
         // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
-        let source_row =
-            |row: usize| source_row(if new_paragraphs && row > 0 && row_soft.get(row) == Some(&false) && !row_continues(row) { 0 } else { row });
+        let source_row = |row: usize| {
+            let hard = row_soft.get(row) != Some(&true);
+            let line = row_lines.get(row).copied().unwrap_or(0);
+            source_row(match own_lines.get(&line) {
+                Some(own) if hard => *own,
+                _ if new_paragraphs && row > 0 && hard && !row_continues(row) => 0,
+                _ => row_source(row, hard, line),
+            })
+        };
         let beyond = column_left
             .map_or(block.rect, |left| [left, block.rect[1], block.rect[2].max(style.neighbour_edges.map_or(0.0, |e| e[1])), block.rect[3]]);
         let original_rect = source_row(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(beyond);
