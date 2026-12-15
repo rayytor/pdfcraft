@@ -147,6 +147,17 @@ struct Column {
     members: Vec<usize>,
 }
 
+/// Whether `page` is a form to fill in: it has form fields (widget annotations). Its text stands
+/// in fixed boxes over the fields, and nothing flows onto it or off it: a line end typed in a
+/// box list of a tax form moved the page's footer to the top of the next page, the next page's
+/// own boxes moved down under its fields, and the footer never came back.
+fn is_form(doc: &Document, page: usize) -> bool {
+    let Ok(p) = page_dict(doc, page) else { return false };
+    let Some(annots) = p.dict.get(b"Annots").map(|a| doc.resolve(a)) else { return false };
+    let Some(annots) = annots.as_array() else { return false };
+    annots.iter().any(|a| doc.resolve(a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget")))
+}
+
 /// The page's box, or `None` when the page is turned (`/Rotate`): its rows don't run across it.
 fn upright_box(doc: &Document, page: usize) -> Result<Option<[f64; 4]>, EditError> {
     let p = page_dict(doc, page)?;
@@ -595,6 +606,9 @@ pub fn page_overflows_from(doc: &Document, page: usize, lowest: Option<f64>) -> 
     let Some(media) = upright_box(doc, page)? else {
         return Ok(false);
     };
+    if is_form(doc, page) {
+        return Ok(false);
+    }
     let here = body(doc, page, media)?;
     if here.in_columns() {
         let Some(limit) = floor_from(doc, page, &here, lowest)? else {
@@ -655,7 +669,7 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
     };
-    if !same_size(media, next_media) {
+    if !same_size(media, next_media) || is_form(doc, page) || is_form(doc, next) {
         return Ok(false);
     }
     let here = body(doc, page, media)?;
@@ -756,7 +770,7 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Optio
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
     };
-    if !same_size(media, next_media) {
+    if !same_size(media, next_media) || is_form(doc, page) || is_form(doc, next) {
         return Ok(false);
     }
     let here = body(doc, page, media)?;
@@ -923,6 +937,9 @@ fn flow_columns(doc: &mut Document, page: usize) -> Result<bool, EditError> {
     let mut steps = 0;
     while let Some(p) = queue.pop_front() {
         let Some(media) = upright_box(&work, p)? else { continue };
+        if is_form(&work, p) {
+            continue;
+        }
         let here = body(&work, p, media)?;
         if here.columns().is_empty() {
             continue;

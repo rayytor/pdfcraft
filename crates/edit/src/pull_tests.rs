@@ -463,3 +463,27 @@ fn empty_rows_alone_past_the_foot_do_not_overflow() {
 fn end_rows(text: &str) -> f64 {
     text[text.trim_end().len()..].matches('\n').count() as f64
 }
+
+/// A form to fill in (a page with form fields) keeps what is on it: nothing overflows it, moves on
+/// from it or comes to it from the page after. A line end typed in a box list of a tax form moved
+/// the page's footer to the top of the next page, and the next page's boxes moved under its fields.
+#[test]
+fn nothing_flows_onto_or_off_a_form() {
+    let first =
+        [line(700.0, "First page text."), line(140.0, "First page more."), line(100.0, "First page last."), line(60.0, "First page over.")].join(" ");
+    let full = |n: &str| [line(700.0, n), line(100.0, "Its last line.")].join(" ");
+    let mut doc = book(&[&first, &full("Second page first."), &full("Third page first.")]);
+    assert!(text::page_overflows(&doc, 0).unwrap());
+    let mut field = pdfcraft_cos::Dict::new();
+    field.set(b"Type".to_vec(), Object::name("Annot"));
+    field.set(b"Subtype".to_vec(), Object::name("Widget"));
+    field.set(b"Rect".to_vec(), Object::Array([72, 600, 200, 620].map(Object::Int).to_vec()));
+    let field = doc.add(Object::Dict(field));
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    doc.update_dict(page.obj, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(field)]))).unwrap();
+    assert!(!text::page_overflows(&doc, 0).unwrap());
+    let before = (streams(&doc, 0), streams(&doc, 1));
+    assert!(!text::push_to_next_page(&mut doc, 0).unwrap());
+    assert!(!text::pull_from_next_page(&mut doc, 0).unwrap());
+    assert_eq!((streams(&doc, 0), streams(&doc, 1)), before);
+}
