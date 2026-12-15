@@ -256,3 +256,52 @@ fn line_ends_typed_before_a_paragraphs_first_letter_are_empty_rows_of_the_paragr
     assert_eq!(texts(&doc), ["Alpha\n\n", "XBeta", "Gamma"]);
     assert!((baseline(&doc, "Gamma") - gamma - steps[0]).abs() < 0.05, "up by one row");
 }
+
+/// A paragraph of two rows 20 points apart, set in 10 points (its box, 29 points high, is 14.5 a
+/// row), and one under it 30 points below its last row.
+const SPACED: &str = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (Alpha) Tj 1 0 0 1 72 680 Tm (Beta) Tj ET BT /F1 10 Tf 1 0 0 1 72 650 Tm (Gamma) Tj ET";
+
+/// Enter pressed again and again at the end of a paragraph, each a step of its own (Dokuman):
+/// each makes one empty row of the paragraph's own step, and what is below moves down by that
+/// step every time. The empty rows the paragraph already had were counted with its box's height
+/// shared out among its rows, less than the step: the gap under it seemed to grow with each Enter,
+/// and once it was more than two rows, each Enter gave up that "wide gap" and moved what is below
+/// by less than its row. The empty rows ran into the text under them (the Berkshire letter: 200
+/// Enters, then the page flow took that text for part of the paragraph and lost it).
+#[test]
+fn enter_pressed_again_and_again_at_a_paragraphs_end_moves_what_is_below_one_step_each_time() {
+    let mut doc = page(SPACED);
+    let text = texts(&doc)[0].clone();
+    let gamma = baseline(&doc, "Gamma");
+    for k in 1..=10 {
+        let style = BlockStyle { rows_made: k - 1, ..typed() };
+        text::rewrite_block(&mut doc, 0, 0, Some(&format!("{}{}", text.trim_end(), "\n".repeat(k))), &style).unwrap();
+        let moved = gamma - baseline(&doc, "Gamma");
+        assert!((moved - 20.0 * k as f64).abs() < 0.05, "Enter {k}: what is below moved {moved}");
+    }
+}
+
+/// A word typed on the last of the empty rows Enter made goes on that row: the empty rows keep
+/// the step Enter gave them, and only the word's own row is set apart from them by the page's gap
+/// between paragraphs (10 points here), as after a single Enter. The empty rows were set that gap
+/// apart too, 30 points instead of 20: after 200 Enters in the Berkshire letter the word and all
+/// below it went 2 400 points lower than the caret, under where the page flow looks for the
+/// page's text, and were lost.
+#[test]
+fn a_word_typed_after_empty_rows_stands_on_the_row_the_caret_is_on() {
+    let mut doc = page(SPACED);
+    let text = texts(&doc)[0].clone();
+    for k in 1..=5 {
+        let style = BlockStyle { rows_made: k - 1, ..typed() };
+        text::rewrite_block(&mut doc, 0, 0, Some(&format!("{}{}", text.trim_end(), "\n".repeat(k))), &style).unwrap();
+    }
+    let gamma = baseline(&doc, "Gamma");
+    let style = BlockStyle { rows_made: 5, ..typed() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{}{}Delta", text.trim_end(), "\n".repeat(5))), &style).unwrap();
+    let below = baseline(&doc, "Beta") - baseline(&doc, "Delta");
+    assert!((below - (5.0 * 20.0 + 10.0)).abs() < 0.05, "five steps and the gap: {below}");
+    // What is below moved by the gap only, and stays as far under the word as it was under the
+    // paragraph.
+    assert!((gamma - baseline(&doc, "Gamma") - 10.0).abs() < 0.05);
+    assert!((baseline(&doc, "Delta") - baseline(&doc, "Gamma") - 30.0).abs() < 0.05);
+}

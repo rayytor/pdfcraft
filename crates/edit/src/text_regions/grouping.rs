@@ -663,6 +663,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let hanging = frame[0] > pr[0]
                 && frame[0] - pr[0] <= tol * 3.0
                 && block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()));
+            // A page number right under (or over) a row of body text is no row of its paragraph.
+            let row_text = |r: &[usize]| r.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect::<String>();
+            if page_number_by(&row_text(row), frame, pr, tol) || (block.rows.len() == 1 && page_number_by(&row_text(prev_row), pr, frame, tol)) {
+                return false;
+            }
             let aligned = (pr[0] - frame[0]).abs() < tol
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
@@ -834,6 +839,23 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         }
     }
     blocks
+}
+
+/// Whether a row reading `text`, its box `narrow`, is a page number standing centred under or over
+/// `wide`, a row of body text set in `size`: a lone number (digits, or a roman one) of a few
+/// letters, far narrower than that row, its edges meeting neither of the row's. Text pushed down
+/// the page (Enter pressed again and again, Dokuman) comes to stand a row's step over the page
+/// number, and the number read as the last row of its paragraph: it was no longer the page's
+/// furniture, moved down with the text and ended in the middle of the next page.
+fn page_number_by(text: &str, narrow: [f64; 4], wide: [f64; 4], size: f64) -> bool {
+    let t = text.trim();
+    let number = !t.is_empty() && t.len() <= 6 && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| "ivxlcIVXLC".contains(c)));
+    let width = wide[2] - wide[0];
+    number
+        && width >= size * 20.0
+        && (narrow[2] - narrow[0]) * 8.0 < width
+        && (narrow[0] - wide[0]).abs() >= size
+        && (narrow[2] - wide[2]).abs() >= size
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`

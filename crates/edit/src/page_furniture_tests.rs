@@ -178,3 +178,44 @@ fn text_pushed_under_the_page_number_moves_on_with_each_row_and_the_number_stays
         assert_eq!(number.baseline(), [150.0, 640.0], "Enter {k}");
     }
 }
+
+/// The page number centred under the text, one row's step under the last row of the paragraph
+/// that Enter pressed again and again above it brings down to it (each Enter a step of its own,
+/// Dokuman): the number is no row of that paragraph and stays where it is. Read as the paragraph's last row (centred under a row of the paragraph, as the last row
+/// of a centred paragraph would be), it moved down with the paragraph at the next Enter and ended
+/// in the middle of the next page's text (the Berkshire letter, seven Enters).
+#[test]
+fn a_page_number_one_row_under_the_text_pushed_down_to_it_stays() {
+    let row = |c: char| vec![c.to_string().repeat(4); 12].join(" ");
+    let number = |n: usize| format!("BT /T1 10 Tf 1 0 0 1 217 616 Tm ({n}) Tj ET");
+    let one = format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({}) Tj ET {}", row('p'), number(1));
+    let two = format!(
+        "BT /T1 10 Tf 1 0 0 1 72 700 Tm ({}) Tj 1 0 0 1 72 688 Tm ({}) Tj ET BT /T1 10 Tf 1 0 0 1 72 664 Tm ({}) Tj 1 0 0 1 72 652 Tm ({}) Tj ET {}",
+        row('a'),
+        row('b'),
+        row('c'),
+        row('d'),
+        number(2)
+    );
+    let three = format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm ({}) Tj ET {}", row('q'), number(3));
+    let mut doc = book_of([one, two, three]);
+    let find = |doc: &Document, start: &str| {
+        let blocks = text::text_blocks(doc, 1).unwrap();
+        let i = blocks.iter().position(|b| b.editor_text.starts_with(start)).unwrap_or_else(|| panic!("{start}: {blocks:?}"));
+        (i, blocks[i].reflow_text.clone())
+    };
+    let style = text::BlockStyle { push_below: true, paragraphs: true, list_item: true, ..Default::default() };
+    let (_, start) = find(&doc, "aaaa");
+    for k in 1..=6 {
+        let (index, _) = find(&doc, "aaaa");
+        let style = text::BlockStyle { rows_made: k - 1, ..style.clone() };
+        text::rewrite_block(&mut doc, 1, index, Some(&format!("{}{}", start.trim_end(), "\n".repeat(k))), &style).unwrap();
+        let lines = text::text_lines(&doc, 1).unwrap();
+        let last = lines.iter().find(|l| l.text.starts_with("dddd")).expect("the last row of the paragraph below");
+        assert!((last.baseline()[1] - (652.0 - 12.0 * k as f64)).abs() < 0.05, "Enter {k}: {lines:?}");
+        let number = lines.iter().find(|l| l.text.trim() == "2").expect("the page number");
+        assert_eq!(number.baseline(), [217.0, 616.0], "Enter {k}");
+        let blocks = text::text_blocks(&doc, 1).unwrap();
+        assert!(blocks.iter().any(|b| b.editor_text.trim() == "2"), "Enter {k}: the number is read alone: {blocks:?}");
+    }
+}

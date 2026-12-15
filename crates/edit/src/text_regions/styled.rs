@@ -4483,8 +4483,17 @@ pub(crate) fn rewrite_styled_block(
             x += segment_width;
             pos = end;
         }
-        let extra_after =
-            if row_soft.get(row_index + 1) == Some(&false) && !row_continues(row_index + 1) { style.space_after.unwrap_or(0.0) } else { 0.0 };
+        // The gap between paragraphs goes before the next row with letters: an empty row (Enter,
+        // Dokuman) is one step of the rows, as Enter makes it and as the page reads it back. Set
+        // a gap apart too, empty rows Enter had made 14 points apart were 26 apart once a word
+        // was typed after them, and that word and all below it went 2 400 points lower than the
+        // caret after 200 of them, under where the page flow looks for the page's text: lost.
+        let next_letters = rows.get(row_index + 1).is_some_and(|r| !r.is_empty());
+        let extra_after = if next_letters && row_soft.get(row_index + 1) == Some(&false) && !row_continues(row_index + 1) {
+            style.space_after.unwrap_or(0.0)
+        } else {
+            0.0
+        };
         baseline -= row_step(style, anchor.size, leads[row_index], step_growth(&growths, &sizes, leads[row_index], row_index)) + extra_after;
     }
     push_blank_rows(

@@ -83,7 +83,16 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // body text (the first row typed there stands where that text did). The empty rows the text
     // already shows keep the room they have.
     let made = style.next_body.filter(|n| n.pitch > 0.0).map_or(row, |n| n.pitch);
-    rect[1] -= style.rows_unseen(&source) as f64 * made + super::editor::end_rows(&source.editor_text) * row;
+    // Each empty row it already ends with took one step of its rows (the distance from baseline
+    // to baseline, as they were made below), not its box's height shared out among its rows
+    // (13 points against 14 in the Berkshire letter): counted so, the gap under the paragraph
+    // grew by a point with each Enter, past two rows after ten of them, and from then on each
+    // Enter gave up that "wide gap" and moved what lies below by less than its row. The empty
+    // rows ran into the text under them: a word typed on the last one was printed over it, and
+    // the page flow took the paragraph and that text for one band and moved them on together,
+    // far under the top of the next page, where nothing shows them.
+    let end_step = super::editor::source_row_step(&super::text_lines(doc, page)?, &source).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(row);
+    rect[1] -= style.rows_unseen(&source) as f64 * made + super::editor::end_rows(&source.editor_text) * end_step;
     // A centred title belongs to the whole width between the page's margins, not to the narrow
     // box its words fill: all that lies under it, to the left and right of that box too, moves
     // with it (a short row at the left margin was left behind, under the next row).
