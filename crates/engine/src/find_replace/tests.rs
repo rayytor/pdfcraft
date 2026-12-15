@@ -198,10 +198,11 @@ fn line_rects(s: &Session, id: DocId, word: &str) -> Vec<[f64; 4]> {
     s.get(id).unwrap().text_lines(0).into_iter().filter(|l| l.text.contains(word)).map(|l| l.rect).collect()
 }
 
-/// A paragraph of several rows keeps its width and gains rows below; what is under it stays where
-/// it was, so the new rows run over it.
+/// A paragraph of several rows keeps its width and gains rows below; what is under it moves down
+/// to make room for them, as when the text is typed (Dokuman). It stayed where it was and the new
+/// rows were printed over it (a glossary's next entry, a list's next item).
 #[test]
-fn a_longer_replacement_adds_rows_and_moves_nothing_else() {
+fn a_longer_replacement_adds_rows_and_moves_what_is_below_down() {
     let content =
         "BT /F1 12 Tf 14 TL 72 700 Td (alpha beta gamma delta) Tj T* (epsilon zeta eta theta) Tj ET BT /F1 12 Tf 72 650 Td (next paragraph) Tj ET";
     let (mut s, id) = open(pdf(content));
@@ -215,8 +216,11 @@ fn a_longer_replacement_adds_rows_and_moves_nothing_else() {
     let rows: Vec<_> = lines.iter().filter(|l| !l.text.contains("next paragraph")).collect();
     assert!(rows.len() >= 5, "{rows:?}");
     assert!(rows.iter().all(|l| l.rect[2] <= right + 1.0), "the rows keep the width: {rows:?}");
-    assert!(rows.iter().any(|l| l.rect[1] < next[0][1]), "the new rows go past what was below: {rows:?}");
-    assert_eq!(line_rects(&s, id, "next paragraph"), next);
+    let lowest = rows.iter().map(|l| l.rect[1]).fold(f64::INFINITY, f64::min);
+    let moved = line_rects(&s, id, "next paragraph");
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0][3] < lowest, "what was below is below the new rows: {moved:?} under {lowest}");
+    assert!(moved[0][1] < next[0][1], "it moved down: {moved:?} from {next:?}");
 }
 
 /// One row grows to the right up to the margin, then wraps; a word wider than that stays whole.

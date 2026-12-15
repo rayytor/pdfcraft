@@ -10,8 +10,9 @@
 //! nothing is shrunk or hyphenated to fit. A paragraph of one row grows to the right, up to 36 pt
 //! from the crop box (a centred line stays in its own box), then wraps; a paragraph of several rows
 //! keeps its width and rewraps at spaces. New rows go below the last one at the paragraph's line
-//! spacing and nothing else on the page moves, so they can run over what is below, or off the page,
-//! without being reported. A word wider than the width stays whole, past the box.
+//! spacing, and what lies under the paragraph in its column moves down to make room for them, as
+//! when the text is typed (`BlockStyle::push_below`). A word wider than the width stays whole, past
+//! the box.
 //!
 //! A match is left alone, and counted, when it runs from one paragraph into the next, lies in
 //! invisible text over a scan, would need another font (the paragraph's own can't draw the new
@@ -233,7 +234,9 @@ impl Document {
                     out.replaced = out.replaced.saturating_add(count);
                     continue;
                 }
-                let style = pdfcraft_edit::BlockStyle { sources, ..Default::default() };
+                // A longer replacement makes room for its new rows, as typing does (Dokuman): what is
+                // below it in its column moves down rather than being run over.
+                let style = pdfcraft_edit::BlockStyle { sources, push_below: true, ..Default::default() };
                 let mut trial = work.clone();
                 match guard(|| pdfcraft_edit::rewrite_block(&mut trial, page, k, Some(&text), &style)) {
                     Ok(Ok(pdfcraft_edit::LineEdit { substituted: None, .. })) => {
