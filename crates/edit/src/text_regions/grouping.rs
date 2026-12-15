@@ -136,6 +136,12 @@ pub(crate) fn alignment_frame(
 pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64, size: f64) -> bool {
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
+    // Another row of the page starting where this one does is an edge text is set on (the labels
+    // of a list's other items, where the commonest edge is the items' text): a row from that edge
+    // to the right one is a full-width item with its middle near the page's, no centred title.
+    let shared = |left: f64| lines.iter().enumerate().any(|(i, l)| !block.lines.contains(&i) && (l.rect[0] - left).abs() < 0.5);
+    let edge = neighbour_left(lines, block);
+    let own_edge = |left: f64| !shared(left) && edge.is_none_or(|edge| (left - edge).abs() > size * 0.5);
     if block.rows.len() > 1 {
         // Both edges ragged about one axis: some row stands in from the left and from the right
         // edge by about as much. An indented first row that reaches the right edge, and a short
@@ -149,19 +155,21 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         // row opening with a label or an outdent (a list item "a ⇥ Think of …").
         let rest: Vec<f64> = rects.iter().skip(1).map(|r| r[0]).collect();
         let one_left = rest.len() >= 2 && rest.iter().all(|l| (l - rest[0]).abs() < 0.5);
+        // Rows of about one width stand in from the edges by less than that: like a lone row,
+        // they are a title when each sits on the page's centre, on an edge of its own, and a row
+        // stands in from both edges about equally. A centred title a rewrite wrapped in its own
+        // box ("Opinion of the / Supreme Court") was taken for left-aligned, and the next edit set
+        // its first row at the left of that box.
+        let slight = |r: &[f64; 4]| (r[0] - left > 0.5 && right - r[2] > 0.5).then_some(((r[0] - left) - (right - r[2])).abs());
+        let on_page_centre = rects.iter().all(|r| ((r[0] + r[2]) / 2.0 - page_centre).abs() < size && own_edge(r[0]))
+            && rects.iter().filter_map(slight).any(|asymmetry| asymmetry < size * 0.5);
         return rects.len() == block.rows.len()
             && !one_left
-            && rects.iter().filter_map(inset).any(|asymmetry| asymmetry < size)
+            && (rects.iter().filter_map(inset).any(|asymmetry| asymmetry < size) || on_page_centre)
             && rects.iter().all(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size)
             && justified_edge(block, lines).is_none();
     }
-    // Another row of the page starting where this one does is an edge text is set on (the labels
-    // of a list's other items, where the commonest edge is the items' text): a row from that edge
-    // to the right one is a full-width item with its middle near the page's, no centred title.
-    let shared = |left: f64| lines.iter().enumerate().any(|(i, l)| !block.lines.contains(&i) && (l.rect[0] - left).abs() < 0.5);
-    lefts.first().is_some_and(|left| {
-        (centre - page_centre).abs() < size && !shared(*left) && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
-    })
+    lefts.first().is_some_and(|left| (centre - page_centre).abs() < size && own_edge(*left))
 }
 
 /// How much (in em) even the narrowest word gap of the one wrapped row of a paragraph must be wider

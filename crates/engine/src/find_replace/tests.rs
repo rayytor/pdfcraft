@@ -339,3 +339,36 @@ fn nothing_to_find_is_refused() {
     let (s, id) = open(crate::tests::fixture(1));
     assert!(matches!(s.get(id).unwrap().plan_replace(&[0], &query("  ", "x"), Which::All, None), Err(EditError::Invalid(_))));
 }
+
+/// A centred title that a longer replacement wrapped in its own box ("Opinion of the" over
+/// "Supreme Court", two rows of about one width) stays centred through the next replacement. Its
+/// rows stood in from the box's edges by too little to read as centred, and "Op of the" was set at
+/// the left of the box (Dokuman: the heading of a court opinion, `05` page 21).
+#[test]
+fn a_wrapped_centred_title_stays_centred_through_the_next_replacement() {
+    let body = "BT /F1 10 Tf 12 TL 72 700 Td (The body of the page runs from the left margin to the right one, so that the title) Tj \
+                T* (above it is the only text that stands on the middle of the page and on no edge of) Tj T* (the body.) Tj ET";
+    let (mut s, id) = open(pdf(&format!("BT /F1 11 Tf 248.3 740 Td (Opinion of the Court) Tj ET {body}")));
+    let centres = |s: &Session| -> Vec<f64> {
+        let doc = s.get(id).unwrap();
+        let lines = doc.text_lines(0);
+        let block = doc.text_blocks(0).into_iter().find(|b| b.text.contains("of the")).unwrap();
+        block
+            .rows
+            .iter()
+            .map(|row| {
+                let x0 = row.iter().map(|i| lines[*i].rect[0]).fold(f64::MAX, f64::min);
+                let x1 = row.iter().map(|i| lines[*i].rect[2]).fold(f64::MIN, f64::max);
+                (x0 + x1) / 2.0
+            })
+            .collect()
+    };
+    let centre = centres(&s)[0];
+    assert!((centre - 297.5).abs() < 1.0, "{centre}");
+    replace_all(&mut s, id, &query("Court", "Supreme Court"));
+    let rows = centres(&s);
+    assert!(rows.len() == 2 && rows.iter().all(|c| (c - centre).abs() < 1.0), "{rows:?}");
+    replace_all(&mut s, id, &query("Opinion", "Op"));
+    let rows = centres(&s);
+    assert!(rows.len() == 2 && rows.iter().all(|c| (c - centre).abs() < 1.0), "{rows:?}");
+}
