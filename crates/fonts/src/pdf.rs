@@ -1796,6 +1796,9 @@ fn glyph_component(part: &str) -> Option<String> {
     if let Ok(i) = crate::encodings::NAMES.binary_search_by(|(n, _)| (*n).cmp(part)) {
         return char::from_u32(crate::encodings::NAMES[i].1).map(String::from);
     }
+    if let Ok(i) = crate::encodings::MATH_NAMES.binary_search_by(|(n, _)| (*n).cmp(part)) {
+        return char::from_u32(crate::encodings::MATH_NAMES[i].1).map(String::from);
+    }
     // `from_str_radix` accepts a leading `+` and lowercase digits, and the glyph list
     // specification's digits are uppercase only (`uni20ac` names nothing), so they are checked.
     let hexish = |h: &str| !h.is_empty() && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'));
@@ -2425,6 +2428,36 @@ mod encoding_tests {
         assert!(m.encode("Q").is_none());
         // The space has no glyph of its own in a subset and is drawn as a gap: not refused here.
         assert!(m.encode("x x").is_some());
+    }
+
+    /// The glyph names of TeX's math symbol fonts read as the characters they draw: a ket `|0⟩`
+    /// set with `cmsy`'s `angbracketright` read as `|0`, and a rewrite of its paragraph left the
+    /// bracket out.
+    #[test]
+    fn tex_math_glyph_names_read_as_their_characters() {
+        assert!(crate::encodings::MATH_NAMES.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(glyph_unicode("angbracketright"), Some('\u{27E9}'));
+        assert_eq!(glyph_unicode("angbracketleft"), Some('\u{27E8}'));
+        assert_eq!(glyph_unicode("lessequal"), Some('≤'));
+        let mut doc = Document::new_empty();
+        let differences = vec![Object::Int(104), Object::name("angbracketleft"), Object::name("angbracketright"), Object::name("bar")];
+        let encoding: Dict =
+            [(b"Type".to_vec(), Object::name("Encoding")), (b"Differences".to_vec(), Object::Array(differences))].into_iter().collect();
+        let encoding = doc.add(encoding);
+        let font: Dict = [
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("CMSY10")),
+            (b"FirstChar".to_vec(), Object::Int(104)),
+            (b"LastChar".to_vec(), Object::Int(106)),
+            (b"Widths".to_vec(), Object::Array(vec![Object::Int(389); 3])),
+            (b"Encoding".to_vec(), Object::Ref(encoding)),
+        ]
+        .into_iter()
+        .collect();
+        let m = Metrics::from_dict(&doc, &font);
+        assert_eq!(m.decode(b"jhi"), "|\u{27E8}\u{27E9}");
+        assert_eq!(m.encode("\u{27E9}"), Some(vec![105]));
     }
 
     #[test]
