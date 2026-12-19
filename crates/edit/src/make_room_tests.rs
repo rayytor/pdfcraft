@@ -209,3 +209,27 @@ fn a_row_grown_under_the_picture_pushes_the_rows_below_it_by_a_row() {
     assert!(line(&after, "grown row")[1] > line(&after, "row00 below")[3], "and stay in order");
     assert_eq!(line(&after, "eeee ffff"), line(&before, "eeee ffff"));
 }
+
+/// A numbered list whose numbers stand apart from their items' text, a blank to fill in between
+/// (a lesson book): an item that loses a row gives its room to the items under it, and each of
+/// their numbers moves up with its text and its blank. The numbers stayed where they were,
+/// a row under their items (Dokuman: Backspace that moved an item's text out to the margin).
+#[test]
+fn numbers_apart_from_their_items_move_up_with_them() {
+    let content = format!(
+        "{}{}{}0 G 80 699 25 0.6 re f 80 675 25 0.6 re f\n",
+        rows(110.0, 700.0, &["aaaa bbbb cccc", "dddd"]),
+        rows(72.0, 676.0, &["2"]),
+        rows(110.0, 676.0, &["eeee ffff gggg"]),
+    );
+    let mut doc = page(&content);
+    let before = shown(&doc);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let item = blocks.iter().position(|b| b.text.starts_with("aaaa")).unwrap();
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, item, Some("aaaa bbbb"), &style).unwrap();
+    let after = shown(&doc);
+    let rise = |text: &str| line(&after, text)[3] - line(&before, text)[3];
+    assert!((rise("eeee ffff gggg") - 12.0).abs() < 0.5, "the next item's text moves up a row: {after:?}");
+    assert!((rise("2") - rise("eeee ffff gggg")).abs() < 0.5, "its number moves with it: {after:?}");
+}
