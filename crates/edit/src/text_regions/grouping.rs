@@ -479,6 +479,27 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
 }
 
 /// A hyphen alone: what ends a row whose last word a wrap split.
+/// Whether `row` is only a list's number or letter (`1`, `12.`, `a)`) and `next`, the row after
+/// it, stands level with it on its right: on the same baseline, starting past its end.
+fn numbers_the_row_beside(row: &[usize], next: Option<&Vec<usize>>, lines: &[TextLine]) -> bool {
+    let text: String = row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect();
+    let text = text.trim();
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    let lead = if digits > 0 { digits } else { text.chars().take_while(char::is_ascii_alphabetic).count() };
+    let number = (digits > 0 && digits <= 3 || digits == 0 && lead == 1)
+        // ASCII digits or letter: `lead` counts bytes as well as characters.
+        && matches!(&text[lead..], "" | "." | ")");
+    if !number {
+        return false;
+    }
+    let (Some(first), Some(frame)) = (row.first().and_then(|i| lines.get(*i)), frame_row_rect(row, lines)) else { return false };
+    let Some(next) = next else { return false };
+    let (Some(nfirst), Some(nframe)) = (next.first().and_then(|i| lines.get(*i)), frame_row_rect(next, lines)) else { return false };
+    same_plane(first, nfirst)
+        && (first.frame_origin().1 - nfirst.frame_origin().1).abs() < first.size.min(nfirst.size) * 0.2
+        && nframe[0] > frame[2]
+}
+
 fn is_hyphen(text: &str) -> bool {
     matches!(text.trim_end(), "-" | "\u{2010}" | "\u{2011}" | "\u{00AD}")
 }
@@ -628,6 +649,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // happens to start a row with a dash (" – that") is no item.
             let wrapped = first.soft_break && block.lines.last().and_then(|i| lines.get(*i)).is_some_and(|l| same_plane(l, first));
             if starts_list_item(row, lines) && !wrapped {
+                return false;
+            }
+            // A lone number (or letter) with the next row level with it on its right is that row's
+            // number, an item of a list ("1", a blank to fill in, then the item's text), however
+            // well it lines up with the row above: it read as the last row of the line asking for
+            // the list, and Backspace at the start of the first item joined the item to that line.
+            if numbers_the_row_beside(row, rows.get(row_at.saturating_add(1)), lines) {
                 return false;
             }
             let Some(prev_row) = block.rows.last() else { return false };

@@ -4491,6 +4491,29 @@ fn a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it() {
     );
 }
 
+/// A numbered list under the line that asks for it, each number at that line's left edge and
+/// the item's text level with it further right, past a blank to fill in (a lesson book): the
+/// first number is the first item's, not the last row of the line above (Dokuman: Backspace at
+/// the start of the first item joined it to that line, in its bold, behind the number).
+#[test]
+fn a_lone_number_level_with_its_items_text_is_no_row_of_the_paragraph_above() {
+    let doc = text_page(
+        "BT /F1 10 Tf 1 0 0 1 72 700 Tm (Write True or False for the) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 72 687 Tm (statements below.) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 72 674 Tm (1) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 110 674 Tm (All students learn best in the same way.) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 72 648 Tm (2) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 110 648 Tm (Role-plays help some learners.) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["Write True or False for the statements below.", "1", "All students learn best in the same way.", "2", "Role-plays help some learners."],
+        "each number is a paragraph of its own, as the second one already was"
+    );
+}
+
 fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let c = p.dict.get(b"Contents").unwrap();
