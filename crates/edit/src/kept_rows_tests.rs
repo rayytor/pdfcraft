@@ -203,3 +203,24 @@ fn a_line_end_taken_away_joins_the_next_line_onto_its_row() {
     let lines: Vec<String> = text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
     assert!(lines.iter().any(|l| l.contains("below.All")), "the next line goes on in the row: {lines:?}");
 }
+
+/// The line joined onto the row above (as in the test before) came from a row set further down
+/// than the paragraph's own step (a list item under the line asking for the list, Dokuman): the
+/// row it wraps onto is set at the paragraph's step, not where that farther row was.
+#[test]
+fn the_row_a_joined_line_wraps_onto_takes_the_paragraphs_step() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Write True or False for the) Tj T* (statements below.) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 72 670.5 Tm (All students learn best in the same way, as the book says.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "one paragraph: {:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    let joined = blocks[0].reflow_text.replace("below.\nAll", "below.All");
+    rewrite_block(&mut doc, 0, 0, Some(&joined), &typed()).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let baselines: Vec<f64> = lines.iter().filter(|l| !l.text.trim().is_empty()).map(|l| l.baseline()[1]).collect();
+    assert!(baselines.len() >= 3, "the joined text wraps: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+    for pair in baselines.windows(2) {
+        assert!((pair[0] - pair[1] - 12.0).abs() < 0.1, "rows 12 points apart: {baselines:?}");
+    }
+}

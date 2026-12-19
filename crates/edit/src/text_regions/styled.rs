@@ -2328,11 +2328,16 @@ struct SourceWraps {
     before: usize,
     /// The draft's characters from this on are the source's.
     after: usize,
+    /// The first draft position where a source row started that the draft glued onto the row
+    /// before it (a line end taken away): rows wrapped anew after it are set at the paragraph's
+    /// step, not where the source's rows of their numbers were.
+    glued: Option<usize>,
 }
 
 impl SourceWraps {
     fn of(block: &TextBlock, draft: &str) -> Self {
         let mut starts = std::collections::BTreeMap::new();
+        let mut glued_at = None;
         let (map, before, after) = draft_origins(block, draft);
         if source_rows(block).is_some() {
             let old: Vec<char> = block.editor_text.chars().collect();
@@ -2357,11 +2362,13 @@ impl SourceWraps {
                             if !a.is_whitespace() && (spaced_letter(*a) || spaced_letter(*b)));
                     if !glued {
                         starts.insert(j, hyphen);
+                    } else if glued_at.is_none() {
+                        glued_at = Some(j);
                     }
                 }
             }
         }
-        Self { starts, before, after }
+        Self { starts, before, after, glued: glued_at }
     }
 
     /// The wraps a rewrite of `block` as `draft` in `style` keeps: all the source's where every
@@ -2395,7 +2402,7 @@ impl SourceWraps {
     }
 
     fn none() -> Self {
-        Self { starts: Default::default(), before: 0, after: usize::MAX }
+        Self { starts: Default::default(), before: 0, after: usize::MAX, glued: None }
     }
 
     /// These wraps for the rows above the first that `flow` moves or shortens.
@@ -2419,7 +2426,7 @@ impl SourceWraps {
             return Self { after: usize::MAX, ..self };
         };
         let starts = self.starts.into_iter().filter(|(at, _)| *at <= cut).collect();
-        Self { starts, before: self.before.min(cut + 1), after: usize::MAX }
+        Self { starts, before: self.before.min(cut + 1), after: usize::MAX, glued: self.glued }
     }
 }
 
@@ -4228,13 +4235,23 @@ pub(crate) fn rewrite_styled_block(
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
     const LINE_EM: f64 = 1.2;
     let sizes = row_sizes(&rows, lines);
-    // The step each row of the source was from the one below, where it had one.
-    let leads: Vec<f64> = (0..rows.len())
-        .map(|r| {
-            let pair = block.rows.get(r).zip(block.rows.get(r + 1)).and_then(|(a, b)| Some((main_line(a, lines)?, main_line(b, lines)?)));
-            pair.map(|(a, b)| (a.origin.baseline - b.origin.baseline).abs()).filter(|v| *v > 0.0).unwrap_or(source_leading)
-        })
-        .collect();
+    // The step each row of the source was from the one below, where it had one. A row after the
+    // first that the draft wraps onto anew, not where a source row started, takes the step of the
+    // row above it instead: a line joined onto the row above it (Backspace at its start, Dokuman)
+    // came from farther down (a list item under the line asking for it), and the row it wrapped
+    // onto was set as far down as that line had been.
+    let source_step = |r: usize| {
+        let pair = block.rows.get(r).zip(block.rows.get(r + 1)).and_then(|(a, b)| Some((main_line(a, lines)?, main_line(b, lines)?)));
+        pair.map(|(a, b)| (a.origin.baseline - b.origin.baseline).abs()).filter(|v| *v > 0.0).unwrap_or(source_leading)
+    };
+    let wrapped_anew = |r: usize| {
+        row_ranges.get(r + 1).is_some_and(|next| source_wraps.glued.is_some_and(|g| next.start > g) && !source_wraps.starts.contains_key(&next.start))
+    };
+    let mut leads: Vec<f64> = Vec::with_capacity(rows.len());
+    for r in 0..rows.len() {
+        let above = leads.last().copied().filter(|_| wrapped_anew(r));
+        leads.push(above.unwrap_or_else(|| source_step(r)));
+    }
     let most_grown = growths.iter().copied().fold(1.0, f64::max);
     let pitch = (source_leading * most_grown).max(row_step(style, largest, source_leading, most_grown)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
@@ -4264,6 +4281,9 @@ pub(crate) fn rewrite_styled_block(
             && style.size.is_none()
             && style.space_after.is_none()
             && !resized
+            // A row wrapped anew follows from the row above it (see `leads`), not from the source
+            // row that had its number.
+            && (row_index == 0 || !wrapped_anew(row_index - 1))
             && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
             baseline = main.origin.baseline;
