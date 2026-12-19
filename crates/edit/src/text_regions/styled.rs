@@ -2350,7 +2350,11 @@ impl SourceWraps {
                     // A row that started a word (after the space the wrap swallowed) no longer does
                     // when the draft took that space away: the word is whole again and wraps as
                     // one, not at the old place in the middle of it (Backspace at a row's start).
-                    let glued = !hyphen && matches!((new.get(j - 1), new.get(j)), (Some(a), Some(b)) if spaced_letter(*a) && spaced_letter(*b));
+                    // So with a mark before it ("below." and "All", the line end between them
+                    // taken away): the two are one word now, and the next line goes on in the row.
+                    let glued = !hyphen
+                        && matches!((new.get(j - 1), new.get(j)), (Some(a), Some(b))
+                            if !a.is_whitespace() && (spaced_letter(*a) || spaced_letter(*b)));
                     if !glued {
                         starts.insert(j, hyphen);
                     }

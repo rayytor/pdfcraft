@@ -183,3 +183,23 @@ fn a_space_typed_in_a_row_leaves_the_rows_above_it_as_they_were() {
     // The row typed in stays on its baseline too.
     assert!((before[3][0].2 - after[3][0].2).abs() < 1e-4, "{} {}", before[3][0].2, after[3][0].2);
 }
+
+/// A line end taken away inside a paragraph (Backspace at the start of its second line, Dokuman):
+/// the line after it goes on in the row it ended, as far as there is room. It stayed on a row of
+/// its own: the text without the line end was the one the paragraph's rows read as already, a
+/// short row's end being read as a line wrap, and the rows were kept as the source drew them.
+#[test]
+fn a_line_end_taken_away_joins_the_next_line_onto_its_row() {
+    let mut doc = page(
+        "BT /F1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Write True or False for the) Tj T* (statements below.) Tj T* \
+         (All students learn best in the same way.) Tj ET",
+    );
+    let blocks = text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "one paragraph: {:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
+    let source = blocks[0].reflow_text.clone();
+    assert!(source.contains("below.\nAll"), "the short row ends a line: {source:?}");
+    let joined = source.replace("below.\nAll", "below.All");
+    rewrite_block(&mut doc, 0, 0, Some(&joined), &typed()).unwrap();
+    let lines: Vec<String> = text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l.contains("below.All")), "the next line goes on in the row: {lines:?}");
+}
