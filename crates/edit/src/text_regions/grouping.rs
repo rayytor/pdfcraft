@@ -495,9 +495,7 @@ fn numbers_the_row_beside(row: &[usize], next: Option<&Vec<usize>>, lines: &[Tex
     let (Some(first), Some(frame)) = (row.first().and_then(|i| lines.get(*i)), frame_row_rect(row, lines)) else { return false };
     let Some(next) = next else { return false };
     let (Some(nfirst), Some(nframe)) = (next.first().and_then(|i| lines.get(*i)), frame_row_rect(next, lines)) else { return false };
-    same_plane(first, nfirst)
-        && (first.frame_origin().1 - nfirst.frame_origin().1).abs() < first.size.min(nfirst.size) * 0.2
-        && nframe[0] > frame[2]
+    same_plane(first, nfirst) && (first.frame_origin().1 - nfirst.frame_origin().1).abs() < first.size.min(nfirst.size) * 0.2 && nframe[0] > frame[2]
 }
 
 fn is_hyphen(text: &str) -> bool {
