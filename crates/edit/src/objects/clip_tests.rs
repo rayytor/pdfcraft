@@ -176,6 +176,31 @@ fn artwork_inheriting_resources_pastes_only_when_it_names_none() {
     }
 }
 
+/// A Type 3 font without resources of its own (the stand-in letters written for a font that
+/// lacks them, such as Turkish letters typed in Helvetica) pastes on to a page whose names
+/// differ when its glyphs are plain outlines; a glyph that names a resource is still refused.
+#[test]
+fn type3_text_pastes_when_its_glyphs_name_no_resource() {
+    for (glyph, pastes) in [("600 0 0 0 500 700 d1 0 0 500 700 re f", true), ("600 0 d0 /Art Do", false)] {
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 9 0 R >> >> >>".into(),
+            stream("BT /F1 12 Tf 20 250 Td (a) Tj ET"),
+            stream(""),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [600] >>".into(),
+            stream(glyph),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        ]);
+        let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+        assert!(!all.is_empty());
+        let copied = copy_objects(&doc, 0, &all).unwrap();
+        let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+        assert_eq!(pasted.is_ok(), pastes, "{glyph}: {pasted:?}");
+    }
+}
+
 #[test]
 fn added_content_is_copied_with_everything_its_stream_paints() {
     let mut doc = two_pages(SOURCE, "");

@@ -555,8 +555,8 @@ pub(crate) fn resource_operand(op: &Op) -> Result<Option<(&'static [u8], usize)>
 /// Whether `op` draws a Form XObject (`Do`), Type 3 font (`Tf`) or tiling pattern (`scn`/`SCN`) from
 /// `resources` that has no `/Resources` of its own, and so inherits the ones it is drawn with. A
 /// form or pattern whose content names no resource inherits nothing (a filled shape, say), so it
-/// needs no renaming; its content is read within `budget`. A Type 3 font's glyphs are not read,
-/// and always count.
+/// needs no renaming; its content is read within `budget`. A Type 3 font counts when any of its
+/// glyphs names a resource.
 fn inherits_resources(doc: &Document, resources: &Dict, op: &Op, budget: &mut DecodeBudget) -> bool {
     let Ok(Some((cat @ (b"XObject" | b"Font" | b"Pattern"), i))) = resource_operand(op) else { return false };
     let Some(Object::Name(name)) = op.operands.get(i) else { return false };
@@ -575,7 +575,21 @@ fn inherits_resources(doc: &Document, resources: &Dict, op: &Op, budget: &mut De
         // A shading pattern has no content of its own.
         _ => int_of(doc, dict, b"PatternType") == Some(1),
     };
-    drawn && dict.get(b"Resources").is_none() && (cat == b"Font" || stream.is_none_or(|s| names_resources(doc, s, budget)))
+    if !drawn || dict.get(b"Resources").is_some() {
+        return false;
+    }
+    if cat == b"Font" {
+        // A Type 3 font's glyphs are content streams of their own (`/CharProcs`). Glyphs that
+        // are plain outlines name no resource and inherit nothing: the stand-in letters this
+        // engine writes for a font that lacks them are such. Anything unreadable counts.
+        let procs = dict.get(b"CharProcs").map(|p| doc.resolve(p));
+        let Some(procs) = procs.as_ref().and_then(|p| p.as_dict()) else { return true };
+        return procs.iter().any(|(_, glyph)| match &*doc.resolve(glyph) {
+            Object::Stream(s) => names_resources(doc, s, budget),
+            _ => true,
+        });
+    }
+    stream.is_none_or(|s| names_resources(doc, s, budget))
 }
 
 /// Whether content stream `s` names a resource (or can't be read within `budget` to tell): device
