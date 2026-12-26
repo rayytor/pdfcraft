@@ -52,6 +52,7 @@ mod editor;
 mod emptied;
 pub(crate) use emptied::emptied;
 mod fallback;
+mod formatting;
 pub mod forms;
 mod interp;
 mod join;
@@ -133,6 +134,7 @@ pub(crate) use fallback::{SOURCE_SPACE_CALLS, take_source_character_measurements
 #[cfg(test)]
 use fallback::{add_type3_font, is_type3_fallback};
 pub(crate) use fallback::{glyph_path, type3_font_dict, unique_font_name};
+pub use formatting::{changes_formatting, is_plain_formatting, merged_formatting, without_own_formatting};
 #[cfg(test)]
 pub(crate) use interp::METRICS_BUILT;
 pub(crate) use interp::NO_CODE;

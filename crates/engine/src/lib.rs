@@ -33,6 +33,7 @@ pub mod export;
 pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
+mod formatting;
 mod history;
 pub mod js;
 mod layers;
@@ -209,6 +210,8 @@ pub const MAX_STAMP_LINE: usize = 200;
 mod document_actions_tests;
 #[cfg(test)]
 mod flow_text_tests;
+#[cfg(test)]
+mod formatting_tests;
 #[cfg(test)]
 mod margins_tests;
 #[cfg(test)]

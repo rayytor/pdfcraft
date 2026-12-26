@@ -1737,7 +1737,7 @@ fn kept_column(
 /// Whether the rows of `block` are set from its left edge: the rows a wrap began in each of its
 /// lines start at one place, and its rows do not all end at one right edge while they start apart
 /// (text set to the right).
-fn starts_at_left(block: &TextBlock, lines: &[TextLine]) -> bool {
+pub(super) fn starts_at_left(block: &TextBlock, lines: &[TextLine]) -> bool {
     let tolerance = block.size.max(1.0) * 0.1;
     let wrapped = block.wrapped_rows();
     let agree = |values: &[f64]| {

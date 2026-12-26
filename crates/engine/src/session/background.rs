@@ -11,6 +11,7 @@ use std::sync::Arc;
 use super::editing::{content_bytes, sync_script_history, take_xfa_output};
 use super::{Session, sync_xfa_state};
 use crate::edit::{EditCtx, check_permission, run_edit};
+use crate::formatting::Rework;
 use crate::history::{MAX_UNDO, Scope, scope_of, uses_scripts};
 use crate::{DocId, Edit, EditError, EditNotice, Label, guard, note_warnings, scan_colours};
 
@@ -57,6 +58,8 @@ pub struct ContentJob {
     learned: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
     /// [`Session::keep_text_on`].
     text_kept_on: Vec<usize>,
+    /// Each edit put together with the formatting changes before it, where it is one.
+    reworks: Vec<Option<Rework>>,
 }
 
 /// What a [`ContentJob`] worked out, to hand to [`Session::finish_content_job`].
@@ -87,6 +90,7 @@ struct EditWorked {
     next: pdfcraft_cos::Document,
     bytes: Arc<Vec<u8>>,
     notices: Vec<EditNotice>,
+    rework: Option<Rework>,
 }
 
 /// What [`Session::finish_content_job`] did.
@@ -145,6 +149,7 @@ impl Session {
                 _ => return None,
             },
         };
+        let reworks = edits.iter().map(|edit| editor.rework(&base, edit)).collect();
         let spare = Self::spare_for(&mut doc.spare, base.bytes());
         let blocks = edits.iter().find_map(|edit| match edit {
             Edit::EditTextBlock { page, .. } => editor.cached_text_blocks(&base, *page).map(|b| (*page, b)),
@@ -167,6 +172,7 @@ impl Session {
             blocks,
             learned: None,
             text_kept_on: doc.text_kept_on.clone(),
+            reworks,
         })
     }
 
@@ -189,14 +195,14 @@ impl Session {
         }
         let Some(worked) = work.result? else { return Ok(JobDone::Again) };
         let Some(editor) = doc.editor.as_mut() else { return Ok(JobDone::Again) };
-        let (index, label, edit, next, bytes, notices) = match worked {
+        let (index, label, edit, next, bytes, notices, rework) = match worked {
             Worked::TakenBack { bytes } => {
                 Self::take_back_worked(doc, bytes);
                 return Ok(JobDone::TakenBack);
             }
             Worked::Edit(worked) => {
-                let EditWorked { index, label, edit, next, bytes, notices } = *worked;
-                (index, label, edit, next, bytes, notices)
+                let EditWorked { index, label, edit, next, bytes, notices, rework } = *worked;
+                (index, label, edit, next, bytes, notices, rework)
             }
         };
         if work.kind == JobKind::Replace {
@@ -210,6 +216,9 @@ impl Session {
         // As `apply` from here on.
         doc.edit_notices.clear();
         let previous = std::mem::replace(&mut editor.cos, next);
+        if let Some(rework) = rework {
+            editor.remember_formatting(rework);
+        }
         let keys = editor.keys.clone();
         editor.undo.push((label, previous, keys, Scope::Content));
         if editor.undo.len() > MAX_UNDO {
@@ -289,14 +298,27 @@ impl ContentJob {
         cx.pages = self.pages.len();
         cx.highlight = self.highlight;
         cx.today = self.today;
-        let mut next = self.base.clone();
-        let r = guard(|| run_edit(&mut next, &edit, &mut cx));
-        r.unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
+        let mut write = |next: &mut pdfcraft_cos::Document, edit: &Edit| {
+            guard(|| run_edit(next, edit, &mut cx))
+                .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))
+        };
+        let mut rework = self.reworks.get_mut(index).and_then(Option::take);
+        let next = match rework.as_mut().and_then(|r| r.made(&mut write)) {
+            Some(made) => made,
+            None => {
+                let mut next = self.base.clone();
+                write(&mut next, &edit)?;
+                if let Some(rework) = &mut rework {
+                    rework.begin_anew(&self.base, &edit);
+                }
+                next
+            }
+        };
         super::editing::text_stays_on(&self.text_kept_on, &edit, &self.base, &next)?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
             .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
-        Ok(EditWorked { index, label: edit.label(), edit, next, bytes, notices })
+        Ok(EditWorked { index, label: edit.label(), edit, next, bytes, notices, rework })
     }
 
     /// As `prepare_ocr_text_edit` on the base: a rewrite of invisible OCR text also covers the

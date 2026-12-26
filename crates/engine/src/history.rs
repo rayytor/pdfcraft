@@ -173,6 +173,8 @@ pub(crate) struct Editor {
     pub(crate) field_appearances: pdfcraft_forms::FieldAppearanceCache,
     /// The text blocks last computed for one page, reused while the document is unchanged.
     pub(crate) text_blocks: TextBlocksCache,
+    /// What the last changes of paragraphs' formatting began with; see [`crate::formatting`].
+    pub(crate) formatted: Vec<crate::formatting::Formatted>,
 }
 
 /// One page's text blocks ([`pdfcraft_edit::text_blocks`]) and the document state they were read
