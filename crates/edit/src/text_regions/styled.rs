@@ -3489,8 +3489,12 @@ fn item_sources(
     lines: &[TextLine],
     style: &BlockStyle,
 ) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
-    let sources = arrows_in_their_font(block, draft, draft_sources(block, draft, style)?, lines, style);
-    Ok(body_after_marker(doc, page, block, draft, sources, lines, style))
+    let mut sources = draft_sources(block, draft, style)?;
+    if item_beside_bare_arrow(block, lines).is_none() {
+        sources = body_after_marker(doc, page, block, draft, sources, lines, style);
+    }
+    // Last: the text after a marker may hold the next item's arrow.
+    Ok(arrows_in_their_font(block, draft, sources, lines, style))
 }
 
 /// `sources` with the arrow a draft's line opens with as its bullet ([`ARROW`]) in the font the

@@ -397,7 +397,9 @@ fn enter_after_an_arrow_keeps_the_texts_font() {
 #[test]
 fn a_new_items_arrow_is_drawn_like_the_others() {
     let style = BlockStyle { list_item: true, paragraphs: true, push_below: true, ..Default::default() };
-    for (from, to) in [("Third item of the list.", "Third item of the list.\n\u{27A1} "), ("Third item", "Third\n\u{27A1} item")] {
+    for (from, to) in
+        [("Third item of the list.", "Third item of the list.\n\u{27A1} "), ("Third item", "Third\n\u{27A1} item"), ("Third", "\n\u{27A1} Third")]
+    {
         let mut doc = arrow_list();
         let (at, text) = at_paragraph(&doc, "Third");
         let edit = rewrite_block(&mut doc, 0, at, Some(&text.replacen(from, to, 1)), &style).unwrap();
