@@ -514,3 +514,25 @@ fn a_join_on_a_full_page_leaves_its_last_row_over_the_page_number() {
     assert!((middle - last - 16.0).abs() < 0.01, "{now:?}");
     assert!(last >= 60.0 - 0.01, "{now:?}");
 }
+
+/// The rule over the page number (Dokuman), the lowest thing the page draws over it, belongs to
+/// the footer: it does not overflow the page and does not move on. A paper's page that got one row
+/// too many moved its rule on, whose page then overflowed by its own, and so on to the last page.
+#[test]
+fn the_rule_over_the_page_number_stays_when_text_moves_on() {
+    let rule = "72 56 m 528 56 l S";
+    let body = |n: &str| [line(700.0, n), line(100.0, "Its last line."), rule.into()].join(" ");
+    let over = [line(700.0, "First page."), line(100.0, "Its last line."), line(76.0, "One row too many."), rule.into()].join(" ");
+    let mut doc = book(&[&over, &body("Second page."), &line(700.0, "Third page."), &body("Fourth page.")]);
+    // The page goes as low as its text.
+    let lowest = text::page_lowest(&doc, 1).unwrap().unwrap();
+    assert!((90.0..100.0).contains(&lowest), "{lowest}");
+    assert!(!text::page_overflows(&doc, 1).unwrap());
+    assert!(text::push_to_next_page_from(&mut doc, 0, Some(lowest)).unwrap());
+    let doc = reopen(&doc);
+    assert!(rows(&doc, 1).iter().any(|(t, _)| t == "One row too many."));
+    for page in 0..2 {
+        let rules: Vec<[f64; 4]> = text::page_drawings(&doc, page).unwrap().into_iter().map(|d| d.rect).collect();
+        assert_eq!(rules, [[72.0, 56.0, 528.0, 56.0]], "page {}", page + 1);
+    }
+}

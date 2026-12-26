@@ -175,11 +175,12 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let height = media[3] - media[1];
     let fixed = furniture_where(doc, page, &blocks, true);
     let middle = (media[1] + media[3]) / 2.0;
-    let (mut head, mut foot, mut foot_end) = (None::<f64>, None::<f64>, None::<f64>);
+    let (mut head, mut head_end, mut foot, mut foot_end) = (None::<f64>, None::<f64>, None::<f64>, None::<f64>);
     for i in &fixed {
         let r = blocks[*i].rect;
         if (r[1] + r[3]) / 2.0 >= middle {
             head = Some(head.map_or(r[1], |h| h.min(r[1])));
+            head_end = Some(head_end.map_or(r[3], |h| h.max(r[3])));
         } else {
             foot = Some(foot.map_or(r[3], |f| f.max(r[3])));
             foot_end = Some(foot_end.map_or(r[1], |f| f.min(r[1])));
@@ -243,11 +244,19 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
         let background = r[2] - r[0] >= width * BACKGROUND && r[3] - r[1] >= height * BACKGROUND;
         head.is_none_or(|h| centre < h) && r[3] > floor && r[1] < media[3] && !background
     };
+    // The rule over a page number (or under a running header) is no further from it than the number
+    // is high. Taken for body text it was the lowest thing on every page of a paper: a page that
+    // got one row moved its rule on to the next page, whose own rule overflowed in turn, and one
+    // Backspace ran through 74 pages.
     let by_footer = |r: [f64; 4]| {
         let centre = (r[1] + r[3]) / 2.0;
-        foot.zip(foot_end).is_some_and(|(top, end)| centre <= top && centre >= end - FOOT_ZONE)
+        foot.zip(foot_end).is_some_and(|(top, end)| centre <= top + (top - end) && centre >= end - FOOT_ZONE)
     };
-    // What is drawn beside the footer belongs to it when a page around draws the like at that
+    let by_header = |r: [f64; 4]| {
+        let centre = (r[1] + r[3]) / 2.0;
+        head.zip(head_end).is_some_and(|(bottom, end)| centre >= bottom - (end - bottom))
+    };
+    // What is drawn beside the footer or the header belongs to it when a page around draws the like at that
     // height (a rule or an ornament by the page number); a shape an overflow pushed down there
     // does not repeat. The pages around are read only when something lies there.
     let around = std::cell::OnceCell::new();
@@ -266,7 +275,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
         // The same size at the same height; left and right pages mirror each other.
         others.iter().any(|o| (o[1] - r[1]).abs() < 2.0 && (o[3] - r[3]).abs() < 2.0 && ((o[2] - o[0]) - (r[2] - r[0])).abs() < 2.0)
     };
-    let in_body = |r: [f64; 4]| placed(r) && !(by_footer(r) && repeats(r));
+    let in_body = |r: [f64; 4]| placed(r) && !((by_footer(r) || by_header(r)) && repeats(r));
     let mut things = Vec::new();
     let mut drawn = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
