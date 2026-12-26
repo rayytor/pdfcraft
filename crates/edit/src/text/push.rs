@@ -644,6 +644,18 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
             out.insert(i);
         }
     }
+    // A page number may stand in an ornament with letters of its own (a compass rose, its N under
+    // the number and its S over it): what repeats right beside or over what is furniture already
+    // is too. The number had another letter under it, moved away with the text above it, and the
+    // letters it left, two of them now one paragraph, gave every paragraph after them another
+    // place in the list: the window went on typing in the wrong one (book `1903e365`, page 33).
+    let near = |a: &super::TextBlock, b: &super::TextBlock| {
+        let apart = |i: usize| (a.rect[i] - b.rect[i + 2]).max(b.rect[i] - a.rect[i + 2]);
+        apart(0).max(apart(1)) <= a.size.max(b.size)
+    };
+    while let Some(i) = (0..blocks.len()).find(|i| repeats[*i] && !out.contains(i) && out.iter().any(|j| near(&blocks[*i], &blocks[*j]))) {
+        out.insert(i);
+    }
     out
 }
 

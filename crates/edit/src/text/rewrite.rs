@@ -462,6 +462,10 @@ fn trailing_breaks_as_line_ends(text: &str) -> String {
 
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
+        eprintln!(
+            style.paragraphs, style.list_item, style.rows_made, style.lead_made, style.blank_hang, style.blank_gap
+        );
+    }
     // A line break typed after the paragraph's last letter (U+2028, Shift+Enter) is an empty row
     // at its end, as a line end there is.
     let ended = text.map(trailing_breaks_as_line_ends);
@@ -472,7 +476,7 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
     let style = if style.paragraphs && style.typed_gap.is_none() && text.is_some_and(|t| t.contains('\n')) {
         let lines = super::text_lines(doc, page)?;
         let blocks = group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page));
-        match typed_paragraph_gap(&lines, &blocks, block, text, style) {
+        match typed_paragraph_gap(&lines, &blocks, block, text, style, &|| super::push::furniture_where(doc, page, &blocks, true)) {
             Some(gap) => {
                 gapped = BlockStyle { typed_gap: Some(gap), ..style.clone() };
                 &gapped
@@ -1671,9 +1675,16 @@ fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
 
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
 /// (user space): the one the page has between its paragraphs of the same size, above or below
-/// this one (the least of them). `None` when no line end was added, a gap was asked for, or the
+/// this one (the least of them), its page number and running lines (`furniture`) being none. `None` when no line end was added, a gap was asked for, or the
 /// page has no gap to follow.
-fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text: Option<&str>, style: &BlockStyle) -> Option<f64> {
+fn typed_paragraph_gap(
+    lines: &[TextLine],
+    blocks: &[TextBlock],
+    at: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+    furniture: &dyn Fn() -> std::collections::BTreeSet<usize>,
+) -> Option<f64> {
     let this = blocks.get(at)?;
     let added = text.is_some_and(|t| line_end_added(t, &this.reflow_text));
     if !style.paragraphs || style.space_after.is_some() || !added || this.rotation.abs() >= 0.01 || this.invisible {
@@ -1698,10 +1709,13 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
         let room = (this.rect[2].min(b.rect[2]) - this.rect[0].max(b.rect[0])).max(0.0);
         room > 0.5 * (this.rect[2] - this.rect[0]).min(b.rect[2] - b.rect[0])
     };
+    // The distance to the page number is no gap between paragraphs: a paragraph split at the foot of
+    // a page was set so far apart that its last row ran into the number.
+    let fixed = furniture();
     // The gap to the nearest paragraph above and to the nearest below.
     let (mut above, mut below): (Option<f64>, Option<f64>) = (None, None);
     for (i, b) in blocks.iter().enumerate() {
-        if i == at || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
+        if i == at || fixed.contains(&i) || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
@@ -1723,6 +1737,7 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
     // between two paragraphs). A page whose paragraphs touch (a TeX two-column paper) has no gap:
     // a farther paragraph's gap, a heading's, is not what is between the paragraphs here.
     let gaps: Vec<f64> = [above, below].into_iter().flatten().filter(|gap| *gap <= size * 4.0).collect();
+    }
     let tightest = gaps.iter().copied().reduce(f64::min)?;
     (tightest >= 1.0).then_some(tightest)
 }
@@ -1744,7 +1759,11 @@ pub(crate) fn rewrite_block_from(
     // A line end typed into a paragraph makes a paragraph of its own, set apart from the one it
     // was split from as paragraphs of the page are (Dokuman, as in Word).
     let spaced;
-    let style = match style.typed_gap.filter(|_| style.space_after.is_none()).or_else(|| typed_paragraph_gap(&lines, &blocks, block, text, style)) {
+    let style = match style
+        .typed_gap
+        .filter(|_| style.space_after.is_none())
+        .or_else(|| typed_paragraph_gap(&lines, &blocks, block, text, style, &|| super::push::furniture_where(doc, page, &blocks, true)))
+    {
         Some(gap) => {
             spaced = BlockStyle { space_after: Some(gap), ..style.clone() };
             &spaced

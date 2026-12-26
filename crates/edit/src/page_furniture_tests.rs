@@ -219,3 +219,39 @@ fn a_page_number_one_row_under_the_text_pushed_down_to_it_stays() {
         assert!(blocks.iter().any(|b| b.editor_text.trim() == "2"), "Enter {k}: the number is read alone: {blocks:?}");
     }
 }
+
+/// A page number in the middle of a compass rose whose four letters are text too (book
+/// `1903e365`, page 33): one letter stands under the number and one over it, and all of them are
+/// the page's furniture. They were moved down with a paragraph split just above them (Enter), two
+/// of them were then read as one paragraph, and the split one had another number on the page than
+/// before: what was typed next wrote its first half a second time. Nor is the distance to the
+/// number a gap between paragraphs, which the second half would be set apart by.
+#[test]
+fn a_page_number_in_an_ornament_with_letters_stays_when_the_paragraph_above_it_is_split() {
+    let foot = |n: usize| {
+        format!(
+            "BT /T1 1.6 Tf 1 0 0 1 152 31 Tm (G) Tj 1 0 0 1 152 51 Tm (K) Tj 1 0 0 1 142 41 Tm (B) Tj 1 0 0 1 162 41 Tm (D) Tj \
+             /T1 9 Tf 1 0 0 1 150.5 38 Tm ({n}) Tj ET"
+        )
+    };
+    let body = "BT /T1 10 Tf 12 TL 1 0 0 1 72 104 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj) Tj T* \
+                (kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt) Tj T* (uuuu vvvv wwww.) Tj ET";
+    let mut doc = book_of([foot(1), format!("{} {body}", foot(2)), foot(3)]);
+    let before = text::text_blocks(&doc, 1).unwrap();
+    assert_eq!(text::page_furniture(&doc, 1).unwrap(), [0, 1, 2, 3, 4], "{:?}", before.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    let index = before.iter().position(|b| b.editor_text.starts_with("aaaa")).expect("the paragraph");
+    let draft = before[index].reflow_text.replacen("nnnn ", "nnnn\n", 1);
+    let style = text::BlockStyle { push_below: true, paragraphs: true, ..Default::default() };
+    text::rewrite_block(&mut doc, 1, index, Some(&draft), &style).unwrap();
+    let doc = reopen(&doc);
+    let after = text::text_blocks(&doc, 1).unwrap();
+    for (old, new) in before.iter().zip(&after).take(index) {
+        assert_eq!((&old.editor_text, old.rect), (&new.editor_text, new.rect));
+    }
+    let halves: Vec<&str> = after[index..].iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(halves, draft.split('\n').collect::<Vec<_>>());
+    // The halves are a row apart, as the paragraph's rows are.
+    let lines = text::text_lines(&doc, 1).unwrap();
+    let baseline = |word: &str| lines.iter().find(|l| l.text.contains(word)).expect("the row").baseline()[1];
+    assert!((baseline("nnnn") - baseline("oooo") - 12.0).abs() < 0.1, "{} {}", baseline("nnnn"), baseline("oooo"));
+}
