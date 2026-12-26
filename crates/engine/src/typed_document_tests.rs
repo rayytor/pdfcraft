@@ -245,3 +245,45 @@ fn text_pushed_under_the_foot_of_the_page_is_reported_cut_off() {
     typed(&mut s, id, 0, "XRow number 0 of the long text.", BlockStyle::default());
     assert_eq!(s.get(id).unwrap().cut_off(), None);
 }
+
+/// On a page that keeps its text, an edit that would push text under the page's foot is refused,
+/// typed alone, in a batch or in place of the last step, and nothing changes.
+#[test]
+fn text_is_not_pushed_off_a_page_that_keeps_it() {
+    let (mut s, id) = new_document("A short first paragraph.");
+    typed(&mut s, id, 0, "A short first paragraph.\nThe last one.", BlockStyle { paragraphs: true, ..Default::default() });
+    s.keep_text_on(id, vec![0]);
+    let edit = |rows: usize| Edit::EditTextBlock {
+        page: 0,
+        block: 0,
+        text: format!("A short first paragraph.{}", "\nA row.".repeat(rows)),
+        style: BlockStyle { push_below: true, ..Default::default() },
+    };
+    let rows = |s: &Session| s.get(id).unwrap().text_lines(0).into_iter().map(|l| (l.text, l.rect)).collect::<Vec<_>>();
+    s.apply(id, edit(3)).unwrap();
+    let before = rows(&s);
+    let refused = |r: Result<(), crate::EditError>| assert!(r.unwrap_err().to_string().contains("no room left on this page"));
+    refused(s.apply(id, edit(80)));
+    refused(s.apply(id, Edit::Batch { label: "Edit text".into(), edits: vec![edit(80)] }));
+    refused(s.replace_last(id, edit(80)));
+    let work = s.content_job(id, vec![edit(80)], true).expect("a job").run();
+    assert!(s.finish_content_job(id, work).is_err());
+    assert_eq!(rows(&s), before);
+    // Another page's text is not looked at, nor is this one's once it need not stay.
+    s.keep_text_on(id, vec![1]);
+    s.apply(id, edit(80)).unwrap();
+    assert!(s.get(id).unwrap().cut_off().is_some());
+}
+
+/// Every step of a key held down can be undone.
+#[test]
+fn hundreds_of_steps_can_be_undone() {
+    let (mut s, id) = new_document("First.");
+    for i in 0..250 {
+        typed(&mut s, id, 0, &format!("First. {i}"), BlockStyle::default());
+    }
+    for _ in 0..250 {
+        s.undo(id).unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().text_blocks(0)[0].text, "First.");
+}

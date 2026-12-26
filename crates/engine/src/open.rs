@@ -396,6 +396,7 @@ impl Session {
             images,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
+            text_kept_on: Vec::new(),
         }
     }
 }

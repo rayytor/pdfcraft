@@ -87,6 +87,9 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// The pages text edits may not push text off, see
+    /// [`Session::keep_text_on`](crate::Session::keep_text_on).
+    pub(crate) text_kept_on: Vec<usize>,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent

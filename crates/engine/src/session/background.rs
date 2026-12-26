@@ -55,6 +55,8 @@ pub struct ContentJob {
     /// works them out, and the editor caches what it found when the job is finished).
     blocks: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
     learned: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
+    /// [`Session::keep_text_on`].
+    text_kept_on: Vec<usize>,
 }
 
 /// What a [`ContentJob`] worked out, to hand to [`Session::finish_content_job`].
@@ -164,6 +166,7 @@ impl Session {
             spare,
             blocks,
             learned: None,
+            text_kept_on: doc.text_kept_on.clone(),
         })
     }
 
@@ -289,6 +292,7 @@ impl ContentJob {
         let mut next = self.base.clone();
         let r = guard(|| run_edit(&mut next, &edit, &mut cx));
         r.unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
+        super::editing::text_stays_on(&self.text_kept_on, &edit, &self.base, &next)?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
             .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;

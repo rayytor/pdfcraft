@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use crate::{AppearanceCache, Edit, EditError, Shape};
 
-/// Undo/redo depth. Snapshots share unchanged data, so this is memory-cheap.
-pub(crate) const MAX_UNDO: usize = 100;
+/// Undo/redo depth. Snapshots share unchanged data, so this is memory-cheap. A key held down for a
+/// few seconds makes over a hundred steps (Enter in Dokuman), and what the first of them pushed off
+/// the page could not be brought back.
+pub(crate) const MAX_UNDO: usize = 1000;
 
 /// The passwords that go with one state of a document (protection can change them).
 #[derive(Clone, Debug, Default, PartialEq)]

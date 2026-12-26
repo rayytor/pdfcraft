@@ -193,6 +193,7 @@ impl Session {
         cx.redaction_marks.clear();
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         run_checked_edit(&mut next, &edit, &mut cx)?;
+        text_stays_on(&doc.text_kept_on, &edit, &editor.cos, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
@@ -958,8 +959,9 @@ pub(super) fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: b
 }
 
 /// The text rows of upright page `page` whose middle lies under the page's visible lower edge
-/// in `next` and not in `prev` (compared by their text), with their letters.
-fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize) -> Option<crate::CutOff> {
+/// in `next` and not in `prev` (compared by their text), with their letters; with `whole`, those
+/// that any part of lies there.
+fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize, whole: bool) -> Option<crate::CutOff> {
     let below = |doc: &pdfcraft_cos::Document| -> Option<Vec<String>> {
         let p = pdfcraft_model::page(doc, page)?;
         if p.rotation(doc).rem_euclid(360) != 0 {
@@ -970,7 +972,7 @@ fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: u
         Some(
             lines
                 .into_iter()
-                .filter(|l| (l.rect[1] + l.rect[3]) / 2.0 < foot && l.text.chars().any(|c| !c.is_whitespace()))
+                .filter(|l| if whole { l.rect[1] } else { (l.rect[1] + l.rect[3]) / 2.0 } < foot && l.text.chars().any(|c| !c.is_whitespace()))
                 .map(|l| l.text)
                 .collect(),
         )
@@ -993,6 +995,32 @@ fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: u
     (!cut.is_empty()).then_some(crate::CutOff { page, rows: cut.len(), letters })
 }
 
+/// The pages whose text `edit` writes.
+fn text_pages(edit: &Edit, pages: &mut std::collections::BTreeSet<usize>) {
+    match edit {
+        Edit::EditTextBlock { page, .. } | Edit::CreateTextBlock { page, .. } => {
+            pages.insert(*page);
+        }
+        Edit::Batch { edits, .. } => edits.iter().for_each(|e| text_pages(e, pages)),
+        _ => {}
+    }
+}
+
+/// Refuses `edit`, which took `prev` to `next`, when it pushed text off one of the pages `kept`
+/// ([`Session::keep_text_on`]).
+pub(super) fn text_stays_on(kept: &[usize], edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Result<(), EditError> {
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let mut pages = std::collections::BTreeSet::new();
+    text_pages(edit, &mut pages);
+    let cut = |page: usize| guard(|| cut_off(prev, next, page, true)).ok().flatten().is_some();
+    if pages.into_iter().any(|page| kept.contains(&page) && cut(page)) {
+        return Err(EditError::Invalid("there is no room left on this page: text at the bottom would be cut off".into()));
+    }
+    Ok(())
+}
+
 /// What `edit`, taking `prev` to `next`, wants said: never silent (AGENTS.md §4).
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
@@ -1003,7 +1031,7 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
     };
     // Text a text edit pushed under the foot of its page, where it shows nowhere.
     if let Edit::EditTextBlock { page, .. } | Edit::CreateTextBlock { page, .. } = edit
-        && let Some(cut) = guard(|| cut_off(prev, next, *page)).ok().flatten()
+        && let Some(cut) = guard(|| cut_off(prev, next, *page, false)).ok().flatten()
     {
         notices.push(EditNotice::CutOff(cut));
     }

@@ -69,6 +69,16 @@ impl Session {
         });
     }
 
+    /// Text edits that would push text of one of these `pages` of `id` under the page's foot are
+    /// refused from now on (Dokuman: a page laid out around its pictures, whose text does not move on
+    /// to the next page). There the text shows nowhere, in the saved file either. By default none:
+    /// such an edit is made, and says so ([`Document::cut_off`]).
+    pub fn keep_text_on(&mut self, id: DocId, pages: Vec<usize>) {
+        if let Ok(doc) = self.doc_mut(id) {
+            doc.text_kept_on = pages;
+        }
+    }
+
     /// The preferred fallback font family configured via [`Self::set_fallback_font`].
     pub fn fallback_font(&self) -> Option<&str> {
         self.fallback_font.as_deref()
