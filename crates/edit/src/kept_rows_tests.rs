@@ -8,7 +8,7 @@ use pdfcraft_cos::Document;
 
 use super::*;
 
-fn page(content: &str) -> Document {
+pub(crate) fn page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),

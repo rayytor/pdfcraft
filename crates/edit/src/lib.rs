@@ -115,6 +115,8 @@ mod marked_isolation_tests;
 #[cfg(test)]
 mod rules_follow_text_tests;
 #[cfg(test)]
+mod split_accent_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod typed_paragraph_tests;

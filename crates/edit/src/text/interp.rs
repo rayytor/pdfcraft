@@ -2,6 +2,7 @@ use super::blocks::TextScript;
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
 use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use unicode_normalization::UnicodeNormalization;
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -837,6 +838,11 @@ impl MarkedContent {
                 // the capital's glyph, read as the small letter) has one glyph for each character:
                 // those keep their codes and places, so a rewrite draws them with the same glyphs.
                 let glyphs: String = tail.iter().map(|s| s.text.as_str()).collect();
+                // The span may spell the very letters its glyphs show with their accents apart
+                // (InDesign: the glyph "ü" said to read "u" and U+0308). That says nothing new,
+                // and a loose accent has no glyph in the font: a rewrite took one from another
+                // font, or refused the paragraph (Dokuman).
+                let logical = if logical != glyphs && logical.nfc().eq(glyphs.chars()) { glyphs.clone() } else { logical };
                 let recased = glyphs.chars().count() == logical.chars().count()
                     && glyphs.chars().zip(logical.chars()).all(|(g, l)| g.is_alphabetic() && g.to_lowercase().eq(l.to_lowercase()));
                 let codes: Vec<u32> = tail.iter().flat_map(|s| s.char_code.iter().copied()).collect();
