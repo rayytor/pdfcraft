@@ -542,3 +542,24 @@ fn a_centred_title_flowing_around_a_picture_stays_inside_the_text() {
         assert!(pair[0][1] >= pair[1][3] - 0.5, "rows overlap: {pair:?}");
     }
 }
+
+/// Two paragraphs joined (the second emptied, the first written with both texts, one batch as
+/// Dokuman sends it): no word is lost, and the paragraph under them keeps its distance.
+#[test]
+fn a_batch_that_joins_two_paragraphs_keeps_what_is_below() {
+    let mut page = Page::open(&three_paragraphs());
+    let blocks = page.s.get(page.id).unwrap().text_blocks(0);
+    let gap = blocks[1].rect[1] - blocks[2].rect[3];
+    let words = page.words();
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    let text = format!("{} {}", blocks[0].reflow_text.trim_end(), blocks[1].reflow_text);
+    let edits = vec![
+        Edit::EditTextBlock { page: 0, block: 1, text: String::new(), style: style.clone() },
+        Edit::EditTextBlock { page: 0, block: 0, text, style },
+    ];
+    page.s.apply(page.id, Edit::Batch { label: "Delete text".into(), edits }).unwrap();
+    assert_eq!(page.words(), words);
+    let now = page.s.get(page.id).unwrap().text_blocks(0);
+    assert_eq!(now.len(), blocks.len() - 1);
+    assert!((now[0].rect[1] - now[1].rect[3] - gap).abs() < 0.2, "{} {gap}", now[0].rect[1] - now[1].rect[3]);
+}

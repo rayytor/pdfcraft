@@ -1385,6 +1385,44 @@ fn emptied_page(doc: &pdfcraft_cos::Document, edits: &[Edit]) -> Option<(usize, 
     (count == taken && count > 1 && seen.iter().all(|b| *b < all) && rest).then_some((*page, count))
 }
 
+/// The paragraphs `edits` starts by emptying, each once and the last of the page first, and the one
+/// of the same page it then rewrites (what is left when a selection over several paragraphs is
+/// deleted, or two are joined): the page, the emptied ones, the one that stays, by their numbers
+/// before any was emptied. `None` when it starts otherwise.
+fn joined_paragraphs(edits: &[Edit]) -> Option<(usize, Vec<usize>, usize)> {
+    let plain = |style: &pdfcraft_edit::BlockStyle| style.flow_around.is_empty() && style.unflow.is_none();
+    let mut on = None;
+    let mut emptied: Vec<usize> = Vec::new();
+    for edit in edits {
+        let Edit::EditTextBlock { page, block, text, style } = edit else { return None };
+        if *on.get_or_insert(*page) != *page || !plain(style) {
+            return None;
+        }
+        if text.is_empty() {
+            if emptied.last().is_some_and(|last| last <= block) {
+                return None;
+            }
+            emptied.push(*block);
+            continue;
+        }
+        // Counted without the emptied ones, which are no paragraphs any more.
+        let kept = emptied.iter().rev().fold(*block, |kept, gone| if *gone <= kept { kept + 1 } else { kept });
+        return (!emptied.is_empty()).then_some((*page, emptied, kept));
+    }
+    None
+}
+
+/// Runs what a batch that joins paragraphs starts with ([`joined_paragraphs`]) as one change of the
+/// page. Gives how many edits that were (0: none, and nothing changed).
+fn run_join(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<usize, EditError> {
+    let Some((page, emptied, kept)) = joined_paragraphs(edits) else { return Ok(0) };
+    let count = emptied.len();
+    let Some(Edit::EditTextBlock { block, text, style, .. }) = edits.get(count) else { return Ok(0) };
+    let Some(edit) = pdfcraft_edit::text::rewrite_joined(doc, page, &emptied, kept, text, style)? else { return Ok(0) };
+    cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page, block: *block, substitute }));
+    Ok(count + 1)
+}
+
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
     // value edits run afterwards (change, exit) would interleave, an exit running twice.
@@ -1403,7 +1441,10 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
-    let mut skip_until = 0;
+    let mut skip_until = run_join(doc, edits, cx)?;
+    if let Some((js, e)) = cx.js.as_mut().zip(edits.first()).filter(|_| skip_until > 0) {
+        js.refresh_after_batch_edit(doc, e);
+    }
     for (index, e) in edits.iter().enumerate() {
         // All the paragraphs of a page emptied one after the other (Select All, then Delete) are
         // taken off in one pass over the page: emptied one by one, each reads the page again.

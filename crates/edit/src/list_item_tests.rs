@@ -116,7 +116,10 @@ fn page_with_symbol_bullets(content: &str) -> Document {
             "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+NimbusRomNo9L-Regu /FirstChar 32 /LastChar 122 /Widths [{}] /Encoding /WinAnsiEncoding >>",
             vec!["500"; 91].join(" ")
         ),
-        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbols /FirstChar 149 /LastChar 149 /Widths [350] /Encoding /WinAnsiEncoding >>".into(),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Symbols /FirstChar 149 /LastChar 187 /Widths [{}] /Encoding /WinAnsiEncoding >>",
+            vec!["350"; 39].join(" ")
+        ),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
@@ -204,4 +207,103 @@ fn an_item_with_a_wide_gap_wraps_at_the_edge() {
     assert!((text_left(&doc, "First") - 84.7).abs() < 0.1, "{}", text_left(&doc, "First"));
     let widest = text_lines(&doc, 0).unwrap().iter().filter_map(|l| l.ink.last().map(|b| b[2])).fold(0.0, f64::max);
     assert!(widest <= right + 0.6, "{widest} {right}");
+}
+
+/// A list as a lesson book sets it: items 19 points apart, each after a sign, the rows of one item 12, the last item's
+/// second row read as a paragraph of its own, and the next items 17 points under it.
+fn spaced_list() -> Document {
+    let item = |y: f64, text: &str| format!("BT /F2 10 Tf 72 {y} Td (\\273) Tj /F1 10 Tf 12.7 0 Td ({text}) Tj ET ");
+    let content = [
+        item(700.0, "First item of the list."),
+        item(681.0, "Second item of the list."),
+        item(662.0, "Third item of the list, with a row full of words "),
+        "BT /F1 10 Tf 84.7 650 Td (and one more row.) Tj ET ".into(),
+        item(633.0, "Fourth item of the list."),
+        item(614.0, "Fifth item of the list."),
+    ];
+    page_with_symbol_bullets(&content.concat())
+}
+
+/// The baseline of the page's row with `text` in it.
+fn text_baseline(doc: &Document, text: &str) -> f64 {
+    text_lines(doc, 0).unwrap().iter().find(|l| l.text.contains(text)).unwrap_or_else(|| panic!("no {text:?}")).baseline()[1]
+}
+
+fn at_paragraph(doc: &Document, text: &str) -> (usize, String) {
+    let blocks = text_blocks(doc, 0).unwrap();
+    let at = blocks.iter().position(|b| b.reflow_text.contains(text)).unwrap();
+    (at, blocks[at].reflow_text.clone())
+}
+
+fn assert_places(doc: &Document, places: &[(&str, f64, f64)]) {
+    for (text, left, baseline) in places {
+        let (x, y) = (text_left(doc, text), text_baseline(doc, text));
+        assert!((x - left).abs() < 0.2 && (y - baseline).abs() < 0.2, "{text:?} at {x:.2}, {y:.2}, not {left}, {baseline}");
+    }
+}
+
+/// The third item joined with its second row, which the page has as a paragraph of its own
+/// (Backspace at that row's start), `between` them.
+fn joined(between: &str) -> Document {
+    let mut doc = spaced_list();
+    let ((kept, first), (gone, second)) = (at_paragraph(&doc, "Third"), at_paragraph(&doc, "one more row"));
+    assert!(kept != gone && first.contains("Second"), "{:?}", text_blocks(&doc, 0).unwrap().iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    let text = format!("{}{between}{second}", first.trim_end());
+    assert!(crate::text::rewrite_joined(&mut doc, 0, &[gone], kept, &text, &style).unwrap().is_some());
+    doc
+}
+
+/// The row an item wraps onto stood under the bullet, as far down as a new item, over the item below.
+#[test]
+fn a_row_joined_to_an_item_stays_under_its_text_and_the_items_below_stay() {
+    let below = [("First", 84.7, 700.0), ("Second", 84.7, 681.0), ("Third", 84.7, 662.0), ("Fourth", 84.7, 633.0), ("Fifth", 84.7, 614.0)];
+    let doc = joined(" ");
+    assert_places(&doc, &below);
+    assert_places(&doc, &[("one more row", 84.7, 650.0)]);
+    let doc = joined("");
+    assert_places(&doc, &below);
+    assert_places(&doc, &[("one more row", 84.7, 650.0)]);
+}
+
+/// Then joined with the item above, with its bullet or without: one item of two rows, and the items
+/// below as far under it as before.
+#[test]
+fn an_item_joined_to_the_one_above_wraps_under_its_text() {
+    let style = BlockStyle { push_below: true, ..Default::default() };
+    for bullet in ["", "\u{bb} "] {
+        let mut doc = joined(" ");
+        let (at, text) = at_paragraph(&doc, "Third");
+        let draft = text.replacen("\n\u{bb} Third", &format!("{bullet}Third"), 1);
+        assert_ne!(draft, text);
+        rewrite_block(&mut doc, 0, at, Some(&draft), &style).unwrap();
+        assert_places(&doc, &[("Second", 84.7, 681.0), ("one more row", 84.7, 669.0), ("Fourth", 84.7, 652.0), ("Fifth", 84.7, 633.0)]);
+        assert!((text_baseline(&doc, "Third") - 681.0).abs() < 0.2, "{bullet:?}");
+    }
+}
+
+/// An item whose bullet is deleted moves to the bullet's place, both its rows.
+#[test]
+fn an_item_without_its_bullet_keeps_its_rows_in_line() {
+    let mut doc = joined(" ");
+    let (at, text) = at_paragraph(&doc, "Third");
+    let draft = text.replacen("\u{bb} Third", "Third", 1);
+    rewrite_block(&mut doc, 0, at, Some(&draft), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_places(&doc, &[("Third", 72.0, 662.0), ("one more row", 72.0, 650.0), ("Fourth", 84.7, 633.0)]);
+}
+
+/// An item typed longer than its row goes on under its text, a row's step down, and moves the items
+/// below by that step.
+#[test]
+fn an_item_typed_longer_wraps_at_the_rows_step() {
+    let mut doc = spaced_list();
+    let (at, text) = at_paragraph(&doc, "Second");
+    let draft = text.replacen("Second item", "Second item typed longer than the row has room for, so that it wraps,", 1);
+    rewrite_block(&mut doc, 0, at, Some(&draft), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    let rows: Vec<f64> = text_lines(&doc, 0).unwrap().iter().filter(|l| l.baseline()[1] < 680.5).map(|l| l.baseline()[1]).collect();
+    let third = text_baseline(&doc, "Third");
+    let wrapped = rows.iter().filter(|y| **y > third + 1.0).count();
+    assert!(wrapped > 0, "{rows:?}");
+    assert!((681.0 - 12.0 * wrapped as f64 - 19.0 - third).abs() < 0.2, "{rows:?} {third}");
+    assert!((text_baseline(&doc, "Third") - text_baseline(&doc, "Fourth") - 29.0).abs() < 0.2);
 }

@@ -54,6 +54,8 @@ pub(crate) use emptied::emptied;
 mod fallback;
 pub mod forms;
 mod interp;
+mod join;
+pub use join::rewrite_joined;
 mod lines;
 mod painted;
 pub(crate) use painted::{PagePaint, page_paint};

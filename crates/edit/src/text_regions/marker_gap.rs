@@ -12,8 +12,14 @@ use super::{EditError, HashMap, TextBlock, TextLine};
 struct Marker {
     text: String,
     gap: f64,
+    /// Where the text after it starts (user space).
+    left: f64,
     spaces: usize,
+    /// Where the marker starts (user space).
+    start: f64,
     at: usize,
+    /// Where the row's text ends in the editor text (in characters).
+    end: usize,
 }
 
 /// Whether `text` is a list marker: one sign that is no letter or digit, or up to three digits or
@@ -49,7 +55,9 @@ fn row_marker(block: &TextBlock, row: &[usize], lines: &[TextLine]) -> Option<Ma
     let start = block.spans.iter().find(|(_, i)| *i == index)?.0.start;
     let at = block.editor_text.get(..start)?.chars().count() + lead;
     let spaces = block.editor_text.chars().skip(at + text.chars().count()).take_while(|c| *c == ' ').count();
-    Some(Marker { text: text.to_owned(), gap: body.visible_left() - end, spaces, at })
+    let row_end = at + block.editor_text.chars().skip(at).take_while(|c| *c != '\n').count();
+    let (start, left) = (marker.visible_left(), body.visible_left());
+    Some(Marker { text: text.to_owned(), gap: left - end, left, spaces, start, at, end: row_end })
 }
 
 /// The gap of a draft line's marker: the spaces it is drawn with (their places in the draft) and how
@@ -61,22 +69,35 @@ struct MarkerGap {
 
 /// The gaps of the draft's lines that open an item, by line; see [`marker_gaps`].
 #[derive(Default)]
-pub(super) struct MarkerGaps(HashMap<usize, MarkerGap>);
+pub(super) struct MarkerGaps {
+    gaps: HashMap<usize, MarkerGap>,
+    /// Where the rows that a wrap begins start (user space), by line.
+    lefts: HashMap<usize, f64>,
+    /// How far apart the rows of one item are, when the paragraph has items: its items stand
+    /// farther apart, and a row a wrap begins is none.
+    pitch: Option<f64>,
+}
 
 impl MarkerGaps {
     /// How much wider than its spaces the gap of a row of `line` is: only the line's first row
     /// (`hard`) has one.
     pub(super) fn extra(&self, hard: bool, line: usize) -> f64 {
-        self.0.get(&line).filter(|_| hard).map_or(0.0, |gap| gap.extra)
+        self.gaps.get(&line).filter(|_| hard).map_or(0.0, |gap| gap.extra)
     }
 
     /// Sets the rows that wrap in as far as the text after the marker stands.
     pub(super) fn widen(&self, hangs: &mut [Option<f64>]) {
-        for (line, gap) in &self.0 {
+        for (line, gap) in &self.gaps {
             if let Some(Some(hang)) = hangs.get_mut(*line) {
                 *hang += gap.extra;
             }
         }
+    }
+
+    /// Where a row that a wrap began in `line` starts (user space): under its item's text, or
+    /// under its first row where the edit took the item's marker or the space after it away.
+    pub(super) fn wrapped_left(&self, soft: bool, line: usize) -> Option<f64> {
+        self.lefts.get(&line).copied().filter(|_| soft)
     }
 
     /// The gap in each row that opens an item: the places of its spaces in the row, and how much
@@ -85,7 +106,7 @@ impl MarkerGaps {
     pub(super) fn in_rows(&self, soft: &[bool], lines: &[usize], ranges: &[std::ops::Range<usize>]) -> Vec<Option<RowGap>> {
         let rows = soft.iter().zip(lines).zip(ranges);
         rows.map(|((soft, line), range)| {
-            let gap = self.0.get(line).filter(|_| !soft)?;
+            let gap = self.gaps.get(line).filter(|_| !soft)?;
             let within = |at: usize| at.checked_sub(range.start);
             Some(RowGap { spaces: within(gap.spaces.start)?..within(gap.spaces.end)?, extra: gap.extra })
         })
@@ -128,9 +149,14 @@ pub(super) fn marker_gaps(
 ) -> Result<MarkerGaps, EditError> {
     let markers: Vec<Marker> = block.rows.iter().filter_map(|row| row_marker(block, row, lines)).collect();
     let mut gaps = HashMap::new();
-    if markers.is_empty() {
-        return Ok(MarkerGaps(gaps));
-    }
+    let mut lefts = HashMap::new();
+    let Some(first) = markers.first() else { return Ok(MarkerGaps::default()) };
+    let wrapped = block.wrapped_rows();
+    let pitch = Some(item_pitch(block, lines, &wrapped, first.left));
+    // The source's own row that a wrap began under an item's first row, when it has one.
+    let under_item = |r: &usize| wrapped.get(*r) == Some(&true) && block.rows.get(r - 1).is_some_and(|row| row_marker(block, row, lines).is_some());
+    let first_wrapped = (1..block.rows.len()).find(under_item).and_then(|r| block.rows.get(r));
+    let hung = first_wrapped.and_then(|row| row.iter().filter_map(|i| lines.get(*i)).map(TextLine::visible_left).reduce(f64::min));
     let mut start = 0;
     for (number, line) in chars.split(|c| c.0 == '\n').enumerate() {
         let from = start + line.iter().take_while(|c| c.0 == ' ').count();
@@ -139,19 +165,93 @@ pub(super) fn marker_gaps(
         let spaces = at..at + chars.iter().skip(at).take_while(|c| c.0 == ' ').count();
         start += line.len() + 1;
         let own = origins.get(from).copied().flatten();
+        // An item whose marker, or the space after it, the edit took away.
+        let bare = |m: &Marker| {
+            let marked = word.starts_with(&m.text) && own == Some(m.at);
+            let width = if marked { measure(&chars[from..from + m.text.chars().count()])? } else { 0.0 };
+            Ok::<f64, EditError>(m.start + width)
+        };
+        if let Some(m) = own.and_then(|own| markers.iter().find(|m| (m.at..m.end).contains(&own))) {
+            lefts.insert(number, bare(m)?);
+        }
         let same = || markers.iter().filter(|m| m.text == word);
         let Some(marker) = same().find(|m| Some(m.at) == own).or_else(|| same().next()) else { continue };
         // As wide as the source's spaces are here: one typed behind them moves the text on.
         let Some(space) = chars.get(at).filter(|_| !spaces.is_empty()) else { continue };
-        let extra = marker.gap - measure(&vec![space.clone(); marker.spaces])?;
+        let extra = (marker.gap - measure(&vec![space.clone(); marker.spaces])?).max(0.0);
         // Only between two runs, where the row is drawn on from a place of its own.
         let parted = match (chars.get(at.saturating_sub(1)), chars.get(spaces.end).filter(|c| c.0 != '\n')) {
             (Some(marker), Some(text)) => (marker.1, &marker.2) != (text.1, &text.2),
             _ => false,
         };
-        if parted && extra > 0.01 {
+        if parted {
             gaps.insert(number, MarkerGap { spaces, extra });
+            lefts.insert(number, hung.unwrap_or(marker.left));
         }
     }
-    Ok(MarkerGaps(gaps))
+    Ok(MarkerGaps { gaps, lefts, pitch })
+}
+
+/// How far apart the rows of one item are: as in the paragraph's own wrapped rows, else as the
+/// nearest rows of the page at the items' text's edge `left`, in its size, that follow each other
+/// with no marker between them (the paragraph read from a lesson book's list has only the items'
+/// first rows), else a font's usual leading.
+fn item_pitch(block: &TextBlock, lines: &[TextLine], wrapped: &[bool], left: f64) -> f64 {
+    let base = |row: &[usize]| row.iter().filter_map(|i| lines.get(*i)).max_by_key(|l| l.text.chars().count()).map(|l| l.baseline()[1]);
+    let rows = block.rows.windows(2).zip(wrapped.iter().skip(1)).filter(|(_, wrapped)| **wrapped);
+    let own = rows.filter_map(|(pair, _)| Some(base(pair.first()?)? - base(pair.get(1)?)?)).filter(|d| *d > 0.0).reduce(f64::min);
+    let size = block.size.max(1.0);
+    let level = |a: &TextLine, b: &TextLine| (a.baseline()[1] - b.baseline()[1]).abs() < size * 0.3;
+    let at_edge = |l: &&TextLine| l.upright() && (l.visible_left() - left).abs() < 1.0 && (l.size - size).abs() < 0.1 && !l.text.trim().is_empty();
+    let marked = |l: &TextLine| lines.iter().any(|m| level(m, l) && m.rect[2] < l.visible_left() + 1.0 && l.rect[0] - m.rect[2] < size * 3.0);
+    let apart = || {
+        let texts: Vec<&TextLine> = lines.iter().filter(at_edge).collect();
+        let below = texts.iter().filter(|l| !marked(l));
+        let steps = below.flat_map(|b| texts.iter().map(|a| a.baseline()[1] - b.baseline()[1]));
+        steps.filter(|d| *d > size * 0.9 && *d < size * 2.0).reduce(f64::min)
+    };
+    own.or_else(apart).unwrap_or(size * 1.2)
+}
+
+/// The rows a rewrite draws, as its wrap made them.
+pub(super) struct DraftRows<'a> {
+    /// Whether a wrap began each row.
+    pub(super) soft: &'a [bool],
+    /// The draft's line each is of.
+    pub(super) lines: &'a [usize],
+    /// The source row that lines the edit left alone open with, by line.
+    pub(super) own: &'a HashMap<usize, usize>,
+}
+
+impl MarkerGaps {
+    /// How far each row of a paragraph with items is above the next one, and whether it is set by
+    /// the row above it, not where the source's row of its number was: a row that a wrap adds to an
+    /// item is a row's step under it, and the items below keep their distance from what is above
+    /// them. `None` for a paragraph without items. `step` is how far a source row is above the next.
+    pub(super) fn steps(&self, block: &TextBlock, rows: &DraftRows, step: impl Fn(usize) -> f64) -> Option<(Vec<f64>, Vec<bool>)> {
+        let pitch = self.pitch?;
+        let wrapped = block.wrapped_rows();
+        let opening: Vec<usize> = (0..block.rows.len()).filter(|r| wrapped.get(*r) != Some(&true)).collect();
+        // The source row each row is: the one its line opens with, or the next one a wrap began.
+        let mut from: Vec<Option<usize>> = Vec::with_capacity(rows.lines.len());
+        for (soft, line) in rows.soft.iter().zip(rows.lines) {
+            let above = from.last().copied().flatten();
+            from.push(if *soft {
+                above.map(|r| r + 1).filter(|r| wrapped.get(*r) == Some(&true))
+            } else {
+                rows.own.get(line).or_else(|| opening.get(*line)).copied()
+            });
+        }
+        let steps = (0..from.len()).map(|r| match (from.get(r + 1).copied().flatten(), rows.soft.get(r + 1)) {
+            (Some(source), _) if source > 0 => step(source - 1),
+            (None, Some(true)) => pitch,
+            _ => step(r),
+        });
+        let mut set = false;
+        let chained = from.iter().enumerate().map(|(r, source)| {
+            set |= *source != Some(r);
+            set
+        });
+        Some((steps.collect(), chained.collect()))
+    }
 }

@@ -3,7 +3,7 @@ use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
-use super::marker_gap::{MarkerGaps, RowGap, marker_gaps, measured_rows, step_over};
+use super::marker_gap::{DraftRows, MarkerGaps, RowGap, marker_gaps, measured_rows, step_over};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
     Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
@@ -2346,6 +2346,11 @@ impl SourceWraps {
             let new: Vec<char> = draft.chars().collect();
             // The first draft character of each source row after the first: the one after its
             // newline, or its first letter when the draft left out the spaces it opens with.
+            let wrapped = block.wrapped_rows();
+            // Before an item's bullet there was a line end, never a wrap: taken away, the item goes
+            // on in the row above, its bullet with it.
+            let row_of = |newline: usize| old.get(..=newline).unwrap_or_default().iter().filter(|c| **c == '\n').count();
+            let opens_item = |c: char, row: usize| !c.is_alphanumeric() && (c as u32) < 0x3000 && wrapped.get(row) == Some(&false);
             let mut last_row = None;
             for (j, origin) in map.iter().enumerate() {
                 let Some(s) = *origin else { continue };
@@ -2361,7 +2366,7 @@ impl SourceWraps {
                     // taken away): the two are one word now, and the next line goes on in the row.
                     let glued = !hyphen
                         && matches!((new.get(j - 1), new.get(j)), (Some(a), Some(b))
-                            if !a.is_whitespace() && (spaced_letter(*a) || spaced_letter(*b)));
+                            if !a.is_whitespace() && (spaced_letter(*a) || spaced_letter(*b) || opens_item(*b, row_of(newline))));
                     if !glued {
                         starts.insert(j, hyphen);
                     } else if glued_at.is_none() {
@@ -3542,6 +3547,18 @@ fn rules_end_at_words(
     sources
 }
 
+/// How far each of `rows` rows is above the next one (`step`: as the source's rows of their numbers
+/// are), and whether it follows from the row above it, not the source row that had its number: a
+/// row `anew`, wrapped onto anew, takes the step of the row above it.
+fn row_leads(rows: usize, step: impl Fn(usize) -> f64, anew: impl Fn(usize) -> bool) -> (Vec<f64>, Vec<bool>) {
+    let mut leads: Vec<f64> = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let above = leads.last().copied().filter(|_| anew(r));
+        leads.push(above.unwrap_or_else(|| step(r)));
+    }
+    (leads, (0..rows).map(|r| r > 0 && anew(r - 1)).collect())
+}
+
 /// How far apart the paragraph's rows are: the last step between two of them.
 fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
     block
@@ -4119,9 +4136,11 @@ pub(crate) fn rewrite_styled_block(
     // paragraph's left edge, its other rows where the text after the marker does.
     // The gap the source set between an item's marker and its text stays as wide as it was.
     let (hangs, marker_gaps) = item_spacing(style, flow.is_none(), block, lines, (draft, &chars), &measure)?;
+    let placed = style.width.is_some() || style.indent.is_some() || style.align.is_some() || centered;
+    let wrapped_left = |soft: bool, line: usize| marker_gaps.wrapped_left(soft && !placed, line);
     let unflowed_width = |row: usize, hard: bool, line: usize| {
         let hung = hangs.get(line).copied().flatten();
-        let indent = hung_indent(hung, hard);
+        let indent = hung_indent(hung, hard).or_else(|| wrapped_left(!hard, line).map(|left| left - block.rect[0]));
         let first_indent = first_row_indent(style, block, &indents);
         let indent = indent.unwrap_or(match own_lines.get(&line) {
             // The source's own line had the room from where its row starts, the spaces it opens
@@ -4208,6 +4227,12 @@ pub(crate) fn rewrite_styled_block(
     if let Some((first, last)) = rewritten {
         kept.iter_mut().take(last).skip(first).for_each(|k| *k = false);
     }
+    // A row that is to follow its item's first one to another place is drawn anew there.
+    let moves = |r: usize| {
+        let to = row_lines.get(r).and_then(|line| wrapped_left(row_soft.get(r) == Some(&true), *line));
+        to.zip(block.rows.get(r).and_then(|row| row_visible_left(row, lines))).is_some_and(|(to, from)| (to - from).abs() > 0.1)
+    };
+    kept.iter_mut().enumerate().for_each(|(r, k)| *k &= !moves(r));
     keep_shared_rules(block, lines, &mut kept);
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
@@ -4219,6 +4244,7 @@ pub(crate) fn rewrite_styled_block(
     exact.iter_mut().skip(flow.as_ref().map_or(usize::MAX, Flow::leading_free)).for_each(|e| *e = None);
     // A list item's rows are set in where the marker puts them, not where the source had them.
     exact.iter_mut().skip(rows_set_by_marker(hung)).for_each(|e| *e = None);
+    exact.iter_mut().enumerate().filter(|(r, _)| moves(*r)).for_each(|(_, e)| *e = None);
     let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, mut drop, start, split } = anchor;
     // The empty rows a rewrite wrote after the paragraph go with it: the new text says which stay.
@@ -4270,11 +4296,8 @@ pub(crate) fn rewrite_styled_block(
     let wrapped_anew = |r: usize| {
         row_ranges.get(r + 1).is_some_and(|next| source_wraps.glued.is_some_and(|g| next.start > g) && !source_wraps.starts.contains_key(&next.start))
     };
-    let mut leads: Vec<f64> = Vec::with_capacity(rows.len());
-    for r in 0..rows.len() {
-        let above = leads.last().copied().filter(|_| wrapped_anew(r));
-        leads.push(above.unwrap_or_else(|| source_step(r)));
-    }
+    let draft_rows = DraftRows { soft: &row_soft, lines: &row_lines, own: &own_lines };
+    let (leads, chained) = marker_gaps.steps(block, &draft_rows, source_step).unwrap_or_else(|| row_leads(rows.len(), source_step, wrapped_anew));
     let most_grown = growths.iter().copied().fold(1.0, f64::max);
     let pitch = (source_leading * most_grown).max(row_step(style, largest, source_leading, most_grown)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
@@ -4306,7 +4329,7 @@ pub(crate) fn rewrite_styled_block(
             && !resized
             // A row wrapped anew follows from the row above it (see `leads`), not from the source
             // row that had its number.
-            && (row_index == 0 || !wrapped_anew(row_index - 1))
+            && !chained.get(row_index).copied().unwrap_or(false)
             && let Some(main) = block.rows.get(row_index).and_then(|r| main_line(r, lines))
         {
             baseline = main.origin.baseline;
@@ -4356,7 +4379,10 @@ pub(crate) fn rewrite_styled_block(
         let opening = (lead, openings.get(row_index).copied().unwrap_or(0.0));
         let space = row_spaces.get(row_index).copied().unwrap_or(0.0);
         let letters = source_row(row_index).and_then(|source| row_start(block, lines, source, &typed_openings, opening, space));
-        let left = if style.indent.is_some() {
+        let under_text = row_lines.get(row_index).and_then(|line| wrapped_left(row_soft.get(row_index) == Some(&true), *line));
+        let left = if let Some(left) = under_text {
+            left
+        } else if style.indent.is_some() {
             block.rect[0] + effective_indent
         } else if style.width.is_none() && asked.is_none() {
             letters.unwrap_or(original_rect[0])
