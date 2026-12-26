@@ -219,6 +219,33 @@ fn a_line_end_typed_in_a_tight_list_makes_a_tight_row_and_pushes_the_items_below
     assert!((x - three - 12.0).abs() < 0.1, "Three is {} below the new row", x - three);
 }
 
+/// A tight list whose bullets are set larger than its text: the box of each item reaches up into
+/// the one above it, further than a neighbour's descenders do. A new item typed after the second
+/// stood on the third, which had not moved (book `2e1f772b`, page 44), and the one after it moved
+/// by a little more than a row.
+#[test]
+fn a_new_item_in_a_tight_list_of_larger_bullets_moves_the_item_under_it() {
+    let item = |y: f64, text: &str| format!("BT /F1 15 Tf 72 {y} Td (\\225 ) Tj /F1 9 Tf ({text}) Tj ET ");
+    let content = item(700.0, "One") + &item(688.0, "Two") + &item(676.0, "Three") + &item(664.0, "Four");
+    let mut doc = page(&content);
+    let texts = |doc: &Document| text_blocks(doc, 0).unwrap().iter().map(|b| b.reflow_text.clone()).collect::<Vec<_>>();
+    let before = texts(&doc);
+    assert_eq!(before.len(), 4, "{before:?}");
+    let style = BlockStyle { paragraphs: true, push_below: true, list_item: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some(&format!("{}\n\u{2022} New", before[1])), &style).unwrap();
+    let baselines = |doc: &Document, words: &[&str]| -> Vec<f64> {
+        let lines = text_lines(doc, 0).unwrap();
+        words.iter().map(|w| lines.iter().find(|l| l.text.contains(w)).unwrap().baseline()[1]).collect()
+    };
+    let near = |a: Vec<f64>, b: &[f64]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1), "{a:?} {b:?}");
+    near(baselines(&doc, &["One", "Two", "New", "Three", "Four"]), &[700.0, 688.0, 676.0, 664.0, 652.0]);
+    // Taken away again, it gives its row back.
+    let new = texts(&doc).iter().position(|t| t.contains("New")).unwrap();
+    rewrite_block(&mut doc, 0, new, Some(""), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert_eq!(texts(&doc), before);
+    near(baselines(&doc, &["One", "Two", "Three", "Four"]), &[700.0, 688.0, 676.0, 664.0]);
+}
+
 /// The rows of a page's paragraphs are 14 points apart (`TL`) and its paragraphs 24. A line end
 /// typed after a one-row paragraph sets the new one 24 below it, as the others are, not as much
 /// nearer as 14 is more than 1.2 times the size of the letters.

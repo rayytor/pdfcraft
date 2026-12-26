@@ -39,6 +39,8 @@ const ROW_REACH: f64 = 1.5;
 /// Things in an emptied paragraph's row no farther from it than this many rows keep the row open:
 /// a list item's number, with the line between it and the sentence already deleted.
 const ROW_KEPT_REACH: f64 = 4.0;
+/// A row whose baseline is lower than another's by more than this part of a row's size is under it.
+const ROW_UNDER: f64 = 0.5;
 /// At most this many drawn paths are looked at on one page.
 const MAX_PATHS: usize = 20_000;
 
@@ -106,7 +108,10 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
             rect[2] = rect[2].max(crop[2] - right);
         }
     }
-    let shape = Shape { rect, row: row.max(1.0) };
+    // The baseline of its lowest row, an empty one it ends with too.
+    let baseline =
+        row_baselines(&super::text_lines(doc, page)?, &source).map(|[_, last]| last - super::editor::end_rows(&source.editor_text) * end_step);
+    let shape = Shape { rect, row: row.max(1.0), baseline };
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
@@ -298,8 +303,9 @@ fn typed_above(
         let step = super::editor::source_row_step(&lines, &upper).unwrap_or(row);
         let mut rect = upper.rect;
         rect[1] -= ends as f64 * step;
+        let baseline = row_baselines(&lines, &upper).map(|[_, last]| last - ends as f64 * step);
         let change = if rows > ends { Move::Down((rows - ends) as f64 * step) } else { Move::Up((ends - rows) as f64 * step) };
-        move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0) }, change)?;
+        move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0), baseline }, change)?;
         let now = text_blocks(&work, page)?;
         let moved = BlockKey::of(&upper)
             .find(&now, at)
@@ -328,7 +334,7 @@ fn paragraph_above(doc: &Document, page: usize, blocks: &[super::TextBlock], lin
                 && !b.editor_text.trim().is_empty()
                 && b.rect[0] < s.rect[2]
                 && b.rect[2] > s.rect[0]
-                && b.rect[1] >= s.rect[3] - row * 0.25
+                && (b.rect[1] >= s.rect[3] - row * 0.25 || rows_under(lines, b, s))
         })
         .min_by(|a, b| a.1.rect[1].total_cmp(&b.1.rect[1]))?;
     let step = super::editor::source_row_step(lines, b).unwrap_or(row);
@@ -342,6 +348,22 @@ fn paragraph_above(doc: &Document, page: usize, blocks: &[super::TextBlock], lin
 pub(super) struct Shape {
     pub(super) rect: [f64; 4],
     pub(super) row: f64,
+    /// The baseline of its lowest row, where it is known ([`rows_under`]).
+    pub(super) baseline: Option<f64>,
+}
+
+/// The baselines of the first and the last row of `block` (user space, upright text).
+fn row_baselines(lines: &[super::TextLine], block: &super::TextBlock) -> Option<[f64; 2]> {
+    let of = |row: Option<&Vec<usize>>| super::regions::main_line(row?, lines).map(|l| l.baseline()[1]);
+    Some([of(block.rows.first())?, of(block.rows.last())?]).filter(|b| b.iter().all(|v| v.is_finite()))
+}
+
+/// Whether the rows of paragraph `lower` all stand under those of `upper`, by their baselines: the
+/// boxes of rows set close together overlap by more than a neighbour's descenders do where a row
+/// opens with a larger sign (a list of 9 point items, each with a bullet of 12).
+fn rows_under(lines: &[super::TextLine], upper: &super::TextBlock, lower: &super::TextBlock) -> bool {
+    let (Some([_, last]), Some([first, _])) = (row_baselines(lines, upper), row_baselines(lines, lower)) else { return false };
+    last - first > lower.size.min(upper.size) * ROW_UNDER
 }
 
 /// How what lies under an edited paragraph moves.
@@ -384,6 +406,25 @@ pub(super) fn move_below(
     let row = shape.row;
     // A neighbour's box may reach a little into the paragraph's (descenders, tight leading).
     let under = |r: [f64; 4]| r[3] <= bottom + row * 0.25;
+    // Nor does the box of the paragraph right under it in a tight list say that it is under: its
+    // first row does. Left where it was, it was written over by the row typed above it.
+    let mut close: BTreeSet<usize> = BTreeSet::new();
+    // How far under the paragraph's lowest row the first of those starts, by their baselines.
+    let mut step_to_close: Option<f64> = None;
+    let reaches_up = |b: &super::TextBlock| !under(b.rect) && b.rect[1] < bottom && b.rotation.abs() < 0.01;
+    if let Some(baseline) = shape.baseline
+        && blocks.iter().enumerate().any(|(i, b)| Some(i) != skip && reaches_up(b))
+    {
+        let lines = super::text_lines(doc, page)?;
+        for (i, b) in blocks.iter().enumerate().filter(|(i, b)| Some(*i) != skip && reaches_up(b)) {
+            let step = row_baselines(&lines, b).map(|[first, _]| baseline - first).filter(|step| *step > b.size * ROW_UNDER);
+            if let Some(step) = step {
+                close.insert(i);
+                step_to_close = Some(step_to_close.map_or(step, |least: f64| least.min(step)));
+            }
+        }
+    }
+    let is_close = |t: &Thing| matches!(t, Thing::Paragraph(i) if close.contains(i));
 
     // Page numbers and running footers under the paragraph stay, and so does what reaches no
     // higher than the top of one, and a drawing within a row of one (a page number's ornament).
@@ -432,7 +473,7 @@ pub(super) fn move_below(
         return Ok(None);
     }
     let (left, right) = row_mates(&all, shape, true).map_or((left, right), |[l, r]| (left.min(l), right.max(r)));
-    let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(_, r, _)| under(*r)).map(|(t, r, _)| (*t, *r)).collect();
+    let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(t, r, _)| under(*r) || is_close(t)).map(|(t, r, _)| (*t, *r)).collect();
     // Text that an earlier step pushed under the top of the page number (it overflows the page
     // and waits to move on to the next) stays only while it is not right under the paragraph or
     // what moves with it, a gap of at most two rows away: else it moves too. Kept where it was,
@@ -457,7 +498,7 @@ pub(super) fn move_below(
         // is, so what lies under that box stays too: moved up, it would run into the box.
         let held = all
             .iter()
-            .filter(|(_, r, shown)| *shown && !under(*r) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
+            .filter(|(t, r, shown)| *shown && !under(*r) && !is_close(t) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
             .map(|(_, r, _)| r[1])
             .fold(f64::NEG_INFINITY, f64::max);
         // What reaches up into the box by half a row or more is in it, though it ends a little
@@ -468,15 +509,25 @@ pub(super) fn move_below(
     let shifts = match change {
         Move::Down(grown) => band_shifts(&mut things, bottom, grown, row * GAP_ROWS),
         Move::Up(lost) => band_rises(&mut things, bottom, Some(lost), top - bottom, row * GAP_ROWS),
-        Move::Closed => band_rises(&mut things, bottom, None, top - bottom, row * GAP_ROWS),
+        Move::Closed => {
+            // The paragraph right under it in a tight list comes to stand on its first row.
+            let first_close = things.iter().max_by(|a, b| a.1[3].total_cmp(&b.1[3])).is_some_and(|(t, _)| is_close(t));
+            let lost = step_to_close.filter(|_| first_close).map(|step| (top - bottom - row).max(0.0) + step);
+            band_rises(&mut things, bottom, lost, top - bottom, row * GAP_ROWS)
+        }
     };
 
     // What moves up must not land on something that stays: a text as wide as the page under a row
     // of items side by side, of which the paragraph was one, would cover the other items. Then
     // nothing moves (an emptied paragraph's row stays open until the rest of it is deleted).
     if !matches!(change, Move::Down(_)) {
-        let slack = row * 0.25;
-        let hits = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] - 1.0 && b[0] < a[2] - 1.0 && a[1] < b[3] - slack && b[1] < a[3] - slack;
+        // In a tight list the boxes of rows one above the other overlap by up to half of them.
+        let tight = things.iter().any(|(t, _)| is_close(t));
+        let slack = |a: [f64; 4], b: [f64; 4]| if tight { (a[3] - a[1]).min(b[3] - b[1]) * 0.5 } else { row * 0.25 };
+        let hits = |a: [f64; 4], b: [f64; 4]| {
+            let slack = slack(a, b);
+            a[0] < b[2] - 1.0 && b[0] < a[2] - 1.0 && a[1] < b[3] - slack && b[1] < a[3] - slack
+        };
         let moving: BTreeSet<Thing> = shifts.iter().map(|(t, _)| *t).collect();
         let blocked = shifts.iter().any(|(t, s)| {
             let Some((_, r)) = things.iter().find(|(o, _)| o == t) else {
@@ -909,7 +960,9 @@ impl EmptiedRows {
         if kept.first() != Some(&Object::Int(Self::mark(doc, page)?)) || numbers.len() + 1 != kept.len() || !numbers.iter().all(|v| v.is_finite()) {
             return Ok(Self(Vec::new()));
         }
-        Ok(Self(numbers.as_chunks::<5>().0.iter().map(|[a, b, c, d, row]| Shape { rect: [*a, *b, *c, *d], row: row.max(1.0) }).collect()))
+        Ok(Self(
+            numbers.as_chunks::<5>().0.iter().map(|[a, b, c, d, row]| Shape { rect: [*a, *b, *c, *d], row: row.max(1.0), baseline: None }).collect(),
+        ))
     }
 
     /// After a deletion on `page` (`new`: the place of a paragraph it emptied): every row that has
@@ -925,6 +978,7 @@ impl EmptiedRows {
                 Some(r) if (s.rect[1] + s.rect[3]) / 2.0 > r.rect[1] => {
                     r.rect = [r.rect[0].min(s.rect[0]), r.rect[1].min(s.rect[1]), r.rect[2].max(s.rect[2]), r.rect[3].max(s.rect[3])];
                     r.row = r.row.max(s.row);
+                    r.baseline = r.baseline.zip(s.baseline).map(|(a, b)| a.min(b));
                 }
                 _ => rows.push(s),
             }
@@ -935,6 +989,7 @@ impl EmptiedRows {
             // Rows above this one that closed took it up with them.
             row.rect[1] += risen;
             row.rect[3] += risen;
+            row.baseline = row.baseline.map(|b| b + risen);
             let blocks = text_blocks(doc, page)?;
             match move_below(doc, page, &blocks, None, &row, Move::Closed)? {
                 Some(rise) => risen += rise,

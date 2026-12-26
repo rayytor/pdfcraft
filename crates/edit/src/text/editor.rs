@@ -250,7 +250,10 @@ pub(crate) fn layout_draft_kept(
         source_lowest,
     );
     let new_size = size_at(&mut sized.iter().copied(), lowest);
-    if old_size > 0.1 && new_size > 0.1 && empty_rows == 0.0 {
+    // Only where the edit sets sizes: a new row without the larger bullet of the row above it is
+    // no row made smaller (a new item of a tight list ran a little into the item after it).
+    let resizes = style.size.is_some() || style.ranges.iter().any(|r| r.size.is_some());
+    if resizes && old_size > 0.1 && new_size > 0.1 && empty_rows == 0.0 {
         lowest = lowest.map(|low| low - DESCENT * (new_size - old_size));
     }
     let upright = source.rotation.abs() < 0.01;

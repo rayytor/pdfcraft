@@ -54,7 +54,7 @@ pub fn rewrite_joined(
     let Some(moved) = now.iter().enumerate().filter(|(i, _)| found.contains(i)).map(|(_, b)| b).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])) else {
         return Ok(None);
     };
-    let shape = Shape { rect: moved.rect, row: ((moved.rect[3] - moved.rect[1]) / moved.rows.len().max(1) as f64).max(1.0) };
+    let shape = Shape { rect: moved.rect, row: ((moved.rect[3] - moved.rect[1]) / moved.rows.len().max(1) as f64).max(1.0), baseline: None };
     let gone_end = old_end + (moved.rect[1] - last.rect[1]);
     delete_blocks(&mut work, page, &found)?;
 

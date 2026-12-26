@@ -176,7 +176,7 @@ pub(super) fn close(doc: &mut Document, page: usize, parted: &[Parted], past: &[
             continue;
         }
         let top = n.rect[3];
-        let shape = Shape { rect: [l.min(n.rect[0]), top, r.max(n.rect[2]), top + up], row: n.row() };
+        let shape = Shape { rect: [l.min(n.rect[0]), top, r.max(n.rect[2]), top + up], row: n.row(), baseline: None };
         let blocks = text_blocks(doc, page)?;
         move_below(doc, page, &blocks, None, &shape, Move::Up(up))?;
     }
