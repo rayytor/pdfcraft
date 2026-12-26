@@ -106,9 +106,9 @@ impl Editor {
     }
 
     /// Remembers what `rework` did, now that the document is `self.cos`.
-    pub(crate) fn remember_formatting(&mut self, rework: Rework) {
+    pub(crate) fn remember_formatting(&mut self, rework: Option<Rework>) {
+        let Some(Rework { page, block, text, origin, origin_block, style, .. }) = rework else { return };
         let state = self.cos.read_state();
-        let Rework { page, block, text, origin, origin_block, style, .. } = rework;
         self.formatted.push(Formatted { state, page, block, text, origin, origin_block, style });
         if self.formatted.len() > MOST {
             self.formatted.remove(0);
@@ -121,11 +121,30 @@ fn reads(block: &TextBlock, text: &str) -> bool {
     text == block.reflow_text || text == block.editor_text || text == block.text
 }
 
+/// What `edit` makes of the document `base`: written into it by `write`, or made of the page the
+/// formatting changes `rework` goes on from began with.
+pub(crate) fn written(
+    rework: &mut Option<Rework>,
+    base: Document,
+    edit: &Edit,
+    mut write: impl FnMut(&mut Document, &Edit) -> Result<(), EditError>,
+) -> Result<Document, EditError> {
+    if let Some(made) = rework.as_mut().and_then(|r| r.made(&mut write)) {
+        return Ok(made);
+    }
+    let mut next = base.clone();
+    write(&mut next, edit)?;
+    if let Some(rework) = rework {
+        rework.begin_anew(base, edit);
+    }
+    Ok(next)
+}
+
 impl Rework {
     /// The document with the changes made of the page the first began with: `write` applies an
     /// edit to a document. `None` when the edit is to be applied to the document as it is: this
     /// is the first change, or what came of it is not the paragraph where it was.
-    pub(crate) fn made(&mut self, write: impl FnOnce(&mut Document, &Edit) -> Result<(), EditError>) -> Option<Document> {
+    fn made(&mut self, write: impl FnOnce(&mut Document, &Edit) -> Result<(), EditError>) -> Option<Document> {
         if !self.anew {
             return None;
         }
@@ -144,11 +163,11 @@ impl Rework {
     }
 
     /// The changes begin anew with the last of them, which is applied to `base` as it is.
-    pub(crate) fn begin_anew(&mut self, base: &Document, edit: &Edit) {
+    fn begin_anew(&mut self, base: Document, edit: &Edit) {
         if let Edit::EditTextBlock { block, style, .. } = edit
             && self.anew
         {
-            self.origin = base.clone();
+            self.origin = base;
             self.origin_block = *block;
             self.style = style.clone();
         }

@@ -193,15 +193,7 @@ impl Session {
         cx.redaction_marks.clear();
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let mut rework = editor.rework(&editor.cos, &edit);
-        match rework.as_mut().and_then(|r| r.made(|doc, edit| run_checked_edit(doc, edit, &mut cx))) {
-            Some(made) => next = made,
-            None => {
-                run_checked_edit(&mut next, &edit, &mut cx)?;
-                if let Some(rework) = &mut rework {
-                    rework.begin_anew(&editor.cos, &edit);
-                }
-            }
-        }
+        next = crate::formatting::written(&mut rework, next, &edit, |doc, edit| run_checked_edit(doc, edit, &mut cx))?;
         text_stays_on(&doc.text_kept_on, &edit, &editor.cos, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
@@ -349,9 +341,7 @@ impl Session {
         // Letters a paragraph's font lacked, and the font that drew them.
         notices.extend(std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute));
         let previous = std::mem::replace(&mut editor.cos, next);
-        if let Some(rework) = rework {
-            editor.remember_formatting(rework);
-        }
+        editor.remember_formatting(rework);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
         editor.undo.push((label, previous, previous_keys, scope));

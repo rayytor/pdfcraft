@@ -216,9 +216,7 @@ impl Session {
         // As `apply` from here on.
         doc.edit_notices.clear();
         let previous = std::mem::replace(&mut editor.cos, next);
-        if let Some(rework) = rework {
-            editor.remember_formatting(rework);
-        }
+        editor.remember_formatting(rework);
         let keys = editor.keys.clone();
         editor.undo.push((label, previous, keys, Scope::Content));
         if editor.undo.len() > MAX_UNDO {
@@ -298,22 +296,11 @@ impl ContentJob {
         cx.pages = self.pages.len();
         cx.highlight = self.highlight;
         cx.today = self.today;
-        let mut write = |next: &mut pdfcraft_cos::Document, edit: &Edit| {
+        let mut rework = self.reworks.get_mut(index).and_then(Option::take);
+        let next = crate::formatting::written(&mut rework, self.base.clone(), &edit, |next, edit| {
             guard(|| run_edit(next, edit, &mut cx))
                 .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))
-        };
-        let mut rework = self.reworks.get_mut(index).and_then(Option::take);
-        let next = match rework.as_mut().and_then(|r| r.made(&mut write)) {
-            Some(made) => made,
-            None => {
-                let mut next = self.base.clone();
-                write(&mut next, &edit)?;
-                if let Some(rework) = &mut rework {
-                    rework.begin_anew(&self.base, &edit);
-                }
-                next
-            }
-        };
+        })?;
         super::editing::text_stays_on(&self.text_kept_on, &edit, &self.base, &next)?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
