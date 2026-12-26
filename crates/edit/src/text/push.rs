@@ -285,8 +285,17 @@ fn typed_above(
         .map(|r| super::RangeStyle { range: r.range.start.saturating_sub(typed)..r.range.end - typed, ..r.clone() })
         .collect();
     let rest_style = BlockStyle { ranges, lead_made: 0, ..style.clone() };
-    let plain =
-        BlockStyle { push_below: false, paragraphs: false, rows_made: 0, list_item: false, blank_hang: None, blank_gap: None, ..rest_style.clone() };
+    // (The gap measured for the line ends is no change of the rest either.)
+    let plain = BlockStyle {
+        push_below: false,
+        paragraphs: false,
+        rows_made: 0,
+        list_item: false,
+        blank_hang: None,
+        blank_gap: None,
+        typed_gap: None,
+        ..rest_style.clone()
+    };
     let unchanged = (rest == source.reflow_text || rest == source.editor_text) && plain == BlockStyle::default();
     let edit = if unchanged { LineEdit::default() } else { rewrite_pushing(&mut work, page, block, Some(rest), &rest_style)? };
     // The paragraph above is where it was: only what lies under it moved.

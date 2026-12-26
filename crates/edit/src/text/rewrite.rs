@@ -1435,9 +1435,10 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
         drawn_from.render_mode = 0;
     }
     ops.extend(plan.state.paint_ops(&drawn_from, ctm.0));
-    if writer.paragraphs.is_some() {
-        ops.push(Op::new("BMC", vec![Object::name("P")]));
-    }
+    // A paragraph of its own, as the styled rewrite marks every one it writes whole: told by its
+    // place alone, a row typed over a heading read as one paragraph with it, and the next letter
+    // typed, sent for the row alone, took the heading off the page.
+    ops.push(Op::new("BMC", vec![Object::name("P")]));
     ops.push(Op::new("BT", vec![]));
     let mut state = plan.state.clone();
     state.word_spacing = 0.0;
@@ -1450,10 +1451,7 @@ fn block_ops(plan: &BlockPlan<'_>, writer: &LineWriter<'_>, wrapped: &[(String, 
     ops.extend(state.ops());
     ops.push(Op::new("Tm", plan.tm.iter().map(|v| n(*v)).collect()));
     let spans = writer.write_all(wrapped, &mut cursor, &mut ops)?;
-    ops.push(Op::new("ET", vec![]));
-    if writer.paragraphs.is_some() {
-        ops.push(Op::new("EMC", vec![]));
-    }
+    ops.extend([Op::new("ET", vec![]), Op::new("EMC", vec![])]);
     if plan.reset_tr {
         ops.push(Op::new("Tr", vec![Object::Int(0)]));
     }

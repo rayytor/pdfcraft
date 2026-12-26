@@ -305,3 +305,34 @@ fn a_word_typed_after_empty_rows_stands_on_the_row_the_caret_is_on() {
     assert!((gamma - baseline(&doc, "Gamma") - 10.0).abs() < 0.05);
     assert!((baseline(&doc, "Delta") - baseline(&doc, "Gamma") - 30.0).abs() < 0.05);
 }
+
+/// A row Dokuman typed, one step over a heading, and marked as a paragraph of its own (`/P`).
+const OVER_A_HEADING: &str = "/P BMC BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Upper) Tj ET EMC \
+    /P BMC BT /F1 12 Tf 14.4 TL 1 0 0 1 72 660 Tm (Beta) Tj ET EMC BT /F1 12 Tf 1 0 0 1 72 640 Tm (Heading) Tj ET";
+
+/// A paragraph of one row written again keeps the marker that says it is a paragraph of its own.
+/// Without it, it read as one paragraph with the heading a row under it; the window then sent the
+/// next letter for that paragraph with only its own text, and the heading was gone from the page.
+#[test]
+fn a_row_written_again_over_a_heading_stays_a_paragraph_of_its_own() {
+    let mut doc = page(OVER_A_HEADING);
+    assert_eq!(texts(&doc), ["Upper", "Beta", "Heading"]);
+    for word in ["Beta.", "Beta.x"] {
+        text::rewrite_block(&mut doc, 0, 1, Some(word), &typed()).unwrap();
+        assert_eq!(texts(&doc), ["Upper", word, "Heading"]);
+    }
+}
+
+/// The same row with Enter pressed before its first letter, each a step of its own: its own text is as
+/// it was, so it is moved and not written again, and the heading stays through all of them.
+#[test]
+fn line_ends_typed_before_a_row_over_a_heading_leave_both_as_they_are() {
+    let mut doc = page(OVER_A_HEADING);
+    let gap = baseline(&doc, "Beta") - baseline(&doc, "Heading");
+    for n in 1..=5 {
+        let style = BlockStyle { lead_made: n - 1, ..typed() };
+        text::rewrite_block(&mut doc, 0, 1, Some(&format!("{}Beta", "\n".repeat(n))), &style).unwrap();
+        assert_eq!(texts(&doc), [format!("Upper{}", "\n".repeat(n)), "Beta".into(), "Heading".into()], "Enter {n}");
+        assert!((baseline(&doc, "Beta") - baseline(&doc, "Heading") - gap).abs() < 0.05);
+    }
+}
