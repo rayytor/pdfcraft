@@ -287,3 +287,39 @@ fn hundreds_of_steps_can_be_undone() {
     }
     assert_eq!(s.get(id).unwrap().text_blocks(0)[0].text, "First.");
 }
+
+/// On a page that keeps its text, an edit that would bring text down on the page number is refused
+/// too, though the page goes on under the number; typing into the number is not.
+#[test]
+fn text_is_not_pushed_onto_the_page_number_of_a_page_that_keeps_it() {
+    let mut s = Session::default();
+    let blank = s.create_blank(A4[0], A4[1], 3).unwrap();
+    let id = s.open("new.pdf", None, blank, None).unwrap();
+    let write = |s: &mut Session, page: usize, foot: f64, text: &str| {
+        let style = BlockStyle {
+            family: Some((FontFamily::Helvetica, false, false)),
+            size: Some(12.0),
+            width: Some(WIDTH),
+            push_below: true,
+            list_item: true,
+            ..Default::default()
+        };
+        s.apply(id, Edit::CreateTextBlock { page, rect: [MARGIN, foot, A4[0] - MARGIN, foot + 20.0], text: text.into(), style }).unwrap();
+    };
+    for page in 0..3 {
+        write(&mut s, page, 40.0, &(page + 1).to_string());
+        write(&mut s, page, 120.0, &format!("The text of page {} is here.", ["one", "two", "three"][page]));
+    }
+    s.keep_text_on(id, vec![0]);
+    let block = |s: &Session, opens: &str| s.get(id).unwrap().text_blocks(0).iter().position(|b| b.text.starts_with(opens)).unwrap();
+    let edit =
+        |block: usize, text: String| Edit::EditTextBlock { page: 0, block, text, style: BlockStyle { push_below: true, ..Default::default() } };
+    let body = block(&s, "The text");
+    let rows = |n: usize| format!("The text of page one is here.{}", "\nA row.".repeat(n));
+    s.apply(id, edit(body, rows(2))).unwrap();
+    s.undo(id).unwrap();
+    let refused = s.apply(id, edit(body, rows(6))).unwrap_err().to_string();
+    assert!(refused.contains("no room left on this page"), "{refused}");
+    let number = block(&s, "1");
+    s.apply(id, edit(number, "1 of 3".into())).unwrap();
+}

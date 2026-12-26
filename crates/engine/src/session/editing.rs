@@ -962,8 +962,23 @@ pub(super) fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: b
 
 /// The text rows of upright page `page` whose middle lies under the page's visible lower edge
 /// in `next` and not in `prev` (compared by their text), with their letters; with `whole`, those
-/// that any part of lies there.
+/// that any part of lies there, and those that came down on the page number or a running footer.
 fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize, whole: bool) -> Option<crate::CutOff> {
+    // A row that lies on a footer or under it. The footer itself, typed into, starts where it stood.
+    let down = |r: [f64; 4], n: &[f64; 4]| {
+        r[1] < n[3] - (n[3] - n[1]) * 0.25 && r[0] < n[2] && n[0] < r[2] && ((r[1] - n[1]).abs() > 1.0 || (r[0] - n[0]).abs() > 1.0)
+    };
+    let rows = |doc: &pdfcraft_cos::Document| -> Vec<[f64; 4]> {
+        let lines = pdfcraft_edit::text::text_lines(doc, page).unwrap_or_default();
+        lines.into_iter().filter(|l| l.text.chars().any(|c| !c.is_whitespace())).map(|l| l.rect).collect()
+    };
+    // Only a footer no text lay on before the edit tells.
+    let numbers: Vec<[f64; 4]> = if whole {
+        let before = rows(prev);
+        footers(prev, page).into_iter().filter(|n| !before.iter().any(|r| down(*r, n))).collect()
+    } else {
+        Vec::new()
+    };
     let below = |doc: &pdfcraft_cos::Document| -> Option<Vec<String>> {
         let p = pdfcraft_model::page(doc, page)?;
         if p.rotation(doc).rem_euclid(360) != 0 {
@@ -974,7 +989,11 @@ fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: u
         Some(
             lines
                 .into_iter()
-                .filter(|l| if whole { l.rect[1] } else { (l.rect[1] + l.rect[3]) / 2.0 } < foot && l.text.chars().any(|c| !c.is_whitespace()))
+                .filter(|l| {
+                    let low = if whole { l.rect[1] } else { (l.rect[1] + l.rect[3]) / 2.0 };
+                    low < foot || numbers.iter().any(|n| down(l.rect, n))
+                })
+                .filter(|l| l.text.chars().any(|c| !c.is_whitespace()))
                 .map(|l| l.text)
                 .collect(),
         )
@@ -995,6 +1014,14 @@ fn cut_off(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: u
     }
     let letters = cut.iter().map(|r| r.chars().filter(|c| !c.is_whitespace()).count()).sum();
     (!cut.is_empty()).then_some(crate::CutOff { page, rows: cut.len(), letters })
+}
+
+/// The boxes of the page number and running footers of `page`.
+fn footers(doc: &pdfcraft_cos::Document, page: usize) -> Vec<[f64; 4]> {
+    let (Some(p), Ok(fixed)) = (pdfcraft_model::page(doc, page), pdfcraft_edit::text::page_furniture(doc, page)) else { return Vec::new() };
+    let middle = (p.crop(doc)[1] + p.crop(doc)[3]) / 2.0;
+    let blocks = pdfcraft_edit::text::text_blocks(doc, page).unwrap_or_default();
+    fixed.into_iter().filter_map(|i| blocks.get(i)).map(|b| b.rect).filter(|r| r[3] < middle).collect()
 }
 
 /// The pages whose text `edit` writes.
