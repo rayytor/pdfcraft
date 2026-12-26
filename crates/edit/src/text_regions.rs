@@ -12,6 +12,8 @@ use super::{
 mod flow;
 #[path = "text_regions/grouping.rs"]
 mod grouping;
+#[path = "text_regions/marker_gap.rs"]
+mod marker_gap;
 #[path = "text_regions/ocr_words.rs"]
 mod ocr_words;
 #[path = "text_regions/styled.rs"]

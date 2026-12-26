@@ -3,6 +3,7 @@ use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
+use super::marker_gap::{MarkerGaps, RowGap, marker_gaps, measured_rows, step_over};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
     Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
@@ -601,7 +602,7 @@ struct StyledLines<'a> {
     parents: HashMap<usize, usize>,
 }
 
-type StyledChar = (char, usize, String);
+pub(super) type StyledChar = (char, usize, String);
 
 /// End of a contiguous run sharing both its style and font resource.
 fn styled_run_end(items: &[StyledChar], start: usize) -> usize {
@@ -838,9 +839,10 @@ fn keep_flow_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [
 
 /// What each space of `row` widens by to stretch it `extra` further (user space): the spaces of
 /// runs drawn from their font's own codes share it (`shaped(at)`: a shaped run keeps its positions).
-/// Not the spaces the row opens with: they are no gap between two words.
-fn row_stretch(row: &[StyledChar], shaped: impl Fn(usize) -> bool, extra: f64) -> f64 {
-    let lead = row.iter().take_while(|c| c.0 == ' ').count();
+/// Not the spaces the row opens with, nor those after its marker (`gap`): they are no gap between
+/// two words.
+fn row_stretch(row: &[StyledChar], gap: Option<&RowGap>, shaped: impl Fn(usize) -> bool, extra: f64) -> f64 {
+    let lead = gap.map_or_else(|| row.iter().take_while(|c| c.0 == ' ').count(), |gap| gap.spaces.end);
     let mut spaces = 0usize;
     let mut at = 0;
     while at < row.len() {
@@ -2864,6 +2866,25 @@ fn item_hangs(
     if style.list_item && !hangs_already(block, lines) { hang_widths(chars, measure) } else { Ok(Vec::new()) }
 }
 
+/// How far a list item's wrapped rows hang ([`item_hangs`]) and the gaps after the markers of the
+/// draft's lines ([`marker_gaps`]), which the hanging rows are set in by too.
+fn item_spacing(
+    style: &BlockStyle,
+    free: bool,
+    block: &TextBlock,
+    lines: &[TextLine],
+    (draft, chars): (&str, &[StyledChar]),
+    measure: &impl Fn(&[StyledChar]) -> Result<f64, EditError>,
+) -> Result<(Vec<Option<f64>>, MarkerGaps), EditError> {
+    if !free {
+        return Ok((Vec::new(), MarkerGaps::default()));
+    }
+    let mut hangs = item_hangs(style, free, block, lines, chars, measure)?;
+    let gaps = marker_gaps(block, lines, chars, &draft_origins(block, draft).0, measure)?;
+    gaps.widen(&mut hangs);
+    Ok((hangs, gaps))
+}
+
 /// How far in a row of a list item's line starts when its first row is at the left edge: not at
 /// all for a row that starts a line, `hang` for one a wrap began. `None` for a line that is no item.
 fn hung_indent(hang: Option<f64>, hard: bool) -> Option<f64> {
@@ -4096,7 +4117,8 @@ pub(crate) fn rewrite_styled_block(
     // A list item (Dokuman): a line of the draft that opens with a bullet or a number hangs, unless
     // the source's rows hang already (they keep their own starts): its first row starts at the
     // paragraph's left edge, its other rows where the text after the marker does.
-    let hangs = item_hangs(style, flow.is_none(), block, lines, &chars, &measure)?;
+    // The gap the source set between an item's marker and its text stays as wide as it was.
+    let (hangs, marker_gaps) = item_spacing(style, flow.is_none(), block, lines, (draft, &chars), &measure)?;
     let unflowed_width = |row: usize, hard: bool, line: usize| {
         let hung = hangs.get(line).copied().flatten();
         let indent = hung_indent(hung, hard);
@@ -4110,8 +4132,8 @@ pub(crate) fn rewrite_styled_block(
             _ if new_paragraphs && hard && row > 0 && !continues(line) => first_indent,
             _ => indent_of(row_source(row, hard, line)),
         });
-        let room = width - indent;
-        beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - indent))
+        let room = width - indent - marker_gaps.extra(hard, line);
+        beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - (width - room)))
     };
     // Only where every character keeps its width can the source's wraps still hold.
     let same_widths = plain_text(style)
@@ -4207,7 +4229,8 @@ pub(crate) fn rewrite_styled_block(
     let after = if split { &o.state } else { &o.bt_state };
     let at = if split { start } else { o.bt_op };
     validate_contextual_rows(&rows, &kept)?;
-    let measured: Vec<_> = rows.iter().map(|row| measure(row)).collect::<Result<_, _>>()?;
+    let row_gaps = marker_gaps.in_rows(&row_soft, &row_lines, &row_ranges);
+    let measured = measured_rows(&rows, &row_gaps, &measure)?;
     let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance)?;
     let ShapedRows { runs: shaped_runs, advances: segment_advances, char_advances } = shaped;
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
@@ -4290,6 +4313,7 @@ pub(crate) fn rewrite_styled_block(
         }
         baseline = flow.as_ref().map_or(baseline, |f| f.baseline(f.slot(row_index).line));
         let slot = flowed(&flow, row_index);
+        let mut marker_gap = row_gaps.get(row_index).and_then(Option::as_ref);
         let anchor = anchor.unwrap_or(first);
         if kept.get(row_index).copied().unwrap_or(false) {
             // Kept rows only occur without spacing or size changes of their own, so this is the
@@ -4371,7 +4395,7 @@ pub(crate) fn rewrite_styled_block(
         // wrap ends it (the paragraph's last row).
         let needed = edge
             .filter(|edge| wrapped || squeezed_past(squeeze, *edge, x + w))
-            .map_or(0.0, |edge| row_stretch(row, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
+            .map_or(0.0, |edge| row_stretch(row, marker_gap, |at| shaped_runs.contains_key(&(row_index, at)), edge - (x + w)));
         let stretch = if needed > 0.0 { gap_widening(needed, most, em, gap_stretch.loose()) } else { needed.max(-em * shrink) };
         // The spaces a row opens with keep their width: the row is drawn from as far before its
         // place as widening them takes it.
@@ -4381,6 +4405,7 @@ pub(crate) fn rewrite_styled_block(
             let Some(item) = row.get(pos) else { break };
             let source = lines.get(item.1).unwrap_or(first);
             let end = styled_run_end(row, pos);
+            x += step_over(&mut marker_gap, pos, stretch);
             let segment = row.get(pos..end).unwrap_or_default();
             let string: String = segment.iter().map(|c| c.0).collect();
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;

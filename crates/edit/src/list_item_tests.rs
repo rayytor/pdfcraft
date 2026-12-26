@@ -159,3 +159,49 @@ fn text_typed_in_a_new_item_is_set_in_the_font_of_the_items_text() {
         }
     }
 }
+
+/// Where the letters of the item with `text` start.
+fn text_left(doc: &Document, text: &str) -> f64 {
+    let lines = text_lines(doc, 0).unwrap();
+    lines.iter().find(|l| l.text.contains(text)).unwrap_or_else(|| panic!("no line with {text:?}")).visible_left()
+}
+
+/// An item whose bullet the page only places apart from its text (Dokuman: a lesson book, 9 pt with
+/// no space drawn): a letter taken out of the text moved it towards the bullet, out of line with the
+/// row below it. Again and again, and also once the row is read back from what the first edit wrote.
+#[test]
+fn an_item_keeps_the_gap_between_its_bullet_and_its_text() {
+    let content = "BT /F2 10 Tf 72 700 Td (\\225) Tj /F1 10 Tf 12.7 0 Td (First item of the list, with metnin in it.) Tj ET \
+                   BT /F2 10 Tf 72 680 Td (\\225) Tj /F1 10 Tf 12.7 0 Td (Second item of the list.) Tj ET";
+    for list_item in [false, true] {
+        let mut doc = page_with_symbol_bullets(content);
+        let style = BlockStyle { list_item, push_below: true, ..Default::default() };
+        for (from, to) in [("metnin", "menin"), ("menin", "in"), ("First", "irst"), ("irst item", "A first item")] {
+            let blocks = text_blocks(&doc, 0).unwrap();
+            let at = blocks.iter().position(|b| b.reflow_text.contains(from)).unwrap();
+            assert!(blocks[at].reflow_text.contains('\u{2022}'), "{:?}", blocks[at].reflow_text);
+            let draft = blocks[at].reflow_text.replacen(from, to, 1);
+            rewrite_block(&mut doc, 0, at, Some(&draft), &style).unwrap();
+            assert!((text_left(&doc, "of the list, with") - 84.7).abs() < 0.1, "{to:?}: {}", text_left(&doc, "of the list, with"));
+            assert!((text_left(&doc, "Second") - 84.7).abs() < 0.1, "{to:?}: {}", text_left(&doc, "Second"));
+            let text: String = text_blocks(&doc, 0).unwrap().iter().map(|b| b.reflow_text.clone() + "\n").collect();
+            assert!(text.contains(to), "{text:?}");
+        }
+    }
+}
+
+/// A long item wraps in the room its gap leaves, not past the paragraph's right edge.
+#[test]
+fn an_item_with_a_wide_gap_wraps_at_the_edge() {
+    let content = "BT /F2 10 Tf 72 700 Td (\\225) Tj /F1 10 Tf 12.7 0 Td (First item of the list, with some words) Tj 0 -12 Td (in its second row that is about as long.) Tj ET";
+    let mut doc = page_with_symbol_bullets(content);
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let at = blocks.iter().position(|b| b.reflow_text.contains("First")).unwrap();
+    assert!(blocks[at].reflow_text.contains('\u{2022}'), "{:?}", blocks[at].reflow_text);
+    let right = blocks[at].rect[2];
+    let draft = blocks[at].reflow_text.replacen("item", "item typed into", 1);
+    rewrite_block(&mut doc, 0, at, Some(&draft), &BlockStyle { push_below: true, ..Default::default() }).unwrap();
+    assert!((text_left(&doc, "First") - 84.7).abs() < 0.1, "{}", text_left(&doc, "First"));
+    let widest = text_lines(&doc, 0).unwrap().iter().filter_map(|l| l.ink.last().map(|b| b[2])).fold(0.0, f64::max);
+    assert!(widest <= right + 0.6, "{widest} {right}");
+}
