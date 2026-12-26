@@ -3638,3 +3638,30 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// The glyph "ü" said to read as "u", or as "u" and a loose accent (InDesign, Dokuman), reads as it
+/// does in Edit text; said to be another letter, it is that one.
+#[test]
+fn actual_text_that_leaves_an_accent_out_reads_as_its_glyph() {
+    use lopdf::{Object, dictionary};
+    let page = |actual: &str| {
+        let mut doc = lopdf::Document::with_version("1.7");
+        let font = dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding"};
+        let content = format!("BT /F1 20 Tf 1 0 0 1 100 150 Tm (d) Tj /Span <</ActualText <FEFF{actual}>>> BDC (\\374) Tj EMC (n) Tj ET");
+        let content = doc.add_object(lopdf::Stream::new(dictionary! {}, content.into_bytes()));
+        let pages = doc.new_object_id();
+        let media = vec![Object::Integer(0), Object::Integer(0), Object::Integer(300), Object::Integer(300)];
+        let resources = dictionary! {"Font" => dictionary! {"F1" => font}};
+        let page =
+            doc.add_object(dictionary! {"Type" => "Page", "Parent" => pages, "MediaBox" => media, "Resources" => resources, "Contents" => content});
+        doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1}.into());
+        let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        marked_text(&Pdf::new(std::sync::Arc::new(bytes)).unwrap(), 0).plain_text()
+    };
+    assert_eq!(page("0075"), "d\u{fc}n");
+    assert_eq!(page("00750308"), "d\u{fc}n");
+    assert_eq!(page("006F"), "don");
+}

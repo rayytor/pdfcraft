@@ -2528,3 +2528,17 @@ mod encoding_tests {
 mod thai;
 use thai::composite_glyph_maps;
 pub use thai::{ExistingThaiRun, LegacyThaiFont, recovered_thai_map};
+
+/// Whether an `/ActualText` of `text` around glyphs that read `glyphs` only spells the same letters
+/// another way: with their accents apart ("u" and U+0308 for "ü"), or left out ("I" for "İ", both
+/// InDesign). The glyphs' own letters are then what stands on the page. Every reader of a page's
+/// text asks this, as the letters one finds are looked up in what another says.
+pub fn respells(glyphs: &str, text: &str) -> bool {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let bare = |g: char, t: char| {
+        let mut parts = std::iter::once(g).nfd();
+        t.is_alphabetic() && parts.next() == Some(t) && parts.all(is_combining_mark)
+    };
+    let left_out = || glyphs.chars().count() == text.chars().count() && glyphs.chars().zip(text.chars()).all(|(g, t)| g == t || bare(g, t));
+    glyphs != text && (text.nfc().eq(glyphs.chars()) || left_out())
+}

@@ -275,6 +275,10 @@ impl TextDevice {
             }
             drawn.push(stand_in);
         }
+        // What only spells the glyphs' own letters another way ("I" around the glyph "İ") says
+        // nothing of them: Edit text reads the glyphs too.
+        let own: String = drawn.iter().map(|d| d.2.text.as_str()).collect();
+        let text = if pdfcraft_fonts::pdf::respells(&own, &text) { own } else { text };
         let Some(glyph) = merge(&drawn, text.clone()) else {
             self.glyphs.extend(drawn.into_iter().filter(|d| !d.2.text.chars().all(char::is_control)));
             return;

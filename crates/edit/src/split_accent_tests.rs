@@ -29,3 +29,24 @@ fn a_row_with_such_a_letter_wraps_anew_with_the_letter_in_its_own_font() {
     let fonts: std::collections::HashSet<&str> = content.split_whitespace().filter(|w| w.starts_with("/F")).collect();
     assert_eq!(fonts, std::collections::HashSet::from(["/F1"]), "{content}");
 }
+
+/// The glyph "ü" (InDesign, Dokuman: "İ" in the heading "MAİ VE SİYAH") said to read as the bare
+/// letter: a rewrite wrote the bare letter's glyph, and the heading lost its dots.
+#[test]
+fn a_letter_said_to_be_without_its_accent_keeps_its_glyph() {
+    let mut doc = page(&PARAGRAPH.replace("<FEFF00750308>", "<FEFF0075>"));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks[0].editor_text.contains("sets d\u{fc}nya behind"), "{}", blocks[0].editor_text);
+    let draft = blocks[0].editor_text.replacen("sun ", "", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks[0].editor_text.contains("sets d\u{fc}nya behind"), "{}", blocks[0].editor_text);
+}
+
+/// What a span says stands where it is another letter than the glyph's, not the glyph's bare one.
+#[test]
+fn a_letter_said_to_be_another_one_reads_as_that() {
+    let doc = page(&PARAGRAPH.replace("<FEFF00750308>", "<FEFF006F>"));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks[0].editor_text.contains("sets donya behind"), "{}", blocks[0].editor_text);
+}
