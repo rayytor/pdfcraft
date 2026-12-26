@@ -742,11 +742,18 @@ fn only_text(style: &BlockStyle) -> bool {
     } == BlockStyle::default()
 }
 
-/// Whether `line` opens with a list marker: a bullet, or up to four digits and a point, then a space.
+/// Whether `c` is a sign that opens a list item: a bullet, or the arrow lesson books set in its
+/// place (Dokuman: a list of arrows read as one paragraph, and an edit of it lost its font).
+pub(crate) fn bullet_sign(c: char) -> bool {
+    matches!(c, '\u{2022}' | '\u{27A1}')
+}
+
+/// Whether `line` opens with a list marker: a bullet ([`bullet_sign`]), or up to four digits and a
+/// point, then a space.
 fn opens_with_marker(line: &str) -> bool {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     match digits {
-        0 => line.starts_with("\u{2022} "),
+        0 => line.strip_prefix(bullet_sign).is_some_and(|rest| rest.starts_with(' ')),
         1..=4 => line[digits..].starts_with(". "),
         _ => false,
     }

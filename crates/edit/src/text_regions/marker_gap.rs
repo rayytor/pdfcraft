@@ -6,6 +6,42 @@
 use super::styled::StyledChar;
 use super::{EditError, HashMap, TextBlock, TextLine};
 
+/// The arrow lesson books set in a bullet's place, in a font of signs (see `bullet_sign`).
+pub(super) const ARROW: char = '\u{27A1}';
+
+/// For a paragraph that is an [`ARROW`] and nothing else (an item with no text yet), the nearest
+/// item of its list: the run of its arrow and that of its text, which stand on one row. How the
+/// text of an item is set, the paragraph itself no longer says.
+pub(super) fn item_beside_bare_arrow(block: &TextBlock, lines: &[TextLine]) -> Option<(usize, usize)> {
+    let is_arrow = |l: &TextLine| l.upright() && l.text.trim().strip_prefix(ARROW) == Some("");
+    let [own] = block.lines.as_slice() else { return None };
+    let bare = lines.get(*own).filter(|l| is_arrow(l))?;
+    let text_of = |arrow: &TextLine| {
+        let apart = |l: &TextLine| l.visible_left() - arrow.rect[2];
+        let beside = |l: &&(usize, &TextLine)| {
+            let level = (l.1.baseline()[1] - arrow.baseline()[1]).abs() < arrow.size * 0.5;
+            level && l.1.upright() && l.1.text.chars().any(char::is_alphanumeric) && (-1.0..arrow.size * 3.0).contains(&apart(l.1))
+        };
+        let texts: Vec<(usize, &TextLine)> = lines.iter().enumerate().collect();
+        texts.iter().filter(beside).min_by(|a, b| apart(a.1).total_cmp(&apart(b.1))).map(|(i, _)| *i)
+    };
+    let away = |l: &TextLine| (l.baseline()[1] - bare.baseline()[1]).abs();
+    let others = lines.iter().enumerate().filter(|(i, l)| i != own && is_arrow(l) && (l.visible_left() - bare.visible_left()).abs() < 3.0);
+    let mut others: Vec<(usize, &TextLine)> = others.collect();
+    others.sort_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+    others.into_iter().find_map(|(i, l)| Some((i, text_of(l)?)))
+}
+
+/// The marker of a paragraph that is an arrow alone, with the gap the item next to it has (one
+/// space of it is typed after the arrow).
+fn bare_arrow_marker(block: &TextBlock, lines: &[TextLine]) -> Option<Marker> {
+    let (arrow, text) = item_beside_bare_arrow(block, lines)?;
+    let (arrow, text) = (lines.get(arrow)?, lines.get(text)?);
+    let (start, left) = (arrow.visible_left(), text.visible_left());
+    let end = block.editor_text.chars().count();
+    Some(Marker { text: ARROW.to_string(), gap: left - arrow.rect[2], left, spaces: 1, start, at: 0, end })
+}
+
 /// A row of the source that opens with a marker: the marker, where the text after it starts from
 /// the marker's end and past how many spaces, and where the marker is in the paragraph's editor
 /// text (in characters).
@@ -147,7 +183,10 @@ pub(super) fn marker_gaps(
     origins: &[Option<usize>],
     measure: &impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<MarkerGaps, EditError> {
-    let markers: Vec<Marker> = block.rows.iter().filter_map(|row| row_marker(block, row, lines)).collect();
+    let mut markers: Vec<Marker> = block.rows.iter().filter_map(|row| row_marker(block, row, lines)).collect();
+    if markers.is_empty() {
+        markers.extend(bare_arrow_marker(block, lines));
+    }
     let mut gaps = HashMap::new();
     let mut lefts = HashMap::new();
     let Some(first) = markers.first() else { return Ok(MarkerGaps::default()) };

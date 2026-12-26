@@ -152,7 +152,7 @@ pub use rewrite::{FontSubstitute, LineEdit, SubstituteKind, delete_blocks, repla
 #[cfg(test)]
 pub(crate) use rewrite::{KeptText, replace_line_with_limit, rewrite_block_with_limit};
 use rewrite::{blank_marker, blank_marker_ops, coincident_ops, rewrite_block_from, rewrite_block_unchecked};
-pub(crate) use rewrite::{installed_fonts, note_substitute, preferred_fallback_font, set_standard_font};
+pub(crate) use rewrite::{bullet_sign, installed_fonts, note_substitute, preferred_fallback_font, set_standard_font};
 pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks, translate_shows};
 
 /// One line of existing text.

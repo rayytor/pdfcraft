@@ -450,7 +450,7 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
 /// `1.5` or `Dr. Smith` is left alone.
 fn opens_with_marker(text: &str) -> bool {
     let Some(first) = text.chars().next() else { return false };
-    if matches!(first, '•' | '◦' | '▪' | '‣' | '⁃' | '*' | '-' | '–' | '—') {
+    if matches!(first, '•' | '➡' | '◦' | '▪' | '‣' | '⁃' | '*' | '-' | '–' | '—') {
         return true;
     }
     if !first.is_ascii_digit() && !first.is_ascii_alphabetic() {

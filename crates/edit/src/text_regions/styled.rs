@@ -3,13 +3,13 @@ use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
-use super::marker_gap::{DraftRows, MarkerGaps, RowGap, marker_gaps, measured_rows, step_over};
+use super::marker_gap::{ARROW, DraftRows, MarkerGaps, RowGap, item_beside_bare_arrow, marker_gaps, measured_rows, step_over};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
-    Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face,
-    installed_fonts, japanese_glyph_from, needs_type3, no_fallback_font, no_glyph_for, note_substitute, page_dict, reveal_ops, rewritten_contents,
-    row_break, set_standard_font, source_encodes, source_family, source_program, source_show, source_space, source_width, splice, strip_subset_tag,
-    type3_faces, type3_glyph, write_type3_glyphs,
+    Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, bullet_sign, coincident_ops, content_streams,
+    fallback_face, installed_fonts, japanese_glyph_from, needs_type3, no_fallback_font, no_glyph_for, note_substitute, page_dict, reveal_ops,
+    rewritten_contents, row_break, set_standard_font, source_encodes, source_family, source_program, source_show, source_space, source_width, splice,
+    strip_subset_tag, type3_faces, type3_glyph, write_type3_glyphs,
 };
 use pdfcraft_fonts::installed::{FontClass, InstalledFace, InstalledFonts, Match};
 
@@ -2670,6 +2670,12 @@ fn raised_lines(block: &TextBlock, lines: &[TextLine]) -> HashMap<usize, f64> {
             }
         }
     }
+    // Text typed after an arrow alone is styled as another item's, and as high beside its arrow.
+    if let Some((arrow, body)) = item_beside_bare_arrow(block, lines)
+        && let (Some(arrow), Some(text)) = (lines.get(arrow), lines.get(body))
+    {
+        out.insert(body, text.origin.baseline - arrow.origin.baseline);
+    }
     out
 }
 
@@ -2914,7 +2920,7 @@ fn hung_row(edge: f64, width: f64, hang: f64, soft: bool) -> (f64, f64) {
 fn marker_chars(line: &[StyledChar]) -> Option<usize> {
     let digits = line.iter().take_while(|c| c.0.is_ascii_digit()).count();
     let marker =
-        if digits == 0 { usize::from(line.first()?.0 == '\u{2022}') } else { usize::from(digits <= 4 && line.get(digits)?.0 == '.') * (digits + 1) };
+        if digits == 0 { usize::from(bullet_sign(line.first()?.0)) } else { usize::from(digits <= 4 && line.get(digits)?.0 == '.') * (digits + 1) };
     (marker > 0 && line.get(marker)?.0 == ' ').then_some(marker + 1)
 }
 
@@ -3428,7 +3434,7 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
 fn marker_prefix(text: &str) -> usize {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     match digits {
-        0 if text.starts_with("\u{2022} ") => "\u{2022} ".len(),
+        0 => text.strip_prefix(bullet_sign).and_then(|rest| rest.strip_prefix(' ')).map_or(0, |rest| text.len() - rest.len()),
         1..=4 if text[digits..].starts_with(". ") => digits + 2,
         _ => 0,
     }
@@ -3471,6 +3477,66 @@ fn body_after_marker(
     sources[0] = (range.start..prefix, source);
     sources.insert(1, (prefix..range.end, body));
     sources
+}
+
+/// The runs the parts of `draft` are styled from ([`draft_sources`]), with those a list item's
+/// marker calls for ([`body_after_marker`], [`arrows_in_their_font`]).
+fn item_sources(
+    doc: &Document,
+    page: usize,
+    block: &TextBlock,
+    draft: &str,
+    lines: &[TextLine],
+    style: &BlockStyle,
+) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
+    let sources = arrows_in_their_font(block, draft, draft_sources(block, draft, style)?, lines, style);
+    Ok(body_after_marker(doc, page, block, draft, sources, lines, style))
+}
+
+/// `sources` with the arrow a draft's line opens with as its bullet ([`ARROW`]) in the font the
+/// paragraph's other arrows are drawn in, or else the nearest one of the page (Dokuman): that is a
+/// font of signs, and an arrow typed (Enter at the end of an item puts one in the next) took the
+/// text's font, which has none, so an arrow of another look came from an installed font. What is
+/// typed after the arrow of an item with no text yet is styled as the text of the item next to it.
+fn arrows_in_their_font(
+    block: &TextBlock,
+    draft: &str,
+    sources: Vec<(std::ops::Range<usize>, usize)>,
+    lines: &[TextLine],
+    style: &BlockStyle,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    // The styles the edit itself gave stand as given.
+    if !style.sources.is_empty() || !draft.contains(ARROW) {
+        return sources;
+    }
+    let draws = |i: &usize| lines.get(*i).is_some_and(|l| l.text.contains(ARROW));
+    let away = |i: &usize| lines.get(*i).map_or(f64::MAX, |l| (l.rect[1] - block.rect[3]).abs());
+    let arrow = block.lines.iter().copied().find(draws).or_else(|| (0..lines.len()).filter(draws).min_by(|a, b| away(a).total_cmp(&away(b))));
+    let Some(arrow) = arrow else { return sources };
+    let body = item_beside_bare_arrow(block, lines).map(|(_, body)| body);
+    let mut out = Vec::with_capacity(sources.len());
+    for (range, source) in sources {
+        // The run of an arrow alone has nothing to style text with.
+        let text = body.filter(|_| draws(&source)).unwrap_or(source);
+        let mut from = range.start;
+        if text != source || !draws(&source) {
+            for (at, sign) in draft.get(range.clone()).unwrap_or_default().match_indices(ARROW) {
+                let at = range.start.saturating_add(at);
+                if !draft.get(..at).is_some_and(|before| before.is_empty() || before.ends_with('\n')) {
+                    continue;
+                }
+                if from < at {
+                    out.push((from..at, text));
+                }
+                from = at.saturating_add(sign.len());
+                out.push((at..from, arrow));
+            }
+        }
+        if from < range.end {
+            out.push((from..range.end, text));
+        }
+    }
+    out
 }
 
 /// `sources` with each mark over a letter (`over`, see [`super::grouping::over_marks`]) styling
@@ -3901,8 +3967,7 @@ pub(crate) fn rewrite_styled_block(
     let source_count = lines.len();
     // The marks drawn over a letter: each is drawn again where it was from its letter's end.
     let over = super::grouping::over_marks(&block.rows, lines);
-    let sources = draft_sources(block, draft, style)?;
-    let sources = body_after_marker(doc, page, block, draft, sources, lines, style);
+    let sources = item_sources(doc, page, block, draft, lines, style)?;
     let sources = marks_style_themselves(draft, sources, &over, lines, style);
     let sources = rules_end_at_words(draft, sources, lines, style);
     let mut styled = apply_range_styles(first, lines, sources, &ranges, style);

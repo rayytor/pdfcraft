@@ -307,3 +307,125 @@ fn an_item_typed_longer_wraps_at_the_rows_step() {
     assert!((681.0 - 12.0 * wrapped as f64 - 19.0 - third).abs() < 0.2, "{rows:?} {third}");
     assert!((text_baseline(&doc, "Third") - text_baseline(&doc, "Fourth") - 29.0).abs() < 0.2);
 }
+
+/// A list as the lesson book of the user's recording sets it (Dokuman): each item after an arrow
+/// drawn a little lower than the text, in a font of signs that has no name and no letters; the
+/// second item has two rows.
+fn arrow_list() -> Document {
+    let item = |y: f64, text: &str| format!("BT /F2 10 Tf 72 {} Td <01> Tj ET BT /F1 10 Tf 91 {y} Td ({text}) Tj ET ", y - 1.3);
+    let content = [
+        item(700.0, "First item of the list."),
+        item(680.0, "Second item of the list, with a row full of words"),
+        "BT /F1 10 Tf 91 668 Td (and one more row.) Tj ET ".into(),
+        item(648.0, "Third item of the list."),
+        item(628.0, "Fourth item of the list."),
+    ]
+    .concat();
+    let glyph = "1000 0 0 0 750 750 d1 0 0 750 750 re f";
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+NimbusRomNo9L-Regu /FirstChar 32 /LastChar 122 /Widths [{}] /Encoding /WinAnsiEncoding >>",
+            vec!["500"; 91].join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar 1 /Widths [1000] \
+         /CharProcs << /uni27A1 7 0 R >> /Encoding << /Type /Encoding /Differences [1 /uni27A1] >> /Resources << >> >>"
+            .into(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Every arrow is drawn in the nameless font of signs, and every letter in the text's font.
+fn assert_arrow_fonts(doc: &Document) {
+    for l in text_lines(doc, 0).unwrap() {
+        if l.text.contains('\u{27A1}') {
+            assert!(l.base_font.is_empty(), "{:?} is set in {:?}", l.text, l.base_font);
+        }
+        if l.text.chars().any(char::is_alphabetic) {
+            assert!(l.base_font.contains("NimbusRomNo9L"), "{:?} is set in {:?}", l.text, l.base_font);
+        }
+    }
+}
+
+#[test]
+fn each_item_after_an_arrow_is_a_paragraph_with_the_rows_it_wraps_onto() {
+    let texts: Vec<String> = text_blocks(&arrow_list(), 0).unwrap().iter().map(|b| b.reflow_text.trim().to_owned()).collect();
+    assert_eq!(
+        texts,
+        [
+            "\u{27A1} First item of the list.",
+            "\u{27A1} Second item of the list, with a row full of words and one more row.",
+            "\u{27A1} Third item of the list.",
+            "\u{27A1} Fourth item of the list."
+        ]
+    );
+}
+
+/// Enter between the arrow and its text, twice, then a letter: the text keeps its font each time.
+#[test]
+fn enter_after_an_arrow_keeps_the_texts_font() {
+    let style = BlockStyle { list_item: true, paragraphs: true, push_below: true, ..Default::default() };
+    let mut doc = arrow_list();
+    let (at, text) = at_paragraph(&doc, "Third");
+    rewrite_block(&mut doc, 0, at, Some(&text.replacen("Third", "\nThird", 1)), &style).unwrap();
+    assert_arrow_fonts(&doc);
+    for typed in ["\n", "x"] {
+        let (at, text) = at_paragraph(&doc, "Third");
+        let edit = rewrite_block(&mut doc, 0, at, Some(&text.replacen("Third", &format!("{typed}Third"), 1)), &style).unwrap();
+        assert!(edit.fonts.is_empty(), "{:?}", edit.fonts);
+        assert_arrow_fonts(&doc);
+    }
+}
+
+/// The next item, made with Enter at an item's end or inside it, has an arrow like the others.
+#[test]
+fn a_new_items_arrow_is_drawn_like_the_others() {
+    let style = BlockStyle { list_item: true, paragraphs: true, push_below: true, ..Default::default() };
+    for (from, to) in [("Third item of the list.", "Third item of the list.\n\u{27A1} "), ("Third item", "Third\n\u{27A1} item")] {
+        let mut doc = arrow_list();
+        let (at, text) = at_paragraph(&doc, "Third");
+        let edit = rewrite_block(&mut doc, 0, at, Some(&text.replacen(from, to, 1)), &style).unwrap();
+        assert!(edit.fonts.is_empty(), "{:?}", edit.fonts);
+        assert_arrow_fonts(&doc);
+        let arrows = text_lines(&doc, 0).unwrap().iter().filter(|l| l.text.contains('\u{27A1}')).count();
+        assert_eq!(arrows, 5);
+        assert!((text_baseline(&doc, "Second") - 680.0).abs() < 0.2);
+    }
+}
+
+/// Text typed in the new item stands as the other items' does: in their font, as far from the
+/// arrow and as high beside it. The page draws the arrow a little lower than the text, so the space
+/// after it is read back on its own, and the item as the arrow alone.
+#[test]
+fn text_typed_after_a_new_items_arrow_stands_as_the_other_items_does() {
+    let style = BlockStyle { list_item: true, paragraphs: true, push_below: true, ..Default::default() };
+    let mut doc = arrow_list();
+    let (at, text) = at_paragraph(&doc, "Third");
+    rewrite_block(&mut doc, 0, at, Some(&format!("{}\n\u{27A1} ", text.trim_end())), &style).unwrap();
+    let new = text_blocks(&doc, 0).unwrap().iter().position(|b| b.reflow_text.trim() == "\u{27A1}").expect("the new item is a paragraph");
+    for draft in ["\u{27A1} t", "\u{27A1} typed"] {
+        let edit = rewrite_block(&mut doc, 0, new, Some(draft), &style).unwrap();
+        assert!(edit.fonts.is_empty(), "{:?}", edit.fonts);
+        assert_arrow_fonts(&doc);
+    }
+    assert!((text_left(&doc, "typed") - 91.0).abs() < 0.2, "{}", text_left(&doc, "typed"));
+    let lines = text_lines(&doc, 0).unwrap();
+    let arrow = lines[text_blocks(&doc, 0).unwrap()[new].lines[0]].baseline()[1];
+    assert!((text_baseline(&doc, "typed") - arrow - 1.3).abs() < 0.1, "{} {arrow}", text_baseline(&doc, "typed"));
+}
