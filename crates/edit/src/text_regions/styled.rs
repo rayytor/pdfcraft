@@ -3412,14 +3412,16 @@ fn splice_with_marker(
 }
 
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
-/// in order, on character boundaries, from the block's runs, or else the edit's own.
+/// in order, on character boundaries, from the block's runs or those of the
+/// paragraph joined onto it ([`BlockStyle::joined_runs`]), or else the edit's own.
 fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
         return Ok(block.edited_spans(draft));
     }
+    let known = |source: &usize| block.lines.contains(source) || style.joined_runs.contains(source);
     let mut at = 0;
     for (range, source) in &style.sources {
-        if range.start != at || range.start >= range.end || draft.get(range.clone()).is_none() || !block.lines.contains(source) {
+        if range.start != at || range.start >= range.end || draft.get(range.clone()).is_none() || !known(source) {
             return Err(EditError::Invalid("the text's style sources must cover it in order with the paragraph's own runs".into()));
         }
         at = range.end;

@@ -105,6 +105,8 @@ mod find_replace_rows_tests;
 #[cfg(test)]
 mod blank_rows_tests;
 #[cfg(test)]
+mod joined_fonts_tests;
+#[cfg(test)]
 mod kept_rows_tests;
 #[cfg(test)]
 mod line_break_tests;

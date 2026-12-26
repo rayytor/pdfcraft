@@ -817,7 +817,11 @@ pub struct BlockStyle {
     /// [`TextBlock::edited_spans`] works it out by aligning the old and new text, where a changed
     /// word takes the run before it. Find and replace sets it ([`TextBlock::replaced`]): there a
     /// replacement takes the run of the text it replaces, however many matches the paragraph has.
+    /// `rewrite_joined` sets it to the runs of the paragraph joined onto this one, for its letters.
     pub sources: RunSources,
+    /// The runs of the paragraph being joined onto this one, which `sources` may name too
+    /// (`rewrite_joined` sets it).
+    pub joined_runs: Vec<usize>,
     /// For an invisible paragraph whose formatting nobody asked to change: cover and redraw only
     /// the words the draft changes, and leave the rest as the scan shows them (#3313). The session
     /// sets this; a caller that sets it should also give `cover`.

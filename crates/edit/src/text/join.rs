@@ -1,8 +1,12 @@
 //! Paragraphs joined, or a selection over several of them deleted (Dokuman): the first one is
 //! rewritten with what is left of the others, and those go.
 use super::push::{Move, Shape, move_below};
-use super::{BlockStyle, EditError, LineEdit, TextBlock, block_overlapping, delete_blocks, rewrite_block, text_blocks, text_lines};
+use super::{
+    BlockStyle, EditError, LineEdit, RunSources, TextBlock, TextLine, block_overlapping, delete_blocks, rewrite_block, text_blocks, text_lines,
+};
 use pdfcraft_cos::Document;
+use std::collections::HashSet;
+use std::ops::Range;
 
 /// Rewrites paragraph `kept` of `page` with `text`, takes the paragraphs `gone` under it off the
 /// page and moves what lies under them so that it stands as far below the text as it stood below
@@ -35,7 +39,8 @@ pub fn rewrite_joined(
 
     // Written first, the paragraph that stays is marked as one and stays apart from what is below.
     let mut work = doc.clone();
-    let edit = rewrite_block(&mut work, page, kept, Some(text), style)?;
+    let sources = joined_sources(first, last, &text_lines(doc, page)?, text, style);
+    let edit = rewrite_block(&mut work, page, kept, Some(text), &BlockStyle { sources, joined_runs: last.lines.clone(), ..style.clone() })?;
     let now = text_blocks(&work, page)?;
     let mut found = Vec::new();
     for other in &others {
@@ -65,6 +70,53 @@ pub fn rewrite_joined(
     }
     *doc = work;
     Ok(Some(edit))
+}
+
+/// The run each part of `text` is styled from, `text` being what is left of `first`, anything typed,
+/// and what is left of `last`: the letters of `last` that look different from `first` (they have a
+/// style range) keep the runs they were drawn in. Styled from `first`, a book's italic body joined
+/// onto its heading asked for an italic of the heading's font, which the page does not have, and
+/// came from another installed font. Empty (the edit's own runs) where `last` is in the font of
+/// `first`, or no letter of it is told apart.
+fn joined_sources(first: &TextBlock, last: &TextBlock, lines: &[TextLine], text: &str, style: &BlockStyle) -> RunSources {
+    let face = |b: &TextBlock| b.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.base_font.clone()).collect::<HashSet<_>>();
+    if !style.sources.is_empty() || face(first) == face(last) {
+        return Vec::new();
+    }
+    // Where the letters of `last` can start: after all of `first`, or else where the two texts'
+    // common end does. Letters typed where they meet look like `first` and have no range.
+    let prefix: usize = text.chars().zip(first.reflow_text.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let suffix: usize = text[prefix..].chars().rev().zip(last.reflow_text.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let whole = first.reflow_text.trim_end();
+    let split = if prefix >= whole.len() && suffix < last.reflow_text.len() { prefix } else { text.len() - suffix };
+    let other = last.edited_spans(&text[split..]);
+    let mut out: RunSources = Vec::new();
+    let mut push = |range: Range<usize>, source: usize| match out.last_mut() {
+        _ if range.is_empty() => {}
+        Some((before, same)) if *same == source => before.end = range.end,
+        _ => out.push((range, source)),
+    };
+    let mut foreign = false;
+    for (own, source) in first.edited_spans(text) {
+        let mut at = own.start;
+        while at < own.end {
+            let ranged = style.ranges.iter().filter(|r| r.range.end > at.max(split)).min_by_key(|r| r.range.start.max(at));
+            let next = ranged.map_or(own.end, |r| r.range.start.max(split).max(at).min(own.end));
+            push(at..next, source);
+            at = next;
+            let Some(range) = ranged.filter(|_| at < own.end) else { continue };
+            let end = range.range.end.min(own.end);
+            for (span, run) in &other {
+                let (from, to) = ((span.start + split).max(at), (span.end + split).min(end));
+                if from < to {
+                    push(from..to, *run);
+                    foreign = true;
+                }
+            }
+            at = end;
+        }
+    }
+    if foreign { out } else { Vec::new() }
 }
 
 /// The baseline of the lowest row of `block` with letters in it.
