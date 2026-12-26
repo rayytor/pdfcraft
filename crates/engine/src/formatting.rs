@@ -35,6 +35,19 @@ pub(crate) struct Formatted {
     style: BlockStyle,
 }
 
+impl Formatted {
+    /// How the paragraph is set: as was chosen, or as it was before. Not read off the page as it
+    /// is now: a heading indented to the page's middle is not centred.
+    pub(crate) fn alignment(&self) -> Option<TextAlign> {
+        self.style.align.or_else(|| guard(|| pdfcraft_edit::block_alignment(&self.origin, self.page, self.origin_block)).ok()?.ok()?)
+    }
+
+    /// How far it has been indented.
+    pub(crate) fn indent(&self) -> f64 {
+        self.style.indent.unwrap_or(0.0)
+    }
+}
+
 /// An edit that changes a paragraph's formatting, put together with those before it.
 #[derive(Clone)]
 pub(crate) struct Rework {
@@ -58,9 +71,9 @@ impl Editor {
         self.formatted.iter().rev().find(|f| f.page == page && f.block == block && f.state.matches(of))
     }
 
-    /// What the last changes of the formatting of paragraph `block` of `page` come to.
-    pub(crate) fn formatting(&self, page: usize, block: usize) -> Option<&BlockStyle> {
-        self.formatted(&self.cos, page, block).map(|f| &f.style)
+    /// Paragraph `block` of `page` as the last changes of its formatting left it, if any did.
+    pub(crate) fn formatting(&self, page: usize, block: usize) -> Option<&Formatted> {
+        self.formatted(&self.cos, page, block)
     }
 
     /// `edit` of the document state `base` with the formatting changes before it; `None` for an
@@ -95,8 +108,7 @@ impl Editor {
         }
         let together = known.filter(|k| k.style.width == style.width && (k.text == *text || (k.style.ranges.is_empty() && style.ranges.is_empty())));
         let merged = together.and_then(|known| {
-            // As the paragraph is set now: what the program counts the indent from.
-            let set = style.align.or(known.style.align).or_else(|| guard(|| pdfcraft_edit::block_alignment(base, page, block)).ok()?.ok()?);
+            let set = style.align.or_else(|| known.alignment());
             Some((known, merged_formatting(&known.style, style, from_margins(set))?))
         });
         match merged {

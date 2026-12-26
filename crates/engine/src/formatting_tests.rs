@@ -121,6 +121,20 @@ fn a_heading_set_to_the_left_again_is_as_it_was() {
     assert!(page(&s, id) == before);
 }
 
+/// Indented to the middle of the page, it reads as centred, but it is not: the next steps go on.
+#[test]
+fn a_heading_indented_past_the_middle_of_the_page_goes_on() {
+    let (mut s, id) = session_of("BT /F1 10 Tf 72 730 Td (A heading of a few words over it all) Tj ET\n");
+    let before = page(&s, id);
+    for step in 1..=11 {
+        set(&mut s, id, indent(14.0));
+        assert!((left(&s, id) - LEFT - 14.0 * f64::from(step)).abs() < 0.1, "step {step}: {}", left(&s, id));
+    }
+    assert_eq!(s.get(id).unwrap().text_alignment(0, 0), None);
+    (0..11).for_each(|_| set(&mut s, id, indent(-14.0)));
+    assert!(page(&s, id) == before);
+}
+
 /// The same on another thread, where Dokuman makes them, each draft taking the place of the last.
 #[test]
 fn a_content_job_gives_the_page_back_too() {

@@ -514,8 +514,8 @@ impl Document {
     pub fn text_alignment(&self, page: usize, block: usize) -> Option<crate::TextAlign> {
         let editor = self.editor.as_ref()?;
         // What was chosen last, where that is known: text set to the right reads as any other.
-        if let Some(chosen) = editor.formatting(page, block).and_then(|style| style.align) {
-            return Some(chosen);
+        if let Some(formatted) = editor.formatting(page, block) {
+            return formatted.alignment();
         }
         crate::guard(|| pdfcraft_edit::block_alignment(&editor.cos, page, block)).ok()?.ok()?
     }
@@ -524,7 +524,7 @@ impl Document {
     /// (points; 0 where that is not known): what the next indent of centred text, or text set to
     /// the right, counted from the column's margins, goes on from.
     pub fn text_indent(&self, page: usize, block: usize) -> f64 {
-        self.editor.as_ref().and_then(|e| e.formatting(page, block)).and_then(|style| style.indent).unwrap_or(0.0)
+        self.editor.as_ref().and_then(|e| e.formatting(page, block)).map_or(0.0, |formatted| formatted.indent())
     }
 
     /// How far right (x in user space) the left edge of paragraph `block` of `page` (an index in
