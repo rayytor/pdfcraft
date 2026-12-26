@@ -3215,6 +3215,23 @@ fn closes_outer_sequence(ops: &[Op]) -> bool {
     false
 }
 
+/// The marked-content sequences `ops` (those of a text object from its `BT` up to a row's first
+/// show) open and leave open. An InDesign book tags each row in its text object so
+/// (`BT /P <</MCID 7>> BDC … TJ EMC /P <</MCID 8>> BDC … TJ EMC ET`).
+fn open_sequences(ops: &[Op]) -> Vec<&Op> {
+    let mut open = Vec::new();
+    for op in ops {
+        match op.op.as_slice() {
+            b"BMC" | b"BDC" => open.push(op),
+            b"EMC" => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
 struct RewriteAnchor<'a> {
     lead: &'a TextLine,
     drop: std::collections::HashSet<usize>,
@@ -3235,6 +3252,17 @@ fn rewrite_anchor<'a>(
         .last()
         .copied()
         .filter(|_| !rewritten.iter().flat_map(|line| &line.ops).any(|index| ops.get(*index).is_some_and(|op| op.is("'") || op.is("\""))));
+    // The row's own marked-content sequence may open after its text object's `BT`. Written before
+    // that `BT`, the rewritten rows would stand outside it, apart from the paragraph's rows kept
+    // as they were, and the paragraph fell in two (Dokuman: the number changed at the start of a
+    // tagged two-row list item; the next edit wrote over the wrong paragraph). They go inside it,
+    // unless something else opens there too (a `/Span` whose `/ActualText` would then be read for
+    // them): then every row is drawn anew.
+    let opened = lead.map(|l| open_sequences(ops.get(l.origin.bt_op..l.ops.first().copied().unwrap_or(l.origin.bt_op)).unwrap_or_default()));
+    let opened = opened.unwrap_or_default();
+    let inside = !opened.is_empty() && !kept_lines.is_empty();
+    let lead = lead.filter(|_| !inside || opened.iter().all(|op| crate::text::opens_region(op)));
+    let inside = inside && lead.is_some();
     let (members, lead) = match lead {
         Some(lead) if !kept_lines.is_empty() => (rewritten, lead),
         _ => {
@@ -3254,7 +3282,8 @@ fn rewrite_anchor<'a>(
         .iter()
         .enumerate()
         .any(|(index, op)| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") && !drop.contains(&(origin.bt_op + index)))
-        || closes_outer_sequence(between);
+        || closes_outer_sequence(between)
+        || inside;
     RewriteAnchor { lead, drop, start, split }
 }
 

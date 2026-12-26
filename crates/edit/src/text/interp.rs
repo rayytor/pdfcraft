@@ -787,11 +787,17 @@ struct MarkedContent {
     scripts: Vec<TextScript>,
 }
 
+/// Whether the marked-content operator `op` opens a paragraph's, a heading's, a list item's or a
+/// table cell's region.
+pub(crate) fn opens_region(op: &Op) -> bool {
+    matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"))
+}
+
 impl MarkedContent {
     fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
-        let region = matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"));
+        let region = opens_region(op);
         // The structure tree says which paragraph a tagged sequence is part of: one paragraph's
         // words may each be tagged `/P` in the content and still be spans of one `/P` element.
         let mcid = || {

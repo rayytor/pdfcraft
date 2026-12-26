@@ -136,6 +136,7 @@ pub(crate) use fallback::{glyph_path, type3_font_dict, unique_font_name};
 #[cfg(test)]
 pub(crate) use interp::METRICS_BUILT;
 pub(crate) use interp::NO_CODE;
+pub(crate) use interp::opens_region;
 use interp::{Origin, Paint, union};
 #[cfg(test)]
 pub(crate) use lines::dropped_advances_within;

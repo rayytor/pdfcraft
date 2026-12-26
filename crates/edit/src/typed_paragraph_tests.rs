@@ -531,6 +531,32 @@ fn a_first_row_rewritten_in_a_text_object_the_heading_opened_stays_with_its_para
     assert_eq!(texts[1], typed);
 }
 
+/// A numbered item of a tagged lesson book: the number in a text object of its own, its two rows in
+/// the next one, each in a `/P` sequence that opens after the `BT`. The number changed (an item
+/// was made above it) rewrites the first row alone. Written before that `BT`, the row stood
+/// outside the item's sequences and read apart from the row kept under it: the item fell in two,
+/// and the window's next edit wrote the item after it over the second row (book `d6dd5587`, page
+/// 168: a sentence lost and two items doubled).
+#[test]
+fn an_items_number_changed_keeps_its_rows_tagged_after_their_bt_together() {
+    let mut doc = tagged_page(
+        "BT /F1 10 Tf 12 TL 82 730 Td /P <</MCID 0>> BDC (The item above.) Tj EMC ET \
+         /P <</MCID 1>> BDC BT 1 0 0 rg 12 TL 72 700 Td (4. ) Tj 0 0 0 rg ET EMC \
+         BT 12 TL 82 700 Td /P <</MCID 2>> BDC (The first row of the item goes on as far as the edge of the column of) Tj EMC \
+         /P <</MCID 3>> BDC T* (the page, and its second row ends it.) Tj EMC ET \
+         BT 12 TL 72 670 Td /P <</MCID 4>> BDC (5. The item after it.) Tj EMC ET",
+    );
+    let before = text_blocks(&doc, 0).unwrap();
+    assert_eq!(before.len(), 3, "{:?}", before.iter().map(|b| &b.reflow_text).collect::<Vec<_>>());
+    let typed = before[1].reflow_text.replacen("4.", "5.", 1);
+    let style = BlockStyle { push_below: true, list_item: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some(&typed), &style).unwrap();
+    let after = text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = after.iter().map(|b| b.reflow_text.as_str()).collect();
+    assert_eq!(texts, [before[0].reflow_text.as_str(), typed.as_str(), before[2].reflow_text.as_str()]);
+    assert_eq!(after[1].rows.len(), 2);
+}
+
 /// Bold on a paragraph's first two rows rewrites those rows alone, before the `BT` of the text
 /// object the paragraph shares with a line after it. The `/P` marker the rewrite put around the
 /// paragraph opened after that `BT`, so it held the rows kept as they were and not the rewritten
