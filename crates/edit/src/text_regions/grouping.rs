@@ -19,7 +19,7 @@ fn same_turn(a: &TextLine, b: &TextLine) -> bool {
     })
 }
 
-pub(super) fn row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
+pub(crate) fn row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
     row.iter().filter_map(|i| lines.get(*i)).map(|l| l.rect).reduce(union)
 }
 

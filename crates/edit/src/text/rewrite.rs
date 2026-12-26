@@ -156,6 +156,17 @@ pub(super) fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collection
 /// with [`rewrite_block`] (text after them in a text object keeps its place), without reading the
 /// page again for each. What lies under them does not move up. On an error nothing changes.
 pub fn delete_blocks(doc: &mut Document, page: usize, blocks: &[usize]) -> Result<(), EditError> {
+    delete_blocks_but(doc, page, blocks, None)
+}
+
+/// [`delete_blocks`] leaving paragraph `stays` whole, also where it draws the same words in the same
+/// place as a deleted one (a text joined onto its heading, whose later rows can fall on the old
+/// ones): those are otherwise taken for a shadow of the deleted words, and go with them.
+pub(super) fn delete_blocks_beside(doc: &mut Document, page: usize, blocks: &[usize], stays: usize) -> Result<(), EditError> {
+    delete_blocks_but(doc, page, blocks, Some(stays))
+}
+
+fn delete_blocks_but(doc: &mut Document, page: usize, blocks: &[usize], stays: Option<usize>) -> Result<(), EditError> {
     let lines = text_lines(doc, page)?;
     let all = page_blocks(doc, page, &lines);
     let mut targets: Vec<&TextLine> = Vec::new();
@@ -166,6 +177,9 @@ pub fn delete_blocks(doc: &mut Document, page: usize, blocks: &[usize]) -> Resul
     targets.iter().try_for_each(|line| line.ensure_editable())?;
     let mut dropped = coincident_ops(&lines, &targets);
     dropped.extend(targets.iter().flat_map(|l| l.ops.iter().copied()));
+    let staying = stays.and_then(|i| all.get(i)).into_iter().flat_map(|b| &b.lines).filter_map(|i| lines.get(*i)).flat_map(|l| &l.ops);
+    let staying: std::collections::HashSet<usize> = staying.copied().collect();
+    dropped.retain(|op| !staying.contains(op));
     dropped.extend(super::decor::rules_with(&lines, &dropped));
     refuse_clipping_text(&lines, &dropped)?;
     let p = page_dict(doc, page)?;
@@ -1573,7 +1587,7 @@ fn source_font(
 /// nearest paragraph of several rows, set no larger than it, that holds it (it starts at or right of
 /// that one's left edge, not far from it, and ends within its right edge). What is typed on, or joined, onto such a row
 /// goes on to that edge, and its next rows start at the left one. `None` where no paragraph does.
-fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
+pub(super) fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
     let this = blocks.get(at)?;
     if this.rows.len() != 1 || this.rotation.abs() >= 0.01 || this.invisible {
         return None;

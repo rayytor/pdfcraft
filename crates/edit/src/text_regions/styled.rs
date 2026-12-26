@@ -837,6 +837,65 @@ fn keep_flow_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [
     keep_justification(&reaching, lines, styled)
 }
 
+/// The indent that takes a paragraph starting at `left` no farther than the page's edge, and what
+/// it leaves of its `width`.
+fn indented(style: &BlockStyle, left: f64, width: f64, crop: [f64; 4]) -> (f64, f64) {
+    let Some(indent) = style.indent else { return (0.0, width) };
+    let indent = indent.max(crop[0].max(0.0) - left);
+    (indent, (width - indent).clamp(1.0, 14_400.0))
+}
+
+/// Whether the rewritten rows are centred: as the paragraph reads ([`is_centred`]), or as the body
+/// text joined onto it does.
+fn set_centred(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, page_centre: f64, size: f64) -> bool {
+    style.joined_body.map_or_else(|| is_centred(block, lines, page_centre, size), |body| body.centred)
+}
+
+/// The right edge the rows of a justified paragraph that `style` leaves justified are stretched to,
+/// and `styled` set to be. A heading that body text was joined onto has that of the body text.
+fn kept_justification(
+    block: &TextBlock,
+    lines: &[TextLine],
+    styled: &mut [TextLine],
+    style: &BlockStyle,
+    centered: bool,
+    around: &[[f64; 4]],
+) -> Option<f64> {
+    if let Some(body) = style.joined_body {
+        for line in styled {
+            line.origin.state.word_spacing = body.word_spacing;
+        }
+        return style.unflow.filter(|_| body.justified).map(|to| to.right);
+    }
+    let left_alone = style.width.is_none()
+        && style.align.is_none()
+        && style.aligns.is_empty()
+        && style.word_spacing.is_none()
+        && style.indent.is_none()
+        && style.rotation.is_none()
+        && !centered;
+    left_alone.then(|| keep_flow_justification(block, lines, styled, !around.is_empty() || style.unflow.is_some())).flatten()
+}
+
+/// The word gap a font with no space glyph is rewritten with ([`drawn_word_gap`]): the paragraph's
+/// own, or in the fonts of a text joined onto it ([`BlockStyle::joined_body`]) that text's.
+struct WordGaps {
+    own: Option<f64>,
+    joined: HashMap<String, Option<f64>>,
+}
+
+impl WordGaps {
+    fn of(own: Option<f64>, style: &BlockStyle, lines: &[TextLine]) -> Self {
+        let runs = style.joined_runs.iter().filter_map(|i| lines.get(*i));
+        let joined = style.joined_body.map(|body| runs.map(|l| (l.font.clone(), body.word_gap)).collect());
+        Self { own, joined: joined.unwrap_or_default() }
+    }
+
+    fn in_font(&self, name: &str) -> Option<f64> {
+        self.joined.get(name).copied().unwrap_or(self.own)
+    }
+}
+
 /// What each space of `row` widens by to stretch it `extra` further (user space): the spaces of
 /// runs drawn from their font's own codes share it (`shaped(at)`: a shaped run keeps its positions).
 /// Not the spaces the row opens with, nor those after its marker (`gap`): they are no gap between
@@ -2947,6 +3006,7 @@ fn plain_text(style: &BlockStyle) -> bool {
         list_item: false,
         flow_around: Vec::new(),
         unflow: None,
+        joined_body: None,
         space_after: own_space_after(style),
         typed_gap: None,
         rows_made: 0,
@@ -3817,7 +3877,7 @@ fn block_flow(
     around: &[[f64; 4]],
 ) -> Option<Flow> {
     match style.unflow {
-        Some(to) => Some(unflowed(block, lines, to, first)),
+        Some(to) => Some(unflowed(block, lines, to, style.joined_body, first)),
         None => (!around.is_empty()).then(|| paragraph_flow(block, lines, style, width, centered, first, around)),
     }
 }
@@ -3835,7 +3895,10 @@ fn slot_start(style: &BlockStyle, slot: Slot, row: usize, left: f64, indent: f64
 /// The rows of `block`, which a picture shortened or parted, one under the other again
 /// ([`BlockStyle::unflow`]): the rows above the first gap on the lines they are on, the others a
 /// leading apart below them.
-fn unflowed(block: &TextBlock, lines: &[TextLine], to: crate::text::Unflow, first: &TextLine) -> Flow {
+///
+/// The rows of a heading that body text was joined onto ([`BlockStyle::joined_body`]) are as far
+/// apart as the heading's, those of the text below them a leading apart.
+fn unflowed(block: &TextBlock, lines: &[TextLine], to: crate::text::Unflow, body: Option<crate::text::JoinedBody>, first: &TextLine) -> Flow {
     let mut baselines: Vec<f64> = Vec::new();
     for b in block.rows.iter().filter_map(|row| main_line(row, lines)).map(|l| l.origin.baseline) {
         match baselines.last() {
@@ -3843,6 +3906,10 @@ fn unflowed(block: &TextBlock, lines: &[TextLine], to: crate::text::Unflow, firs
             Some(last) if last - b > to.leading * 1.5 => break,
             _ => baselines.push(b),
         }
+    }
+    if let (Some(body), Some(top)) = (body, baselines.first().copied()) {
+        baselines = (0..body.head_rows.max(1)).map(|row| top - row as f64 * body.head_step).collect();
+        baselines.push(top - (baselines.len() - 1) as f64 * body.head_step - body.first_step);
     }
     Flow::anew(FlowShape {
         left: to.left,
@@ -4018,18 +4085,11 @@ pub(crate) fn rewrite_styled_block(
     let mut styled = apply_range_styles(first, lines, sources, &ranges, style);
     let p = page_dict(doc, page)?;
     let crop = p.crop(doc);
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A heading that body text was joined onto is set as that text was.
+    let centered = set_centred(block, lines, style, (crop[0] + crop[2]) / 2.0, first.size);
     // A justified paragraph keeps its justification (Dokuman): its rows wrap to the edge they were
     // stretched to, not to its box, which reaches past it by the stretched space each row ends in.
-    let auto_justified = (style.width.is_none()
-        && style.align.is_none()
-        && style.aligns.is_empty()
-        && style.word_spacing.is_none()
-        && style.indent.is_none()
-        && style.rotation.is_none()
-        && !centered)
-        .then(|| keep_flow_justification(block, lines, &mut styled.lines, !around.is_empty() || style.unflow.is_some()))
-        .flatten();
+    let auto_justified = kept_justification(block, lines, &mut styled.lines, style, centered, around);
     let tab_gaps = tab_gaps(block, lines);
     let drawn_gap = drawn_word_gap(block, lines);
     // A gap shrunk below a word gap's least would read as no space at all.
@@ -4049,8 +4109,7 @@ pub(crate) fn rewrite_styled_block(
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, centered)?;
     // The room between the page's margins, where it has them: a word wider than that breaks.
     let margin_room = crate::text::break_room(doc, &p, block.rect, block.rows.len(), dx, centered);
-    let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (block.rect[0] + dx)));
-    let width = if style.indent.is_some() { (width - effective_indent).clamp(1.0, 14_400.0) } else { width };
+    let (effective_indent, width) = indented(style, block.rect[0] + dx, width, crop);
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -4110,11 +4169,16 @@ pub(crate) fn rewrite_styled_block(
     // Only for the fonts the paragraph uses, when first asked: working out every page font's width
     // up front would scan the page once per font for a short edit on a page of many fonts.
     let spaces: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
+    let word_gaps = WordGaps::of(drawn_gap, style, lines);
     let space_of = |name: &str, m: &Metrics| {
         if let Some(w) = spaces.borrow().get(name) {
             return *w;
         }
-        let w = if m.encode(" ").is_none() { drawn_gap.unwrap_or_else(|| source_space(doc, &fonts, m)) } else { source_space(doc, &fonts, m) };
+        let w = if m.encode(" ").is_none() {
+            word_gaps.in_font(name).unwrap_or_else(|| source_space(doc, &fonts, m))
+        } else {
+            source_space(doc, &fonts, m)
+        };
         spaces.borrow_mut().insert(name.to_owned(), w);
         w
     };
@@ -4623,7 +4687,7 @@ pub(crate) fn rewrite_styled_block(
                 segment_width = width;
                 kept_widths = Some(kept_letter_widths(&xs, x + width));
             } else {
-                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| match drawn_gap {
+                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| match word_gaps.in_font(&item.2) {
                     Some(gap) if m.encode(" ").is_none() => gap,
                     _ => source_space(doc, &fonts, m),
                 });

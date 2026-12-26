@@ -505,6 +505,19 @@ pub(super) fn move_below(
         // below the box's edge (a paragraph of the card that grew a row): it moves with the rest.
         found.retain(|(_, r)| r[1] >= held - 1.0 || r[3] >= held + row * 0.5);
     }
+    // Words drawn in a picture or panel beside the paragraph that stays (the letters "a" and "b" of
+    // a figure) stay with it.
+    let staying: Vec<[f64; 4]> = all
+        .iter()
+        .filter(|(t, r, shown)| {
+            *shown && !matches!(t, Thing::Paragraph(_)) && !found.iter().any(|(o, _)| o == t) && (r[0] >= shape.rect[2] || r[2] <= shape.rect[0])
+        })
+        .map(|(_, r, _)| *r)
+        .collect();
+    found.retain(|(t, r)| {
+        let within = |p: &[f64; 4]| r[0] >= p[0] && r[2] <= p[2] && r[1] >= p[1] && r[3] <= p[3];
+        !matches!(t, Thing::Paragraph(_)) || !staying.iter().any(within)
+    });
     let mut things = in_column(found, left, right, row * GAP_ROWS);
     let shifts = match change {
         Move::Down(grown) => band_shifts(&mut things, bottom, grown, row * GAP_ROWS),

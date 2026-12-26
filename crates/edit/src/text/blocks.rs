@@ -884,6 +884,27 @@ pub struct BlockStyle {
     /// shortened or parted, go on one under the other again, as wide as given here. Not a change
     /// of formatting.
     pub unflow: Option<Unflow>,
+    /// The paragraph joined onto this one is the body text of the two, and the text is laid out as
+    /// it was, in the column `unflow` gives (`rewrite_joined` sets both).
+    pub joined_body: Option<JoinedBody>,
+}
+
+/// How the paragraph joined onto a heading was set ([`BlockStyle::joined_body`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JoinedBody {
+    /// Whether its rows were stretched to its right edge.
+    pub justified: bool,
+    /// Whether its rows were centred.
+    pub centred: bool,
+    /// The word gap it draws, in ems, for a font with no space glyph.
+    pub word_gap: Option<f64>,
+    /// The word spacing (`Tw`) of its last row, which no wrap stretched.
+    pub word_spacing: f64,
+    /// How many rows the heading's own letters take, and how far apart those are.
+    pub head_rows: usize,
+    pub head_step: f64,
+    /// How far under the heading's last row the first row of its own is.
+    pub first_step: f64,
 }
 
 /// How the paragraphs typed after a heading are set ([`BlockStyle::next_body`]): as the body
