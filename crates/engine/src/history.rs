@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use crate::{AppearanceCache, Edit, EditError, Shape};
 
-/// Undo/redo depth. Snapshots share unchanged data, so this is memory-cheap. A key held down for a
-/// few seconds makes over a hundred steps (Enter in Dokuman), and what the first of them pushed off
-/// the page could not be brought back.
-pub(crate) const MAX_UNDO: usize = 1000;
+/// Undo/redo depth. Snapshots share unchanged data: a step on a page of plain text costs about
+/// 0.1 MB, one on a lesson book's page with hundreds of drawn shapes up to 2 MB, so this is at most
+/// about 1 GB. A key held down for a few seconds makes over a hundred steps (Enter in Dokuman), and
+/// what the first of them pushed off the page could not be brought back.
+pub(crate) const MAX_UNDO: usize = 500;
 
 /// The passwords that go with one state of a document (protection can change them).
 #[derive(Clone, Debug, Default, PartialEq)]
