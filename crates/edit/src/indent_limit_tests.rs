@@ -73,3 +73,22 @@ fn an_indented_paragraph_of_several_rows_stays_on_the_page() {
     assert!(here[0] > column[0] + 50.0 && here[2] <= column[2] + 1.0, "{column:?} {here:?}");
     assert!(here[2] - here[0] > 40.0 && here[1] > 500.0, "{here:?}");
 }
+
+/// Indented until its second row lies over the text of the next column, a heading moves that down
+/// too, not only what it stood over before.
+#[test]
+fn what_lies_under_the_place_an_indent_goes_to_moves_down() {
+    let mut doc = page(
+        "BT /F1 12 Tf 60 720 Td (A heading that stands over the first column only) Tj ET \
+         BT /F1 12 Tf 400 720 Td (A note) Tj ET \
+         BT /F1 10 Tf 12 TL 60 700 Td (The quick brown fox jumps over the lazy dog) Tj T* (then everybody goes home for a warm dinner) Tj T* (with the family.) Tj ET \
+         BT /F1 10 Tf 12 TL 320 700 Td (Another column stands beside it on the page and) Tj T* (has rows of its own next to the first one here.) Tj ET",
+    );
+    let before = text_blocks(&doc, 0).unwrap().into_iter().find(|b| b.text.starts_with("Another")).unwrap().rect;
+    rewrite_block(&mut doc, 0, 0, None, &BlockStyle { indent: Some(300.0), push_below: true, ..Default::default() }).unwrap();
+    let blocks = text_blocks(&doc, 0).unwrap();
+    let heading = blocks.iter().find(|b| b.text.starts_with("A heading")).unwrap();
+    let beside = blocks.iter().find(|b| b.text.starts_with("Another")).unwrap();
+    assert_eq!(heading.rows.len(), 2, "{:?}", heading.rect);
+    assert!(beside.rect[3] < before[3] - 5.0 && heading.rect[1] >= beside.rect[3] - 1.0, "{:?} {:?}", heading.rect, beside.rect);
+}

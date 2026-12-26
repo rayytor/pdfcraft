@@ -59,16 +59,16 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let draft = text.unwrap_or(if style.flow_around.is_empty() && style.unflow.is_none() { &source.editor_text } else { &source.reflow_text });
     // Grown by rows, not by a font that reaches lower (a word set in a bold stand-in with a
     // deeper descent pushed the text below down by three points): the lowest baseline's move.
-    let (grown, drafted) = if upright {
+    let (grown, drafted, lies) = if upright {
         let (layout, drafted) = TextSession::open(doc, page, block)?.layout_kept(draft, &plain)?;
         let extra_after = style.space_after.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
         let grown = match layout.baselines {
             Some((source_lowest, draft_lowest)) => source_lowest - draft_lowest + extra_after,
             None => layout.draft_rect.map_or(0.0, |r| source.rect[1] - r[1]) + extra_after,
         };
-        (grown, drafted)
+        (grown, drafted, layout.draft_rect)
     } else {
-        (0.0, None)
+        (0.0, None, None)
     };
     let rows = source.rows.len().max(1) as f64;
     let mut row = (source.rect[3] - source.rect[1]) / rows;
@@ -107,6 +107,11 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
             rect[0] = rect[0].min(crop[0] + left);
             rect[2] = rect[2].max(crop[2] - right);
         }
+    }
+    // An indent moves the paragraph across: what lies under the place it goes to makes room too.
+    if let Some(lies) = lies.filter(|_| style.indent.is_some_and(|by| by != 0.0)) {
+        rect[0] = rect[0].min(lies[0]);
+        rect[2] = rect[2].max(lies[2]);
     }
     // The baseline of its lowest row, an empty one it ends with too.
     let baseline =
