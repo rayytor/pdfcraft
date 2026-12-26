@@ -105,6 +105,8 @@ mod find_replace_rows_tests;
 #[cfg(test)]
 mod blank_rows_tests;
 #[cfg(test)]
+mod indent_limit_tests;
+#[cfg(test)]
 mod joined_body_tests;
 #[cfg(test)]
 mod joined_fonts_tests;

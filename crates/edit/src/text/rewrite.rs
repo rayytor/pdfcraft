@@ -1613,6 +1613,59 @@ pub(super) fn neighbour_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2
         .map(|(_, edges)| edges)
 }
 
+/// Where an indent of paragraph `at` may take its left edge at most (Dokuman), and the right edge its
+/// rows have room up to, in user space. A third of the column it stands in stays for its text: that
+/// of the nearest paragraph of several rows it starts within, or the space between the page's
+/// margins where the page says them; other text beside it ends both. A paragraph alone in a box of
+/// its own keeps room for some words. `None` for turned text.
+fn indent_limit_of(doc: &Document, found: &pdfcraft_model::Page, blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
+    let this = blocks.get(at).filter(|b| b.rotation.abs() < 0.01 && !b.invisible)?;
+    let size = this.size.max(1.0);
+    let others = || blocks.iter().enumerate().filter(|(i, b)| *i != at && !b.invisible && b.rotation.abs() < 0.01).map(|(_, b)| b);
+    let away = |b: &TextBlock| (b.rect[1] - this.rect[3]).max(this.rect[1] - b.rect[3]).max(0.0);
+    let one_row = this.rows.len() == 1;
+    let starts_in =
+        |b: &&TextBlock| b.rows.len() >= 2 && b.size <= this.size + 0.5 && b.rect[0] <= this.rect[0] + 1.0 && b.rect[2] > this.rect[0] + size;
+    let column = others().filter(starts_in).min_by(|a, b| away(a).total_cmp(&away(b))).map(|b| [b.rect[0], b.rect[2]]);
+    let crop = found.crop(doc);
+    let [side_left, side_right] = super::side_margins(doc, found);
+    let level = |b: &&TextBlock| b.rect[0] >= this.rect[0] + size && b.rect[1] < this.rect[3] - 1.0 && b.rect[3] > this.rect[1] + 1.0;
+    let beside = others().filter(level).map(|b| b.rect[0] - size * 0.5).fold(f64::INFINITY, f64::min);
+    let room = if one_row { this.rect[2].max(crop[2] - side_right).min(beside) } else { this.rect[2] };
+    let known = super::column(doc, found, this.rect, this.rows.len()).or(column);
+    let [left, right] = known.unwrap_or([crop[0] + side_left, room]);
+    // Text wider than that paragraph is set in a wider column of its own.
+    let wider = !one_row && this.rect[2] - this.rect[0] > right - left + 1.0;
+    let right = if wider { right.max(this.rect[2]) } else { right }.min(beside);
+    let third = (right - left) / 3.0;
+    let least = if known.is_some() { third } else { third.min(size * 8.0) };
+    Some([right - least.max(size), room])
+}
+
+/// [`indent_limit_of`] for paragraph `block` of `page`, for a program's Increase Indent: a step past
+/// it does nothing. [`rewrite_block`] stops there too.
+pub fn indent_limit(doc: &Document, page: usize, block: usize) -> Result<Option<f64>, EditError> {
+    let blocks = super::text_blocks(doc, page)?;
+    Ok(pdfcraft_model::page(doc, page).and_then(|found| indent_limit_of(doc, &found, &blocks, block)).map(|[limit, _]| limit))
+}
+
+/// `style` with its indent only as far as it may go ([`indent_limit_of`]), or in the frame it lays
+/// the paragraph out in to where a third of that is left; and a row's room ending at the text beside
+/// it, which a heading indented towards it ran over. `None` where nothing changes.
+fn limited_indent(doc: &Document, page: usize, blocks: &[TextBlock], at: usize, style: &BlockStyle) -> Option<BlockStyle> {
+    let indent = style.indent.filter(|indent| *indent > 0.0)?;
+    let this = blocks.get(at)?;
+    let left = this.rect[0] + style.offset.map_or(0.0, |[dx, _]| dx);
+    let (limit, neighbour_edges) = if let Some(width) = style.width {
+        (left + width * 2.0 / 3.0, style.neighbour_edges)
+    } else {
+        let found = pdfcraft_model::page(doc, page)?;
+        let [limit, room] = indent_limit_of(doc, &found, blocks, at)?;
+        (limit, style.neighbour_edges.or_else(|| (this.rows.len() == 1).then_some([left, room])))
+    };
+    Some(BlockStyle { indent: Some(indent.min((limit - left).max(0.0))), neighbour_edges, ..style.clone() })
+}
+
 /// A column's `edges` with its right one moved out to the mirror of the page's left margin, where
 /// the column nearly fills the room up to there (nine tenths of it): its rows end ragged, each
 /// short of the frame they were set in, and the frame of a page with one column ends as far from
@@ -1813,6 +1866,16 @@ pub(crate) fn rewrite_block_from(
         }
         None => style,
     };
+    // An indent leaves the paragraph room for its text: pressed on and on, it squeezed a heading to
+    // a letter a row at the page's edge, and what lay under it off the page.
+    let limited;
+    let style = match limited_indent(doc, page, &blocks, block, style) {
+        Some(kept) => {
+            limited = kept;
+            &limited
+        }
+        None => style,
+    };
     // A paragraph of one row has the column of the paragraphs beside it, where there are some.
     let edged;
     let style = match neighbour_edges(&blocks, block).filter(|_| {
@@ -1996,7 +2059,8 @@ pub(crate) fn rewrite_block_from(
     // A paragraph of one row is as wide as the column it stands in, and its next rows start at that
     // column's left edge, not where the first row's indent does.
     let edges = style.neighbour_edges.filter(|_| upright && !centred && !anchored_right && !rtl && b.rows.len() == 1);
-    let width = edges.map_or(width, |[_, right]| (right - (b.rect[0] + move_dx)).max(b.rect[2] - b.rect[0]));
+    let own = if style.indent.is_some() { size * k } else { b.rect[2] - b.rect[0] };
+    let width = edges.map_or(width, |[_, right]| (right - (b.rect[0] + move_dx)).max(own));
     let soft_shift = edges.map_or(0.0, |[left, _]| -(b.rect[0] - left).max(0.0));
     let align = if centred {
         Some(crate::added::Align::Center)

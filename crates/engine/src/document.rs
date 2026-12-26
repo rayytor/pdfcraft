@@ -513,6 +513,13 @@ impl Document {
         crate::guard(|| pdfcraft_edit::block_alignment(&editor.cos, page, block)).ok()?.ok()?
     }
 
+    /// How far right (x in user space) the left edge of paragraph `block` of `page` (an index in
+    /// [`Self::text_blocks`]) may be indented to; see [`pdfcraft_edit::text::indent_limit`].
+    pub fn indent_limit(&self, page: usize, block: usize) -> Option<f64> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_edit::text::indent_limit(&editor.cos, page, block)).ok()?.ok()?
+    }
+
     /// Number of editable text blocks on `page` (0-based).
     pub fn text_block_count(&self, page: usize) -> usize {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map_or(0, |b| b.len())
