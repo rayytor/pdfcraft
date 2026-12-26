@@ -10,12 +10,17 @@ const EDGE: f64 = 372.0;
 
 /// A justified paragraph of three rows with an indented first one, every glyph 5 points wide.
 fn session() -> (Session, DocId) {
+    session_of("")
+}
+
+/// The same with `above` drawn first.
+fn session_of(above: &str) -> (Session, DocId) {
     let rows = [
         (LEFT + 24.0, "The quick brown fox jumps over a lazy dog and then", true),
         (LEFT, "the whole of the family goes home for a warm dinner that", true),
         (LEFT, "was made by the youngest.", false),
     ];
-    let mut content = String::from("BT /F1 10 Tf\n");
+    let mut content = format!("{above}BT /F1 10 Tf\n");
     for (index, (left, text, stretched)) in rows.iter().enumerate() {
         let tw = if *stretched { (EDGE - left - text.len() as f64 * 5.0) / text.matches(' ').count() as f64 } else { 0.0 };
         content.push_str(&format!("1 0 0 1 {left} {} Tm {tw} Tw ({text}) Tj\n", 700.0 - 12.0 * index as f64));
@@ -102,6 +107,18 @@ fn changes_that_take_each_other_back_give_the_page_back() {
             assert!(page(&s, id) == page_then, "{name}: undo");
         }
     }
+}
+
+/// A heading of one row, over that paragraph's column.
+#[test]
+fn a_heading_set_to_the_left_again_is_as_it_was() {
+    let (mut s, id) = session_of("BT /F1 10 Tf 72 730 Td (A heading) Tj ET\n");
+    let before = page(&s, id);
+    for to in [TextAlign::Center, TextAlign::Right, TextAlign::Left] {
+        assert_eq!(s.get(id).unwrap().text_blocks(0)[0].text, "A heading");
+        set(&mut s, id, align(to));
+    }
+    assert!(page(&s, id) == before);
 }
 
 /// The same on another thread, where Dokuman makes them, each draft taking the place of the last.

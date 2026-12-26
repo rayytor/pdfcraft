@@ -153,10 +153,18 @@ impl Rework {
         let style = guard(|| without_own_formatting(&self.origin, page, self.origin_block, &self.text, self.style.clone())).ok()?.ok()?;
         // Steps past the page's edge, or past where the text has no room left, count for nothing.
         self.style.indent = style.indent;
-        let typed = guard(|| pdfcraft_edit::text_blocks(&self.origin, page)).ok()?.ok()?.get(self.origin_block).is_none_or(|b| !reads(b, &self.text));
+        let was = guard(|| pdfcraft_edit::text_blocks(&self.origin, page)).ok()?.ok()?.get(self.origin_block).cloned()?;
+        let typed = !reads(&was, &self.text);
         if typed || changes_formatting(&style) {
+            let set_only = !typed && style.ranges.is_empty() && was.rows.len() == 1;
             let edit = Edit::EditTextBlock { page, block: self.origin_block, text: self.text.clone(), style };
             write(&mut next, &edit).ok()?;
+            // Whether a lone row was set to the left cannot be told from the page, only that it is
+            // where it was now that it is set so.
+            let now = guard(|| pdfcraft_edit::text_blocks(&next, page)).ok()?.ok()?;
+            if set_only && now.get(self.origin_block).is_some_and(|b| b.rows.len() == 1 && in_place(&b.rect, &was.rect)) {
+                next = self.origin.clone();
+            }
         }
         let blocks = guard(|| pdfcraft_edit::text_blocks(&next, page)).ok()?.ok()?;
         blocks.get(self.block).is_some_and(|b| reads(b, &self.text) || one_line(&b.reflow_text) == one_line(&self.text)).then_some(next)
@@ -172,6 +180,11 @@ impl Rework {
             self.style = style.clone();
         }
     }
+}
+
+/// Whether two rows' boxes are the same but for how they were drawn.
+fn in_place(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5)
 }
 
 fn one_line(text: &str) -> String {
