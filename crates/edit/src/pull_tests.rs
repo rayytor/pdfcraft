@@ -488,6 +488,28 @@ fn nothing_flows_onto_or_off_a_form() {
     assert_eq!((streams(&doc, 0), streams(&doc, 1)), before);
 }
 
+/// The rule over the page number (Dokuman), the lowest thing the page draws over it, belongs to
+/// the footer: it does not overflow the page and does not move on. A paper's page that got one row
+/// too many moved its rule on, whose page then overflowed by its own, and so on to the last page.
+#[test]
+fn the_rule_over_the_page_number_stays_when_text_moves_on() {
+    let rule = "72 56 m 528 56 l S";
+    let body = |n: &str| [line(700.0, n), line(100.0, "Its last line."), rule.into()].join(" ");
+    let over = [line(700.0, "First page."), line(100.0, "Its last line."), line(76.0, "One row too many."), rule.into()].join(" ");
+    let mut doc = book(&[&over, &body("Second page."), &line(700.0, "Third page."), &body("Fourth page.")]);
+    // The page goes as low as its text.
+    let lowest = text::page_lowest(&doc, 1).unwrap().unwrap();
+    assert!((90.0..100.0).contains(&lowest), "{lowest}");
+    assert!(!text::page_overflows(&doc, 1).unwrap());
+    assert!(text::push_to_next_page_from(&mut doc, 0, Some(lowest)).unwrap());
+    let doc = reopen(&doc);
+    assert!(rows(&doc, 1).iter().any(|(t, _)| t == "One row too many."));
+    for page in 0..2 {
+        let rules: Vec<[f64; 4]> = text::page_drawings(&doc, page).unwrap().into_iter().map(|d| d.rect).collect();
+        assert_eq!(rules, [[72.0, 56.0, 528.0, 56.0]], "page {}", page + 1);
+    }
+}
+
 /// Two paragraphs of a full page joined (Dokuman): what lies under them moves by the rows really
 /// gained, so the page's last row stays over the page number. Moved down by all the rows the
 /// first one grew by, it went under the number and did not come back up with the rest.
@@ -515,24 +537,19 @@ fn a_join_on_a_full_page_leaves_its_last_row_over_the_page_number() {
     assert!(last >= 60.0 - 0.01, "{now:?}");
 }
 
-/// The rule over the page number (Dokuman), the lowest thing the page draws over it, belongs to
-/// the footer: it does not overflow the page and does not move on. A paper's page that got one row
-/// too many moved its rule on, whose page then overflowed by its own, and so on to the last page.
+/// Pages set as a whole (Dokuman): one with a drawn figure, one with footnotes under a short rule.
+/// Text does not flow off or onto them. Tables, underlines and small signs make no such page.
 #[test]
-fn the_rule_over_the_page_number_stays_when_text_moves_on() {
-    let rule = "72 56 m 528 56 l S";
-    let body = |n: &str| [line(700.0, n), line(100.0, "Its last line."), rule.into()].join(" ");
-    let over = [line(700.0, "First page."), line(100.0, "Its last line."), line(76.0, "One row too many."), rule.into()].join(" ");
-    let mut doc = book(&[&over, &body("Second page."), &line(700.0, "Third page."), &body("Fourth page.")]);
-    // The page goes as low as its text.
-    let lowest = text::page_lowest(&doc, 1).unwrap().unwrap();
-    assert!((90.0..100.0).contains(&lowest), "{lowest}");
-    assert!(!text::page_overflows(&doc, 1).unwrap());
-    assert!(text::push_to_next_page_from(&mut doc, 0, Some(lowest)).unwrap());
-    let doc = reopen(&doc);
-    assert!(rows(&doc, 1).iter().any(|(t, _)| t == "One row too many."));
-    for page in 0..2 {
-        let rules: Vec<[f64; 4]> = text::page_drawings(&doc, page).unwrap().into_iter().map(|d| d.rect).collect();
-        assert_eq!(rules, [[72.0, 56.0, 528.0, 56.0]], "page {}", page + 1);
-    }
+fn a_page_with_a_figure_or_footnotes_is_laid_out() {
+    let small = |y: f64, t: &str| format!("BT /T1 8 Tf 1 0 0 1 72 {y} Tm ({t}) Tj ET");
+    let text = [line(700.0, "The text of the page goes on here."), line(400.0, "And here it ends.")].join(" ");
+    let laid_out = |more: &str| text::page_is_laid_out(&book(&[&format!("{text} {more}")]), 0).unwrap();
+    assert!(!laid_out(""));
+    assert!(!laid_out("72 300 m 400 300 l S 72 280 m 400 280 l S 72 280 m 72 300 l S 100 200 80 20 re f"), "a table");
+    assert!(!laid_out("60 500 m 62 503 66 503 68 500 c f"), "a bullet");
+    assert!(laid_out("100 300 m 120 330 160 330 180 300 c S"), "a curve");
+    assert!(laid_out("0.1 0 0 0.1 0 0 cm 1000 3000 m 1500 3400 l S"), "a slanted line");
+    let notes = format!("72 130 m 200 130 l S {}", small(118.0, "1 The note under the text."));
+    assert!(laid_out(&notes), "footnotes");
+    assert!(!laid_out(&format!("72 130 m 200 130 l S {}", line(118.0, "Text of the same size."))), "a rule between texts");
 }

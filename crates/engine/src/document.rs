@@ -440,6 +440,13 @@ impl Document {
         self.editor.as_ref().is_none_or(|e| pdfcraft_edit::text::page_ends_short(&e.cos, page).unwrap_or(true))
     }
 
+    /// Whether the page draws a figure among its text or has footnotes at its foot, so that its text
+    /// is not to move on to the next page: see [`pdfcraft_edit::text::page_is_laid_out`]. `false` too
+    /// when the page can't be read.
+    pub fn page_is_laid_out(&self, page: usize) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_edit::text::page_is_laid_out(&e.cos, page).unwrap_or(false))
+    }
+
     /// The margins the page says its text keeps to (top, right, bottom, left, in points): see
     /// [`Edit::SetPageMargins`](crate::Edit::SetPageMargins). `None` when it says none.
     pub fn page_margins(&self, page: usize) -> Option<[f64; 4]> {
