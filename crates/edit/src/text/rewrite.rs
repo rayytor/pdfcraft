@@ -462,10 +462,6 @@ fn trailing_breaks_as_line_ends(text: &str) -> String {
 
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
-        eprintln!(
-            style.paragraphs, style.list_item, style.rows_made, style.lead_made, style.blank_hang, style.blank_gap
-        );
-    }
     // A line break typed after the paragraph's last letter (U+2028, Shift+Enter) is an empty row
     // at its end, as a line end there is.
     let ended = text.map(trailing_breaks_as_line_ends);
@@ -1675,8 +1671,8 @@ fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
 
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
 /// (user space): the one the page has between its paragraphs of the same size, above or below
-/// this one (the least of them), its page number and running lines (`furniture`) being none. `None` when no line end was added, a gap was asked for, or the
-/// page has no gap to follow.
+/// this one (the least of them); its page number and running lines (`furniture`) are none. `None`
+/// when no line end was added, a gap was asked for, or the page has no gap to follow.
 fn typed_paragraph_gap(
     lines: &[TextLine],
     blocks: &[TextBlock],
@@ -1737,7 +1733,6 @@ fn typed_paragraph_gap(
     // between two paragraphs). A page whose paragraphs touch (a TeX two-column paper) has no gap:
     // a farther paragraph's gap, a heading's, is not what is between the paragraphs here.
     let gaps: Vec<f64> = [above, below].into_iter().flatten().filter(|gap| *gap <= size * 4.0).collect();
-    }
     let tightest = gaps.iter().copied().reduce(f64::min)?;
     (tightest >= 1.0).then_some(tightest)
 }
