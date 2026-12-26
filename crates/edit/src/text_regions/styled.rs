@@ -867,6 +867,10 @@ fn kept_justification(
         }
         return style.unflow.filter(|_| body.justified).map(|to| to.right);
     }
+    if let Some(column) = style.in_column {
+        keep_justification(block, lines, styled);
+        return column.justified.then(|| column.right - style.offset.map_or(0.0, |[dx, _]| dx));
+    }
     let left_alone = style.width.is_none()
         && style.align.is_none()
         && style.aligns.is_empty()
@@ -1234,6 +1238,8 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &Blo
     let flowing = (!style.flow_around.is_empty() || style.unflow.is_some()) && text.is_none_or(|t| t == block.reflow_text || t == block.text);
     let draft = match text {
         _ if flowing => &block.reflow_text,
+        // Set to the left, justified or indented as it is: a wrap is no line end.
+        None if style.in_column.is_some() => &block.text,
         Some(text) if text != block.text => text,
         Some(text) if same_offsets(&block.reflow_text, text) => &block.reflow_text,
         Some(text) if !same_offsets(&block.editor_text, text) => text,
@@ -1327,6 +1333,8 @@ fn paragraph_geometry(
             None => page.crop(doc)[2] - crate::text::side_margins(doc, page)[1],
         };
         (edge - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+    } else if let Some(column) = style.in_column {
+        column.right - dx - block.rect[0]
     } else {
         // Its box ends with its widest row: typed on, it has the room up to the page's margin.
         let own = style.neighbour_edges.filter(|_| !centred).map_or(block.rect[2], |[_, right]| right - dx);
@@ -4329,7 +4337,10 @@ pub(crate) fn rewrite_styled_block(
         beside.get(row).copied().flatten().map_or(room, |edge| room.min(edge - block.rect[0] - (width - room)))
     };
     // Only where every character keeps its width can the source's wraps still hold.
-    let same_widths = plain_text(style)
+    // Set to the left or justified, the rows keep the source's wraps too.
+    let set_anew = style.in_column.is_some();
+    let unmoved = BlockStyle { in_column: None, ..style.clone() };
+    let same_widths = plain_text(&unmoved)
         && style.sources.is_empty()
         && style.ranges.iter().all(|r| {
             r.size.is_none()
@@ -4341,7 +4352,7 @@ pub(crate) fn rewrite_styled_block(
                 && r.italic.is_none()
                 && r.script.is_none()
         });
-    let source_wraps = SourceWraps::around(block, draft, style, same_widths).until_flow(flow.as_ref());
+    let source_wraps = SourceWraps::around(block, draft, &unmoved, same_widths).until_flow(flow.as_ref());
     // A justified row keeps a word that is a little too wide for it by drawing its word gaps
     // narrower (not where a run is shaped, whose spaces keep their places).
     let squeeze = word_keeping_squeeze((auto_justified.is_some(), flow.is_some(), around.is_empty()), style, draft, first.size.abs(), shrink);
@@ -4414,7 +4425,7 @@ pub(crate) fn rewrite_styled_block(
     // would make a kept following row depend on that position.
     // A row whose words a colour change leaves as they were is drawn with each letter where the
     // source drew it (its kerning and spacing kept), not laid out again from the fonts' widths.
-    let mut exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && plain_ranges(style));
+    let mut exact = exact_rows(block, lines, draft, &chars, &rows, &row_ranges, &metrics, same_widths && !set_anew && plain_ranges(style));
     exact.iter_mut().skip(flow.as_ref().map_or(usize::MAX, Flow::leading_free)).for_each(|e| *e = None);
     // A list item's rows are set in where the marker puts them, not where the source had them.
     exact.iter_mut().skip(rows_set_by_marker(hung)).for_each(|e| *e = None);
@@ -4589,8 +4600,11 @@ pub(crate) fn rewrite_styled_block(
         // is a row that ends because the next word did not fit in it, however wide its gaps
         // come to be: in a justified paragraph only the last row stops short of the edge.
         let full = row_full.get(row_index).copied().unwrap_or(false);
-        let most =
-            if asked.is_some() || full || slot.is_some_and(|(s, _)| !s.free) { f64::INFINITY } else { em * gap_stretch.most(row_index, &text) };
+        let most = if asked.is_some() || style.in_column.is_some_and(|c| c.asked) || full || slot.is_some_and(|(s, _)| !s.free) {
+            f64::INFINITY
+        } else {
+            em * gap_stretch.most(row_index, &text)
+        };
         // A row that kept a word by squeezing its gaps is drawn that much narrower, also when no
         // wrap ends it (the paragraph's last row).
         let needed = edge

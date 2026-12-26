@@ -720,6 +720,7 @@ fn choose_rewrite_path(
         || text.is_some_and(|draft| installed_may_complete(doc, fonts, first, draft))
         || indented
         || beside
+        || style.in_column.is_some()
         || (style.list_item && text.is_some_and(|draft| draft.split('\n').any(opens_with_marker)))
         // Only the styled path leaves the rows a text edit does not reach as the source drew them.
         || (text.is_some() && block.rows.len() > 1 && only_text(style));
@@ -1677,6 +1678,95 @@ fn to_mirrored_margin(edges: [f64; 2], crop: [f64; 4]) -> [f64; 2] {
     if left > crop[0] && mirror > right && right - left >= 0.9 * (mirror - left) { [left, mirror] } else { edges }
 }
 
+/// How paragraph `at` is laid out when `style` sets it to the left, justifies or indents it
+/// ([`BlockStyle::in_column`]): `None` for another change, and for a paragraph that is not set from
+/// its left edge (centred, set to the right, of one row, turned), which is laid out anew.
+fn kept_column(
+    doc: &Document,
+    page: usize,
+    lines: &[TextLine],
+    blocks: &[TextBlock],
+    at: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+) -> Option<super::InColumn> {
+    use crate::added::Align;
+    let this = blocks.get(at)?;
+    let asked = style.align;
+    let wanted = matches!(asked, Some(Align::Left | Align::Justify)) || (asked.is_none() && style.indent.is_some());
+    let others = style.width.is_some()
+        || style.offset.is_some()
+        || style.rotation.is_some()
+        || style.word_spacing.is_some()
+        || !style.aligns.is_empty()
+        || style.unflow.is_some()
+        || style.family.is_some()
+        || style.bold.is_some()
+        || style.italic.is_some();
+    if !wanted || others || this.rows.len() < 2 || this.invisible || this.rotation.abs() >= 0.01 {
+        return None;
+    }
+    let members: Vec<&TextLine> = this.lines.iter().filter_map(|i| lines.get(*i)).collect();
+    if crate::bidi::rtl_base(&this.editor_text)
+        || text.unwrap_or(&this.text).chars().any(crate::bidi::is_hebrew)
+        || members.iter().any(|l| l.visual_order || !l.upright())
+    {
+        return None;
+    }
+    let found = pdfcraft_model::page(doc, page)?;
+    let crop = found.crop(doc);
+    if is_centred(this, lines, (crop[0] + crop[2]) / 2.0, this.size) || !starts_at_left(this, lines) {
+        return None;
+    }
+    let stretched = justified_edge(this, lines);
+    let right = stretched.or_else(|| super::column(doc, &found, this.rect, this.rows.len()).map(|[_, right]| right)).unwrap_or_else(|| {
+        // Ragged rows end short of the column's edge: the paragraphs above and below say where it is.
+        blocks
+            .iter()
+            .enumerate()
+            .filter(|(i, b)| *i != at && b.rows.len() >= 2 && !b.invisible && b.rotation.abs() < 0.01 && (b.size - this.size).abs() <= 0.5)
+            .filter(|(_, b)| b.rect[0] <= this.rect[0] + 1.5 && this.rect[0] - b.rect[0] <= (b.rect[2] - b.rect[0]) / 2.0)
+            .map(|(_, b)| justified_edge(b, lines).unwrap_or(b.rect[2]))
+            .filter(|right| right - this.rect[2] <= (this.rect[2] - this.rect[0]) * 0.1)
+            .fold(this.rect[2], f64::max)
+    });
+    let justify = asked == Some(Align::Justify);
+    Some(super::InColumn { right, justified: justify || (asked.is_none() && stretched.is_some()), asked: justify })
+}
+
+/// Whether the rows of `block` are set from its left edge: the rows a wrap began in each of its
+/// lines start at one place, and its rows do not all end at one right edge while they start apart
+/// (text set to the right).
+fn starts_at_left(block: &TextBlock, lines: &[TextLine]) -> bool {
+    let tolerance = block.size.max(1.0) * 0.1;
+    let wrapped = block.wrapped_rows();
+    let agree = |values: &[f64]| {
+        let (least, most) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, m), v| (l.min(*v), m.max(*v)));
+        most - least <= tolerance
+    };
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    let mut of_line: Vec<f64> = Vec::new();
+    for (row, soft) in block.rows.iter().zip(wrapped.iter().copied().chain(std::iter::repeat(false))) {
+        let shown = || row.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty());
+        let start = shown().map(|l| l.visible_left()).fold(f64::INFINITY, f64::min);
+        let end = shown().filter_map(|l| l.ink.last()).map(|b| b[2]).fold(f64::NEG_INFINITY, f64::max);
+        if !(start.is_finite() && end.is_finite()) {
+            continue;
+        }
+        if !soft {
+            of_line.clear();
+        } else {
+            of_line.push(start);
+            if !agree(&of_line) {
+                return false;
+            }
+        }
+        starts.push(start);
+        ends.push(end);
+    }
+    agree(&starts) || !agree(&ends)
+}
+
 /// The right edge of the column paragraph `at`, of several rows, is set in, for a paragraph whose
 /// letters are made larger or smaller: its own rows end ragged, each a word short of the edge, and
 /// rewrapped at the widest of them it would narrow with every step. The edge is the widest right
@@ -1833,7 +1923,6 @@ pub(crate) fn rewrite_block_from(
     // The right edge of each row that something beside it keeps short of the paragraph's (Dokuman:
     // text flowing around a picture); a rewrite gives that row only the room up to it.
     let edges = beside_edges(&b, &lines, &drawn_boxes);
-    let edges = edges.as_slice();
     // The pictures the rows flow around (Dokuman's Wrap Text Around), where they are now.
     let around = super::wrap::added_picture_rects(doc, page, &style.flow_around)?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
@@ -1843,11 +1932,28 @@ pub(crate) fn rewrite_block_from(
             "selected-row alignment of existing paragraphs is not supported until it can be preserved across editing sessions".into(),
         ));
     }
+    // A paragraph of several rows set from its left edge stays so: set to the left, justified or
+    // indented, its rows keep their places in it and its column its right edge (`in_column`).
+    let turned = b.rotation.abs() > 0.01;
+    let limited;
+    let columned;
+    let mut edges = edges;
+    let style = match kept_column(doc, page, &lines, &blocks, block, text, style).filter(|_| around.is_empty()) {
+        Some(column) => {
+            limited = limited_indent(doc, page, &blocks, block, style).and_then(|s| s.indent).or(style.indent).unwrap_or(0.0);
+            let far_left = pdfcraft_model::page(doc, page).map_or(0.0, |found| found.crop(doc)[0].max(0.0)) - b.rect[0];
+            let dx = limited.max(far_left);
+            edges.iter_mut().flatten().for_each(|edge| *edge -= dx);
+            columned = BlockStyle { align: None, indent: None, offset: (dx != 0.0).then_some([dx, 0.0]), in_column: Some(column), ..style.clone() };
+            &columned
+        }
+        None => style,
+    };
+    let edges = edges.as_slice();
     // An alignment for a one-row paragraph is laid out across the column it sits in, as a
     // paragraph of that width moved to its left edge.
     let framed;
     // Where the page says its margins, that column is the space between them, for any paragraph.
-    let turned = b.rotation.abs() > 0.01;
     let between = pdfcraft_model::page(doc, page).filter(|_| !turned).and_then(|found| {
         let crop = found.crop(doc);
         let centred = is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, b.size);

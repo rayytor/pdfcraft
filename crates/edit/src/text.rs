@@ -118,7 +118,7 @@ mod structure;
 #[cfg(test)]
 use blocks::wrap;
 pub use blocks::{
-    BlockKey, BlockStyle, JoinedBody, NextBody, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, Unflow,
+    BlockKey, BlockStyle, InColumn, JoinedBody, NextBody, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, Unflow,
     block_alignment, block_overlapping, clear_block, reading_blocks, reading_blocks_checked, replace_block, text_blocks,
 };
 use blocks::{kept_words, paragraph_separator, row_break};

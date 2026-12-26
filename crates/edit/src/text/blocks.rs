@@ -884,9 +884,24 @@ pub struct BlockStyle {
     /// shortened or parted, go on one under the other again, as wide as given here. Not a change
     /// of formatting.
     pub unflow: Option<Unflow>,
+    /// The paragraph stays set from its left edge, as it was, in the column it stands in (the engine
+    /// sets it, in place of `align` left or justified and of `indent`). Not a change of formatting.
+    pub in_column: Option<InColumn>,
     /// The paragraph joined onto this one is the body text of the two, and the text is laid out as
     /// it was, in the column `unflow` gives (`rewrite_joined` sets both).
     pub joined_body: Option<JoinedBody>,
+}
+
+/// How a paragraph set to the left or justified, or indented, is laid out ([`BlockStyle::in_column`]):
+/// each row from where it starts, an indented first row and a hanging indent with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InColumn {
+    /// The right edge of its column (user space), which an indent leaves where it is.
+    pub right: f64,
+    /// Whether its rows are stretched to that edge.
+    pub justified: bool,
+    /// Whether that was asked for now: then every row is, however wide its gaps come to be.
+    pub asked: bool,
 }
 
 /// How the paragraph joined onto a heading was set ([`BlockStyle::joined_body`]).

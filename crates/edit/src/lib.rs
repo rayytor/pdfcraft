@@ -64,9 +64,9 @@ mod linebreak;
 pub mod paragraph_align;
 pub mod text;
 pub use text::{
-    BlockKey, BlockStyle, FontSubstitute, JoinedBody, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, NextBody, RangeStyle, ReadingBlocks, RunSources,
-    SubstituteKind, TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_alignment, block_overlapping, clear_block, content_bounds,
-    convert_text_to_outlines, create_text_block, drop_outside, glyph_text_lines, join_text_blocks, page_is_blank, reading_blocks,
+    BlockKey, BlockStyle, FontSubstitute, InColumn, JoinedBody, LineEdit, MAX_FORM_DEPTH, MAX_FORM_VISITS, NextBody, RangeStyle, ReadingBlocks,
+    RunSources, SubstituteKind, TextBlock, TextLine, TextRenderMode, TextScript, TextSession, block_alignment, block_overlapping, clear_block,
+    content_bounds, convert_text_to_outlines, create_text_block, drop_outside, glyph_text_lines, join_text_blocks, page_is_blank, reading_blocks,
     reading_blocks_checked, remove_kerning, replace_block, replace_line, rewrite_block, split_text_block, text_blocks, text_lines,
     with_fallback_font,
 };
@@ -104,6 +104,8 @@ mod find_replace_rows_tests;
 
 #[cfg(test)]
 mod blank_rows_tests;
+#[cfg(test)]
+mod in_column_tests;
 #[cfg(test)]
 mod indent_limit_tests;
 #[cfg(test)]
