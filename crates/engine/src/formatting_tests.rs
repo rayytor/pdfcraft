@@ -112,7 +112,7 @@ fn changes_that_take_each_other_back_give_the_page_back() {
 /// A heading of one row, over that paragraph's column.
 #[test]
 fn a_heading_set_to_the_left_again_is_as_it_was() {
-    let (mut s, id) = session_of("BT /F1 10 Tf 72 730 Td (A heading) Tj ET\n");
+    let (mut s, id) = session_of("BT /F1 10 Tf 72 730 Td [(A he) 20 (ading)] TJ ET\n");
     let before = page(&s, id);
     for to in [TextAlign::Center, TextAlign::Right, TextAlign::Left] {
         assert_eq!(s.get(id).unwrap().text_blocks(0)[0].text, "A heading");
