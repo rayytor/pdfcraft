@@ -219,6 +219,23 @@ fn a_line_end_typed_in_a_tight_list_makes_a_tight_row_and_pushes_the_items_below
     assert!((x - three - 12.0).abs() < 0.1, "Three is {} below the new row", x - three);
 }
 
+/// The rows of a page's paragraphs are 14 points apart (`TL`) and its paragraphs 24. A line end
+/// typed after a one-row paragraph sets the new one 24 below it, as the others are, not as much
+/// nearer as 14 is more than 1.2 times the size of the letters.
+#[test]
+fn a_paragraph_typed_after_a_lone_row_is_as_far_below_as_the_pages_paragraphs() {
+    let content = "BT /F1 9 Tf 14 TL 72 700 Td (The first paragraph of the page has two rows,) Tj T* (and this is the second one.) Tj ET \
+                   BT /F1 9 Tf 14 TL 72 662 Td (A lone row of a paragraph is here.) Tj ET BT /F1 9 Tf 14 TL 72 638 Td (The next paragraph.) Tj ET";
+    let mut doc = page(content);
+    assert_eq!(text_blocks(&doc, 0).unwrap().len(), 3);
+    let style = BlockStyle { paragraphs: true, push_below: true, ..Default::default() };
+    rewrite_block(&mut doc, 0, 1, Some("A lone row of a paragraph is here.\nTyped"), &style).unwrap();
+    let lines = text_lines(&doc, 0).unwrap();
+    let baseline = |word: &str| lines.iter().find(|l| l.text.contains(word)).unwrap().baseline()[1];
+    assert!((baseline("Typed") - 638.0).abs() < 0.1, "{}", baseline("Typed"));
+    assert!((baseline("next") - 614.0).abs() < 0.1, "{}", baseline("next"));
+}
+
 /// A `TJ` that jumps forward and back along its line (a link's words, drawn by operators of their
 /// own, go between its words) reads in the order the words stand on the page, not the order they
 /// were drawn in: "(see [CACHING])." and not "(see ).[CACHING]".

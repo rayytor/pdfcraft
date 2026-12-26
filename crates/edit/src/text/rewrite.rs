@@ -1683,11 +1683,15 @@ fn typed_paragraph_gap(lines: &[TextLine], blocks: &[TextBlock], at: usize, text
     let first = baseline(this.rows.first())?;
     let last = baseline(this.rows.last())?;
     let size = this.size.max(1.0);
-    let leading = super::editor::source_row_step(lines, this).filter(|l| *l > 0.0).unwrap_or(size * 1.2);
+    // A lone row's as the rewrite sets the next one, which the gap is added to.
+    let leading = match (this.rows.len(), this.lines.first().and_then(|i| lines.get(*i))) {
+        (1, Some(first)) => super::regions::source_leading(this, lines, first),
+        _ => super::editor::source_row_step(lines, this).filter(|l| *l > 0.0).unwrap_or(size * 1.2),
+    };
     // After a heading: the gap that makes the rows as far apart as the page has the heading from
     // the body paragraph, the rows of body text being as far apart as the heading's size says.
     if let Some(next) = style.next_body {
-        let gap = if next.pitch > 0.0 { next.pitch - size * 1.2 } else { next.size };
+        let gap = if next.pitch > 0.0 { next.pitch - leading } else { next.size };
         return Some(gap).filter(|gap| *gap >= 1.0);
     }
     let column = |b: &TextBlock| {

@@ -2650,7 +2650,7 @@ fn exact_rows(
 
 /// The line a source row's baseline is read from: the one with the most letters, so a bullet
 /// drawn a little higher in its own font does not set the baseline of the row's words.
-fn main_line<'a>(row: &[usize], lines: &'a [TextLine]) -> Option<&'a TextLine> {
+pub(crate) fn main_line<'a>(row: &[usize], lines: &'a [TextLine]) -> Option<&'a TextLine> {
     let letters = |l: &TextLine| l.text.chars().filter(|c| !c.is_whitespace()).count();
     row.iter().filter_map(|i| lines.get(*i)).rev().max_by_key(|l| letters(l))
 }
@@ -3660,8 +3660,11 @@ fn row_leads(rows: usize, step: impl Fn(usize) -> f64, anew: impl Fn(usize) -> b
     (leads, (0..rows).map(|r| r > 0 && anew(r - 1)).collect())
 }
 
-/// How far apart the paragraph's rows are: the last step between two of them.
-fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
+/// How far apart the paragraph's rows are: the last step between two of them. A lone row's next one
+/// is the leading its text was set with below it, where the page says one a paragraph can have
+/// (`TL`; a move on to the next paragraph sets it too, to more), else 1.2 times the size of
+/// its words, not of a larger bullet they stand after.
+pub(crate) fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
     block
         .rows
         .windows(2)
@@ -3670,8 +3673,15 @@ fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f6
             Some((a.origin.baseline - b.origin.baseline).abs())
         })
         .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.2)
+        .unwrap_or_else(|| {
+            let main = block.rows.first().and_then(|row| main_line(row, lines)).unwrap_or(first);
+            let stated = main.wrap_leading();
+            if stated >= main.size && stated <= main.size * MOST_LEADING { stated } else { main.size * 1.2 }
+        })
 }
+
+/// The widest leading, in the size of the letters, a lone row's `TL` is taken for.
+const MOST_LEADING: f64 = 1.8;
 
 /// How the paragraphs typed after a heading are set ([`BlockStyle::next_body`]), for row `row` of
 /// a draft that has them (the heading is one row).
