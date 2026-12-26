@@ -130,3 +130,34 @@ fn the_letters_in_a_picture_beside_the_text_stay_in_it() {
     join(&mut doc, "A Title").unwrap();
     assert_eq!(rows(&doc, &paragraph(&doc, "a").1)[0][2], 570.0);
 }
+
+/// Joined onto a paragraph of two rows, whose one full row does not tell that it is justified, a
+/// justified one in the same column tells it: the full rows of the joined text end at its edge.
+#[test]
+fn two_rows_joined_with_a_justified_paragraph_are_justified() {
+    // Set as a paper sets it: each word gap a kern of its own, no word spacing.
+    let set = |rows: &[&str], top: f64| {
+        let mut out = String::from("BT /F2 10 Tf ");
+        for (i, row) in rows.iter().enumerate() {
+            let words: Vec<&str> = row.split(' ').collect();
+            let width: f64 = words.iter().map(|w| pdfcraft_fonts::Std14::TimesRoman.text_width(w, 10.0)).sum();
+            let gap = if i + 1 < rows.len() { (340.0 - width) / (words.len() - 1) as f64 } else { 3.0 };
+            let shown = words.join(&format!(") {:.2} (", -gap * 100.0));
+            out.push_str(&format!("1 0 0 1 60 {} Tm [({shown})] TJ ", top - 12.0 * i as f64));
+        }
+        out + "ET "
+    };
+    let head = ["Ahead of the body there is a paragraph of two rows and its first row is just as full", "as those of the other."];
+    let body = [
+        "The quick brown fox jumps over the lazy dog while the sun sets slowly behind the",
+        "hills and everybody goes home for a warm dinner with the family of the old man",
+        "and the dog sleeps by the stove all night until the first light of the morning comes",
+        "to the harbour.",
+    ];
+    let mut doc = page(&format!("{}{}", set(&head, 700.0), set(&body, 660.0)));
+    join(&mut doc, "Ahead").unwrap();
+    let (_, joined) = paragraph(&doc, "Ahead");
+    let ends: Vec<f64> = rows(&doc, &joined).iter().map(|r| r[1]).collect();
+    assert!(ends.len() >= 4, "{ends:?}");
+    assert!(ends[..ends.len() - 1].iter().all(|e| (e - 400.0).abs() < 0.6), "{ends:?}");
+}

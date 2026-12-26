@@ -53,6 +53,17 @@ pub fn rewrite_joined(
         return join_as_body(doc, page, &before, gone, kept, text, &laid).map(Some);
     }
 
+    // The rows are written over those that go and what lies under them moves once, by the rows really
+    // gained or lost. Moved down by all the rows the text grew by and up again by those that went,
+    // the last thing on a full page went under the page number, stayed there as a footer does, and
+    // was then taken for text that overflows the page.
+    let sources = joined_sources(first, last, &lines, text, style);
+    let over = BlockStyle { sources, joined_runs: last.lines.clone(), push_below: false, ..style.clone() };
+    if let Some((written, edit)) = join_in_place(doc, page, &before, gone, kept, text, &over)? {
+        *doc = written;
+        return Ok(Some(edit));
+    }
+
     // Written first, the paragraph that stays is marked as one and stays apart from what is below.
     let mut work = doc.clone();
     let sources = joined_sources(first, last, &text_lines(doc, page)?, text, style);
@@ -165,11 +176,19 @@ fn body_layout(
     let heading = first.size > last.size + 0.5 || (centred(first) && !centred(last));
     // Turned and right-to-left text is not laid out in rows of a column's width.
     let visual = |b: &TextBlock| b.lines.iter().filter_map(|i| lines.get(*i)).any(|l| l.visual_order || !l.upright());
-    if visual(first) || visual(last) || text.chars().any(crate::bidi::is_hebrew) || !(heading || (first.rows.len() == 1 && last.rows.len() > 1)) {
-        return Ok(None);
-    }
     let Some(main) = last.lines.first().and_then(|i| lines.get(*i)) else { return Ok(None) };
     let edge = justified_edge(last, lines);
+    // Two rows, the second short, don't tell whether a paragraph is justified: the one joined on, in
+    // the same column, does.
+    let as_last = first.rows.len() > 1
+        && justified_edge(first, lines).is_none()
+        && edge.is_some_and(|edge| (edge - first.rect[2]).abs() < first.size * 0.2)
+        && (first.rect[0] - last.rect[0]).abs() < first.size * 0.2
+        && (first.size - last.size).abs() < 0.1;
+    let told = heading || as_last || (first.rows.len() == 1 && last.rows.len() > 1);
+    if visual(first) || visual(last) || text.chars().any(crate::bidi::is_hebrew) || !told {
+        return Ok(None);
+    }
     let box_of = |row: &Vec<usize>| super::regions::row_rect(row, lines);
     let starts: Vec<f64> = last.rows.iter().filter_map(box_of).map(|r| r[0]).collect();
     let Some(opening) = starts.first().copied() else { return Ok(None) };
@@ -188,7 +207,11 @@ fn body_layout(
     let width = right - left;
     let body_centred = centred(last);
     // A heading stands where it stood, unless it was centred over the text or set at its right.
-    let start = if centred(first) || first.rect[0] > left + width * 0.5 { if body_centred { left } else { opening } } else { first.rect[0] };
+    let start = if centred(first) || first.rect[0] > left + width * 0.5 {
+        if body_centred { left } else { opening }
+    } else {
+        first.rows.first().and_then(box_of).map_or(first.rect[0], |r| r[0])
+    };
     let head: f64 = first.rows.iter().filter_map(box_of).map(|r| r[2] - r[0]).sum();
     let head_rows = (head / (right - start.min(left)).max(1.0)).ceil().clamp(1.0, 64.0) as usize;
     let head_main = first.lines.first().and_then(|i| lines.get(*i)).unwrap_or(main);
@@ -230,26 +253,8 @@ fn join_as_body(
         return Err(refused("it is no longer there"));
     };
     let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end) };
-    let written = |doc: &Document, blocks: &[TextBlock]| -> Result<(Document, LineEdit, TextBlock), EditError> {
-        let lost = || refused("its text could not be found again");
-        let find = |i: usize| BlockKey::of(&before[i]).find(blocks, i);
-        let at = find(kept).ok_or_else(lost)?;
-        let mut work = doc.clone();
-        let edit = rewrite_block(&mut work, page, at, Some(text), style)?;
-        let now = text_blocks(&work, page)?;
-        let mut found = Vec::new();
-        for i in gone {
-            // Read among the rows written over it, a paragraph has another number.
-            let near = |b: &TextBlock| (b.rect[1] - before[*i].rect[1]).abs() + (b.rect[0] - before[*i].rect[0]).abs();
-            let same = now.iter().enumerate().filter(|(n, b)| b.text == before[*i].text && !found.contains(n));
-            found.push(same.min_by(|a, b| near(a.1).total_cmp(&near(b.1))).map(|(n, _)| n).ok_or_else(lost)?);
-        }
-        let top = [first.rect[0], first.rect[3] - first.size, first.rect[2], first.rect[3]];
-        let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '\u{ad}' | '\u{2010}')).collect::<String>();
-        let stays = now.iter().enumerate().find(|(n, b)| !found.contains(n) && letters(&b.reflow_text) == letters(text) && overlap(b.rect, top));
-        let (stays, joined) = stays.map(|(n, b)| (n, b.clone())).ok_or_else(lost)?;
-        super::rewrite::delete_blocks_beside(&mut work, page, &found, stays)?;
-        Ok((work, edit, joined))
+    let written = |doc: &Document, blocks: &[TextBlock]| {
+        write_over(doc, page, before, blocks, gone, kept, text, style)?.ok_or_else(|| refused("its text could not be found again"))
     };
     let (mut work, mut edit, mut joined) = written(doc, before)?;
     let Some(new_end) = lowest_row_of(&work, page, first, &joined)? else { return Err(refused("its text could not be found again")) };
@@ -303,6 +308,76 @@ fn join_as_body(
     }
     *doc = work;
     Ok(edit)
+}
+
+/// The page with `text` written into paragraph `kept` where it stands, over the rows of the
+/// paragraphs `gone`, and those taken off it; the edit, and the paragraph as it is read then.
+/// `before`: the page's paragraphs as `kept` and `gone` number them; `blocks`: as `doc` has them now,
+/// what lies under them moved. `None` where one of them is not found again.
+#[allow(clippy::too_many_arguments)]
+fn write_over(
+    doc: &Document,
+    page: usize,
+    before: &[TextBlock],
+    blocks: &[TextBlock],
+    gone: &[usize],
+    kept: usize,
+    text: &str,
+    style: &BlockStyle,
+) -> Result<Option<(Document, LineEdit, TextBlock)>, EditError> {
+    let first = &before[kept];
+    let Some(at) = BlockKey::of(first).find(blocks, kept) else { return Ok(None) };
+    let mut work = doc.clone();
+    let edit = rewrite_block(&mut work, page, at, Some(text), style)?;
+    let now = text_blocks(&work, page)?;
+    let mut found = Vec::new();
+    for i in gone {
+        // Read among the rows written over it, a paragraph has another number.
+        let near = |b: &TextBlock| (b.rect[1] - before[*i].rect[1]).abs() + (b.rect[0] - before[*i].rect[0]).abs();
+        let same = now.iter().enumerate().filter(|(n, b)| b.text == before[*i].text && !found.contains(n));
+        let Some((n, _)) = same.min_by(|a, b| near(a.1).total_cmp(&near(b.1))) else { return Ok(None) };
+        found.push(n);
+    }
+    let top = [first.rect[0], first.rect[3] - first.size, first.rect[2], first.rect[3]];
+    let letters = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '\u{ad}' | '\u{2010}')).collect::<String>();
+    let stays = now.iter().enumerate().find(|(n, b)| !found.contains(n) && letters(&b.reflow_text) == letters(text) && overlap(b.rect, top));
+    let Some((stays, joined)) = stays.map(|(n, b)| (n, b.clone())) else { return Ok(None) };
+    super::rewrite::delete_blocks_beside(&mut work, page, &found, stays)?;
+    Ok(Some((work, edit, joined)))
+}
+
+/// `text` written into paragraph `kept` as that is set, in the place of it and of the paragraphs
+/// `gone` under it, what lies under them moved once by the rows the text is longer or shorter than
+/// they were. `None`, for another way to join them, where they are not found again.
+fn join_in_place(
+    doc: &Document,
+    page: usize,
+    before: &[TextBlock],
+    gone: &[usize],
+    kept: usize,
+    text: &str,
+    style: &BlockStyle,
+) -> Result<Option<(Document, LineEdit)>, EditError> {
+    let Some(low) = gone.iter().copied().min_by(|a, b| before[*a].rect[1].total_cmp(&before[*b].rect[1])) else { return Ok(None) };
+    let (first, last) = (&before[kept], &before[low]);
+    // Read at its place; elsewhere what a rewrite leaves undone is found out by the other way.
+    let Some((mut work, edit, joined)) = write_over(doc, page, before, before, gone, kept, text, style).unwrap_or(None) else { return Ok(None) };
+    let (Some(old_end), Some(new_end)) = (lowest_row(doc, page, last)?, lowest_row_of(&work, page, first, &joined)?) else { return Ok(None) };
+    let row = (last.rect[3] - last.rect[1]) / last.rows.len().max(1) as f64;
+    let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end) };
+    let lift = new_end - old_end;
+    if lift > 0.01 {
+        let now = text_blocks(&work, page)?;
+        move_below(&mut work, page, &now, None, &shape, Move::Up(lift))?;
+    } else if lift < -0.01 {
+        // Room is made before the rows are written there.
+        let mut moved = doc.clone();
+        move_below(&mut moved, page, before, Some(low), &shape, Move::Down(-lift))?;
+        let now = text_blocks(&moved, page)?;
+        let Some((written, edit, _)) = write_over(&moved, page, before, &now, gone, kept, text, style).unwrap_or(None) else { return Ok(None) };
+        return Ok(Some((written, edit)));
+    }
+    Ok(Some((work, edit)))
 }
 
 fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {

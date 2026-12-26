@@ -487,3 +487,30 @@ fn nothing_flows_onto_or_off_a_form() {
     assert!(!text::pull_from_next_page(&mut doc, 0).unwrap());
     assert_eq!((streams(&doc, 0), streams(&doc, 1)), before);
 }
+
+/// Two paragraphs of a full page joined (Dokuman): what lies under them moves by the rows really
+/// gained, so the page's last row stays over the page number. Moved down by all the rows the
+/// first one grew by, it went under the number and did not come back up with the rest.
+#[test]
+fn a_join_on_a_full_page_leaves_its_last_row_over_the_page_number() {
+    let body = [
+        line(160.0, "aaaaa aaaaa aaaaa aaaaa aaaaa aaaaa aaaaa"),
+        line(148.0, "bbbbb bbbbb."),
+        "BT /T1 10 Tf 1 0 0 1 90 130 Tm (ccccc ccccc ccccc ccccc ccccc ccccc) Tj 1 0 0 1 72 118 Tm (ddddd ddddd ddddd ddddd ddddd ddddd ddddd) Tj 1 0 0 1 72 106 Tm (eeeee eeeee ddddd ddddd ddddd eeeee eeeee) Tj 1 0 0 1 72 94 Tm (fffff fffff.) Tj ET".into(),
+        line(76.0, "The middle row under it."),
+        line(60.0, "The very last row."),
+    ]
+    .join(" ");
+    let mut doc = book(&[&body, &line(700.0, "Second page."), &line(700.0, "Third page.")]);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let at = |opens: &str| blocks.iter().position(|b| b.reflow_text.starts_with(opens)).unwrap_or_else(|| panic!("{opens} in {blocks:?}"));
+    let (kept, gone) = (at("aaaaa"), at("ccccc"));
+    let joined = format!("{}{}", blocks[kept].reflow_text, blocks[gone].reflow_text);
+    let style = text::BlockStyle { push_below: true, ..Default::default() };
+    assert!(text::rewrite_joined(&mut doc, 0, &[gone], kept, &joined, &style).unwrap().is_some());
+    let now = rows(&reopen(&doc), 0);
+    let baseline = |t: &str| now.iter().find(|(r, _)| r == t).unwrap_or_else(|| panic!("{t} in {now:?}")).1;
+    let (last, middle) = (baseline("The very last row."), baseline("The middle row under it."));
+    assert!((middle - last - 16.0).abs() < 0.01, "{now:?}");
+    assert!(last >= 60.0 - 0.01, "{now:?}");
+}
