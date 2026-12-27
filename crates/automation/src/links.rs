@@ -154,10 +154,10 @@ impl Automation {
                         if let Some(d) = doc.info.pages.get(page).and_then(|p| crate::destination(view, p)) {
                             v["destination"] = d;
                         }
-                        match action {
-                            LinkAction::Page { zoom, .. } => v["zoom"] = zoom_value(*zoom),
-                            LinkAction::Other(_) => v["named"] = json!(true),
-                            LinkAction::Uri(_) => {}
+                        if l.named {
+                            v["named"] = json!(true);
+                        } else if let LinkAction::Page { zoom, .. } = action {
+                            v["zoom"] = zoom_value(*zoom);
                         }
                     }
                     (LinkAction::Page { page, zoom }, None) => {

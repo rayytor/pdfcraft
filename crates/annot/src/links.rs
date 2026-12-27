@@ -144,6 +144,8 @@ pub struct LinkItem {
     /// For a link to a page, the place on it that it goes to, `[left, top]` in the page's user
     /// space: what its destination says, `None` where it says nothing (ISO 32000-2 §12.3.2.2).
     pub place: [Option<f64>; 2],
+    /// Whether it goes to its page by a name the document has for the place.
+    pub named: bool,
     pub style: LinkStyle,
 }
 
@@ -247,6 +249,7 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
                 continue;
             }
             let (action, place) = action_of(doc, &d, &mut dests, &mut uri_budget);
+            let named = matches!(action, LinkAction::Page { .. }) && names_its_place(doc, &d);
             out.push(LinkItem {
                 page: pi,
                 index: k,
@@ -254,6 +257,7 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
                 rect: [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])],
                 action,
                 place,
+                named,
                 style: style_of(doc, &d),
             });
         }
@@ -296,17 +300,25 @@ fn uri_bytes(u: &str) -> Vec<u8> {
     out
 }
 
-/// The explicit destination array link `d` goes to now: its `/Dest`, or a GoTo action's `/D`,
-/// and what the document has under its name when it is one.
+/// The destination of link `d` as it is written: its `/Dest`, or a GoTo action's `/D`.
+fn written_dest(doc: &Document, d: &Dict) -> Option<std::sync::Arc<Object>> {
+    if let Some(dest) = d.get(b"Dest") {
+        return Some(doc.resolve(dest));
+    }
+    let action = doc.resolve(d.get(b"A")?);
+    let go_to = action.as_dict().filter(|a| a.name(b"S") == Some(b"GoTo"))?;
+    Some(doc.resolve(go_to.get(b"D")?))
+}
+
+/// Whether link `d` has a name for its destination.
+fn names_its_place(doc: &Document, d: &Dict) -> bool {
+    written_dest(doc, d).is_some_and(|dest| matches!(*dest, Object::Name(_) | Object::String(_)))
+}
+
+/// The explicit destination array link `d` goes to now, and what the document has under its name
+/// when it has one.
 fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
-    let dest = match d.get(b"Dest") {
-        Some(dest) => doc.resolve(dest),
-        None => {
-            let action = doc.resolve(d.get(b"A")?);
-            let go_to = action.as_dict().filter(|a| a.name(b"S") == Some(b"GoTo"))?;
-            doc.resolve(go_to.get(b"D")?)
-        }
-    };
+    let dest = written_dest(doc, d)?;
     dest.as_array().cloned().or_else(|| Destinations::new(doc).find(doc, &dest).map(|(_, dest)| dest))
 }
 

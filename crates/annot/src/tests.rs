@@ -5721,8 +5721,9 @@ fn links_to_named_destinations_know_their_page_and_place() {
         let rect = Object::Array([10, 10, 60, 30].map(Object::Int).to_vec());
         dict(&[("Subtype", name("Link")), ("Rect", rect), to])
     };
+    let first = doc.add(link(("Dest", string("section.2"))));
     let annots = vec![
-        link(("Dest", string("section.2"))),
+        Object::Ref(first),
         link(go_to(string("section.3"))),
         link(("Dest", name("Old"))),
         link(go_to(array(pages[1], &[name("FitR"), Object::Int(1), Object::Int(2), Object::Int(3), Object::Int(4)]))),
@@ -5750,4 +5751,9 @@ fn links_to_named_destinations_know_their_page_and_place() {
     assert_eq!((&found[2].action, found[2].place), (&page(2, LinkZoom::FitPage), [None, None]));
     assert_eq!((&found[3].action, found[3].place), (&page(1, LinkZoom::FitPage), [Some(1.0), Some(4.0)]));
     assert_eq!((&found[4].action, found[4].place), (&LinkAction::Other("named destination".into()), [None, None]));
+    assert_eq!(found.iter().map(|l| l.named).collect::<Vec<_>>(), [true, true, true, false, false]);
+
+    // Its own page and zoom again: the name stays.
+    links::set(&mut doc, 0, 0, None, Some(&page(1, LinkZoom::Inherit)), None).unwrap();
+    assert_eq!(links::list(&doc), found);
 }
