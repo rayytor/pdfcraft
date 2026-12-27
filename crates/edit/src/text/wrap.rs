@@ -458,7 +458,9 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
     }
     let mut work = doc.clone();
     let crop = page_dict(&work, page)?.crop(&work);
-    let (_, rows_before) = page_rows(&work, page)?;
+    let (lines_before, rows_before) = page_rows(&work, page)?;
+    // The widths of the columns whose paragraphs were rewrapped.
+    let mut columns: Vec<[f64; 2]> = Vec::new();
     let hit: Vec<&Row> = rows_before.iter().filter(|r| pictures.iter().any(|p| overlaps(r.rect, *p, NEAR))).collect();
     if hit.iter().any(|r| r.fixed) {
         return Err(EditError::Invalid(
@@ -491,7 +493,17 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
             .filter(|(_, b)| reaches(b))
             .max_by(|a, b| a.1.rect[3].total_cmp(&b.1.rect[3]));
         let Some((index, block)) = next else {
-            return finish_flow(doc, work, page, crop, &rows_before, &pictures, below, leave);
+            let mut flowed = doc.clone();
+            finish_flow(&mut flowed, work, page, crop, &rows_before, &pictures, below, leave)?;
+            let (lines, mut rows) = page_rows(&flowed, page)?;
+            // (A page number text went on under is no longer known as one.)
+            let fixed = |r: &Row| rows_before.iter().any(|f| f.fixed && r.rect.iter().zip(&f.rect).all(|(a, b)| (a - b).abs() < 0.5));
+            for r in &mut rows {
+                r.fixed |= fixed(r);
+            }
+            words_stay(&moving_lines(&lines_before, &rows_before), &moving_lines(&lines, &rows), &columns)?;
+            *doc = flowed;
+            return Ok(());
         };
         if furniture(&work, page, &blocks).contains(&index) {
             return Err(EditError::Invalid("the picture covers a page number or a running header or footer, which stays where it is".into()));
@@ -504,6 +516,8 @@ pub fn flow_around(doc: &mut Document, page: usize, added: &[usize], below: &[[f
         if *turns > same {
             return Err(EditError::Invalid("some text could not flow around the picture".into()));
         }
+        refuse_blanks_in(&work, page, &lines, block)?;
+        columns.push([block.rect[0], block.rect[2]]);
         let style = super::BlockStyle { flow_around: added.to_vec(), push_below: true, ..Default::default() };
         super::rewrite_block(&mut work, page, index, None, &style)?;
     }
@@ -536,6 +550,118 @@ fn refuse_drawings_under(doc: &Document, page: usize, pictures: &[[f64; 4]], hit
     Ok(())
 }
 
+/// A blank to fill in (a drawn line on a row's baseline, between two pieces of the row or at its
+/// end) stays where it is while the row's words go to other places, so a paragraph with one can't
+/// flow: "Its capital ____ Madrid" would lose its blank, and the pieces the blanks cut the rows
+/// into, each read as a paragraph, would come apart.
+fn refuse_blanks_in(doc: &Document, page: usize, lines: &[super::TextLine], block: &super::TextBlock) -> Result<(), EditError> {
+    /// A blank is at least this long and at most this thick, in ems.
+    const LONG: f64 = 1.0;
+    const THICK: f64 = 0.25;
+    let paths = page_paths(doc, page)?;
+    for row in &block.rows {
+        let words = || row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ink.iter().copied());
+        let (Some(rect), Some(base)) = (words().reduce(union), row.first().and_then(|i| lines.get(*i))) else { continue };
+        let em = base.size.max(1.0);
+        let baseline = base.frame_origin().1;
+        let blank = |r: [f64; 4]| {
+            r[2] - r[0] >= em * LONG
+                && r[3] - r[1] <= em * THICK
+                && (r[1] + r[3] - 2.0 * baseline).abs() * 0.5 <= em * 0.4
+                // Beside the row's words, close to them, and under none.
+                && (r[0] - rect[2] < em * 1.5 && r[2] > rect[2] || rect[0] - r[2] < em * 1.5 && r[0] < rect[0] || r[0] > rect[0] && r[2] < rect[2])
+                && !words().any(|w| w[0].max(r[0]) + em * 0.25 < w[2].min(r[2]))
+        };
+        if base.upright() && paths.iter().any(|p| p.painted && !p.rule && blank(p.rect)) {
+            return Err(EditError::Invalid("the text beside the picture has blanks to fill in, so it can't flow around it".into()));
+        }
+    }
+    Ok(())
+}
+
+/// The lines of the rows that may move: all but page numbers and running headers and footers.
+fn moving_lines<'a>(lines: &'a [super::TextLine], rows: &[Row]) -> Vec<&'a super::TextLine> {
+    rows.iter().filter(|r| !r.fixed).flat_map(|r| &r.lines).filter_map(|i| lines.get(*i)).collect()
+}
+
+/// The check that rewrapping paragraphs around a picture only moved words: the page shows the
+/// letters it showed, and in each of `columns` (their left and right edges) they read in the same
+/// order from the top down, each in the font, weight and size it had. (A hyphen counts for
+/// nothing: a word a row's end split is whole again in the middle of a row.)
+fn words_stay(before: &[&super::TextLine], after: &[&super::TextLine], columns: &[[f64; 2]]) -> Result<(), EditError> {
+    let counts = |c: &char| !c.is_whitespace() && !matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}');
+    let letters = |lines: &[&super::TextLine]| {
+        let mut all: Vec<char> = lines.iter().flat_map(|l| l.text.chars()).filter(counts).collect();
+        all.sort_unstable();
+        all
+    };
+    if letters(before) != letters(after) {
+        return Err(EditError::Invalid("some words would be lost, so the text can't flow around the picture".into()));
+    }
+    // Columns that share a part of their width are read as one.
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    let mut sorted = columns.to_vec();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    for c in sorted {
+        match spans.last_mut() {
+            Some(last) if c[0] < last[1] => last[1] = last[1].max(c[1]),
+            _ => spans.push(c),
+        }
+    }
+    for span in spans {
+        let (was, is) = (read_down(before, span), read_down(after, span));
+        // Text read from right to left isn't in the order of its places.
+        if was.iter().any(|l| l.text.chars().any(crate::bidi::is_rtl)) {
+            continue;
+        }
+        let spell = |lines: &[&super::TextLine]| -> Vec<(char, usize)> {
+            lines.iter().enumerate().flat_map(|(i, l)| l.text.chars().filter(counts).map(move |c| (c, i))).collect()
+        };
+        let (old, new) = (spell(&was), spell(&is));
+        if !old.iter().map(|(c, _)| c).eq(new.iter().map(|(c, _)| c)) {
+            return Err(EditError::Invalid("the words would come out of their order, so the text can't flow around the picture".into()));
+        }
+        let changed = |a: &super::TextLine, b: &super::TextLine| {
+            (!a.base_font.is_empty()
+                && !b.base_font.is_empty()
+                && !super::same_font(a, b.font.as_bytes(), &b.base_font, b.face.as_deref(), &b.letters))
+                || a.bold != b.bold
+                || a.italic != b.italic
+                || (a.size - b.size).abs() > a.size.abs() * 0.02
+        };
+        if old.iter().zip(&new).any(|((_, a), (_, b))| changed(was[*a], is[*b])) {
+            return Err(EditError::Invalid("some words would change their font, so the text can't flow around the picture".into()));
+        }
+    }
+    Ok(())
+}
+
+/// The lines whose middle lies between `span`'s edges, row by row from the top, each row from the left.
+fn read_down<'a>(lines: &[&'a super::TextLine], span: [f64; 2]) -> Vec<&'a super::TextLine> {
+    let mut inside: Vec<&super::TextLine> = lines
+        .iter()
+        .copied()
+        .filter(|l| !l.text.trim().is_empty())
+        .filter(|l| {
+            let middle = (l.rect[0] + l.rect[2]) * 0.5;
+            middle >= span[0] - 0.5 && middle <= span[1] + 0.5
+        })
+        .collect();
+    inside.sort_by(|a, b| (b.rect[1] + b.rect[3]).total_cmp(&(a.rect[1] + a.rect[3])));
+    let mut out: Vec<&super::TextLine> = Vec::with_capacity(inside.len());
+    let mut rest = inside.as_slice();
+    while let Some(first) = rest.first() {
+        // A row: what stands level with its first line (a raised number is of the row too).
+        let level = rest.iter().take_while(|l| (l.rect[1] + l.rect[3]) * 0.5 > first.rect[1] + (first.rect[3] - first.rect[1]) * 0.25).count().max(1);
+        let (row, below) = rest.split_at(level);
+        let mut row = row.to_vec();
+        row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        out.extend(row);
+        rest = below;
+    }
+    out
+}
+
 /// The checks after the text flowed around `pictures` in `work`: none of it is under one of them
 /// or `below`, none left the page, and none came onto a page number or a running header or footer
 /// (`before`: the page's rows before). Then `work` is the page.
@@ -559,6 +685,17 @@ fn finish_flow(
     // (`push_to_next_page`), so it may leave the page here.
     let off = |rows: &[Row]| rows.iter().filter(|r| r.rect[1] < crop[1] - 0.5).count();
     if !leave && super::page_margins(&work, page).is_none() && off(&after) > off(before) {
+        return Err(no_room());
+    }
+    // Text that came down over the page number (or a running footer), or went on under it. With
+    // text under it the number is no longer known as one (`furniture`), so this asks where it was.
+    let stays = |r: &Row, f: &Row| r.rect.iter().zip(&f.rect).all(|(a, b)| (a - b).abs() < 0.5);
+    let reached = |rows: &[Row], f: &Row| rows.iter().any(|r| !stays(r, f) && !r.fixed && r.rect[1] < f.rect[3] - NEAR);
+    let middle = (crop[1] + crop[3]) * 0.5;
+    if !leave
+        && super::page_margins(&work, page).is_none()
+        && before.iter().any(|f| f.fixed && f.rect[3] < middle && !reached(before, f) && reached(&after, f))
+    {
         return Err(no_room());
     }
     // A row of text within half a row of a page number or a running header or footer.

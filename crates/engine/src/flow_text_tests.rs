@@ -660,3 +660,52 @@ fn a_numbered_item_goes_on_under_its_text() {
         ]
     );
 }
+
+/// Blanks to fill in stay where they are drawn: a row with one can't flow, and the page is as it was.
+#[test]
+fn text_with_blanks_to_fill_in_does_not_flow() {
+    let content = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (The capital of this country) Tj 1 0 0 1 260 700 Tm (a large city by the sea, and people) Tj \
+         1 0 0 1 72 688 Tm (go there in summer to swim and to eat fish in the evening.) Tj ET 0.5 w 189 699 m 254 699 l S\n";
+    let mut page = Page::open(content);
+    let base = page.base();
+    let before = page.lines();
+    let index = page.add_picture([80.0, 680.0, 120.0, 700.0]);
+    let err = page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap_err().to_string();
+    assert!(err.contains("blanks to fill in"), "{err}");
+    assert_eq!(page.lines(), before);
+}
+
+/// Text that would go on over the page number and under it has no room on the page: it did, the
+/// number standing between two rows.
+#[test]
+fn text_does_not_go_on_past_the_page_number() {
+    // Short rows under the paragraph: they pass beside the number, which stands in the middle.
+    let (mut a, mut end) = paragraph(&words(0, 200), 390.0, 0.0);
+    for n in 0..5 {
+        let (row, below) = paragraph(&words(n * 7, 3), end - LEAD, 0.0);
+        a.push_str(&row);
+        end = below;
+    }
+    // The number stands two rows under the text, in the middle, as on the next page.
+    let number = |n: u8| format!("BT /F1 10 Tf 1 0 0 1 297 {} Tm ({n}) Tj ET\n", end - 2.0 * LEAD);
+    let sheet = |contents: usize| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents {contents} 0 R /Resources << /Font << /F1 7 0 R >> >> >>")
+    };
+    let stream = |text: String| format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let mut page = open_bytes(file(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        sheet(5),
+        sheet(6),
+        stream(format!("{a}{}", number(7))),
+        stream(number(8)),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ]));
+    let base = page.base();
+    let rect = [200.0, 280.0, 360.0, 360.0];
+    let index = page.add_picture(rect);
+    let before = page.lines();
+    let err = page.s.apply(page.id, wrap(&base, Vec::new(), vec![index])).unwrap_err().to_string();
+    assert!(err.contains("no room"), "{err}");
+    assert_eq!(page.lines(), before);
+}
