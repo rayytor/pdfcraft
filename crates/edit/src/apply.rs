@@ -1,8 +1,8 @@
 use pdfcraft_fonts::shaped_text::{is_thai, thai_refusal, thai_width};
 
 use super::marks::{
-    Background, BatesSettings, Context, HeaderFooter, MarkKind, MarkText, Watermark, add_picture_resource, bates_start, expand, matrix_number, n,
-    picture, rgb, shrink_matrix,
+    Background, BatesSettings, Context, HeaderFooter, MARK_FACE, MarkFace, MarkFont, MarkKind, MarkText, Watermark, add_picture_resource,
+    bates_start, expand, matrix_number, n, picture, rgb, shrink_matrix,
 };
 use super::place::{
     END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, contents, free_font_name, isolation, page_fonts, page_list, place,
@@ -37,9 +37,11 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     if let Some(why) = hf.text.iter().find_map(|t| thai_refusal(t)) {
         return Err(EditError::Invalid(why));
     }
-    if let Some(c) = hf.first_undrawable() {
-        return Err(undrawable(c));
-    }
+    // Letters and accents typed apart are drawn as one, as fonts have them.
+    let hf = &HeaderFooter { text: hf.text.each_ref().map(|t| pdfcraft_fonts::composed(t)), ..hf.clone() };
+    let filename = hf.filename.clone().or_else(|| cx.filename.clone()).map(|f| pdfcraft_fonts::composed(&f));
+    let shown_name = filename.as_deref().filter(|_| hf.text.iter().any(|t| t.contains("<<filename>>")));
+    let other_font = MarkFont::needed(hf.font, hf.text.iter().flat_map(|t| t.lines()).chain(shown_name)).map_err(undrawable)?;
     if !(hf.font_size.is_finite() && hf.font_size > 0.0 && hf.font_size <= 200.0 && hf.margins.iter().all(|m| m.is_finite() && *m >= 0.0)) {
         return Err(EditError::Invalid("invalid font size or margins".into()));
     }
@@ -47,15 +49,11 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     // Refuse the whole run before drawing anything: headers applied to some pages and then a
     // failed page number would leave the document half changed.
     // The settings' own file name goes before the context's.
-    let named = Context { filename: hf.filename.clone().or_else(|| cx.filename.clone()), ..cx.clone() };
-    let cx = &named;
-    if hf.text.iter().any(|t| t.contains("<<filename>>"))
-        && let Some(c) = cx.filename.as_deref().and_then(pdfcraft_fonts::shaped_text::first_undrawable_in_line)
-    {
-        return Err(undrawable(c));
-    }
+    let cx = &Context { filename, ..cx.clone() };
+    // How many numbers after the first one page `k` of the chosen ones is.
+    let step = |k: usize| if hf.number_by_place { pages.get(k).copied().unwrap_or(k) } else { k };
     let last_number = u64::from(hf.start_number)
-        .checked_add(pages.len().saturating_sub(1) as u64)
+        .checked_add((0..pages.len()).map(step).max().unwrap_or(0) as u64)
         .ok_or_else(|| EditError::Invalid("the header page numbers are too large".into()))?;
     if last_number > u64::from(u32::MAX) {
         return Err(EditError::Invalid(format!(
@@ -88,18 +86,19 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     let all = page_list(doc);
     let count = all.len();
     let number_of = |k: usize| {
-        u32::try_from(u64::from(hf.start_number) + k as u64).map_err(|_| EditError::Invalid("the header page numbers are too large".into()))
+        u32::try_from(u64::from(hf.start_number) + step(k) as u64).map_err(|_| EditError::Invalid("the header page numbers are too large".into()))
     };
     let bates_of = |k: usize| bates0.checked_add(k as u64).ok_or_else(|| EditError::Invalid("the Bates numbers are too large".into()));
-    // Every Thai line drawn on any page (a Bates prefix may join a template's Thai), for its fonts.
-    let mut thai_lines = std::collections::BTreeSet::new();
-    if hf.text.iter().chain(cx.filename.as_ref()).any(|t| t.chars().any(is_thai)) {
+    // Every line drawn on any page (a Bates prefix may join a template's Thai), for its fonts.
+    let mut every_line = std::collections::BTreeSet::new();
+    if other_font.is_some() || hf.text.iter().chain(cx.filename.as_ref()).any(|t| t.chars().any(is_thai)) {
         for k in 0..pages.len() {
             let (number, bates) = (number_of(k)?, bates_of(k)?);
-            thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
+            every_line.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
         }
     }
-    let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
+    let thai = MarkText::new(doc, &all, pages, every_line.iter().map(String::as_str))?;
+    let other = other_font.map(|font| MarkFace::new(doc, &all, pages, &font, every_line.iter().map(String::as_str))).transpose()?;
     for (k, &i) in pages.iter().enumerate() {
         let page = &all[i];
         let (w, h) = page.display_size(doc);
@@ -114,7 +113,10 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             added::Family::Courier => "PCCour",
         };
         let base = hf.font.base_font(false, false);
-        let resource = free_font_name(doc, &page_fonts(doc, page), preferred, base);
+        let resource = match &other {
+            Some(face) => face.resource.clone(),
+            None => free_font_name(doc, &page_fonts(doc, page), preferred, base),
+        };
         let mut body: Vec<u8> = format!("BT\n/{resource} {} Tf\n{}\n", n(size), rgb(hf.color)).into_bytes();
         let mut current = None;
         let mut underlines = String::new();
@@ -127,7 +129,8 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             let line_h = size * 1.2;
             for (li, line) in lines.iter().enumerate() {
                 // Centred and right-aligned text is placed by its width in the chosen face.
-                let face = |s: &str, size: f64| hf.font.width(s, size, false, false);
+                let face = |s: &str, size: f64| other.as_ref().map_or_else(|| hf.font.width(s, size, false, false), |o| o.width(s, size));
+                let encode = |s: &str| other.as_ref().map_or_else(|| pdfcraft_fonts::win_ansi(s), |o| o.encode(s));
                 let tw = thai_width(line, size, face);
                 let x = match slot % 3 {
                     0 => left,
@@ -136,7 +139,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
                 };
                 // Headers hang below the top margin; footers sit on the bottom margin.
                 let y = if header { h - top - size * 0.8 - li as f64 * line_h } else { bottom + (lines.len() - 1 - li) as f64 * line_h };
-                thai.show(&mut body, line, x, y, size, &resource, |s| face(s, size), &mut current);
+                thai.show(&mut body, line, x, y, size, &resource, encode, |s| face(s, size), &mut current);
                 if hf.underline {
                     underlines.push_str(&format!("{} {} {} {} re f\n", n(x), n(y - size * 0.15), n(tw), n((size * 0.06).max(0.4))));
                 }
@@ -150,7 +153,9 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         content.extend(body);
         content.extend_from_slice(END.as_bytes());
         // A name already there is that very font (see `free_font_name`): left as it is.
-        if !page_fonts(doc, page).contains(resource.as_bytes()) {
+        if let Some(face) = &other {
+            face.add_to(doc, page)?;
+        } else if !page_fonts(doc, page).contains(resource.as_bytes()) {
             add_page_resources(doc, page, None, &[(resource.into_bytes(), base)])?;
         }
         thai.add_to(doc, &page_list(doc)[i])?;
@@ -271,6 +276,7 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
                     total / 2.0 - li as f64 * line_h - size * 0.35,
                     size,
                     "PCHelv",
+                    pdfcraft_fonts::win_ansi,
                     |s| helvetica_width(s, size),
                     &mut current,
                 );
@@ -532,7 +538,7 @@ fn add_bates_in_place(doc: &mut Document, pages: &[usize], bates: &BatesSettings
             )
             .bytes(),
         );
-        thai.show(&mut content, text, -tw / 2.0, -th / 2.0, size, &resource, |s| face(s, size), &mut None);
+        thai.show(&mut content, text, -tw / 2.0, -th / 2.0, size, &resource, pdfcraft_fonts::win_ansi, |s| face(s, size), &mut None);
         content.extend_from_slice(b"ET\n");
         content.extend_from_slice(END.as_bytes());
         if !page_fonts(doc, &page).contains(resource.as_bytes()) {
@@ -640,6 +646,9 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
             kept = kept.into_iter().enumerate().filter(|(i, _)| !discarded.contains(i)).map(|(_, o)| o).collect();
         }
         if before != kept.len() {
+            if kind == MarkKind::HeaderFooter {
+                drop_mark_faces(doc, page, &kept)?;
+            }
             doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept)))?;
         }
     }
@@ -647,6 +656,42 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
         drop_watermark_layers(doc)?;
     }
     Ok(removed)
+}
+
+/// Take the fonts embedded for headers ([`MarkFace`]) off `page`, whose contents are now `kept`,
+/// unless something there still names one (or can't be read).
+fn drop_mark_faces(doc: &mut Document, page: &pdfcraft_model::Page, kept: &[Object]) -> Result<(), EditError> {
+    let Some(mut res) = page.dict.get(b"Resources").and_then(|r| doc.dict(r)) else { return Ok(()) };
+    let Some(mut fonts) = res.get(b"Font").and_then(|f| doc.dict(f)) else { return Ok(()) };
+    let names: Vec<Vec<u8>> = fonts.iter().map(|(name, _)| name.clone()).filter(|name| name.starts_with(MARK_FACE.as_bytes())).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    for o in kept {
+        let Object::Stream(s) = &*doc.resolve(o) else { return Ok(()) };
+        let Ok(data) = s.decoded_within(pdfcraft_cos::MAX_PAGE_DECODED) else { return Ok(()) };
+        if data.windows(MARK_FACE.len()).any(|w| w == MARK_FACE.as_bytes()) {
+            return Ok(());
+        }
+    }
+    for name in &names {
+        fonts.remove(name);
+    }
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(())
+}
+
+/// The pages (0-based) that have a mark of `kind`.
+pub fn pages_marked(doc: &Document, kind: MarkKind) -> Vec<usize> {
+    let marked = |o: &Object| stream_tag(doc, o).as_deref() == Some(kind.tag());
+    let on = |page: &pdfcraft_model::Page| {
+        page.dict.get(b"Contents").is_some_and(|c| match &*doc.resolve(c) {
+            Object::Array(list) => list.iter().any(marked),
+            _ => marked(c),
+        })
+    };
+    page_list(doc).iter().enumerate().filter(|(_, page)| on(page)).map(|(i, _)| i).collect()
 }
 
 /// Which kinds of marks the document has (for enabling Update/Remove).

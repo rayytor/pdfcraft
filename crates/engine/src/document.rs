@@ -790,6 +790,11 @@ impl Document {
             .marks
     }
 
+    /// The pages (0-based) that have a page mark of `kind`.
+    pub fn pages_marked(&self, kind: MarkKind) -> Vec<usize> {
+        self.editor.as_ref().map(|e| pdfcraft_edit::pages_marked(&e.cos, kind)).unwrap_or_default()
+    }
+
     /// Text and images added with Edit a PDF ▸ Add content (still editable).
     pub fn added(&self) -> &[pdfcraft_edit::Added] {
         &self

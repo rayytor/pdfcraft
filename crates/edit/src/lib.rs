@@ -88,7 +88,7 @@ mod apply;
 mod marks;
 mod place;
 
-pub use apply::{add_background, add_bates, add_header_footer, add_watermark, marks_present, remove_marks};
+pub use apply::{add_background, add_bates, add_header_footer, add_watermark, marks_present, pages_marked, remove_marks};
 #[cfg(test)]
 use marks::bates_start;
 pub use marks::{Background, BatesSettings, Context, HeaderFooter, MarkKind, MarkSource, Watermark, expand, format_bates_number};

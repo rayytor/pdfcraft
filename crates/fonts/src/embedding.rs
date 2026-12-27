@@ -125,6 +125,127 @@ pub fn embed_mapping(
     family: &str,
     mappings: &[(String, skrifa::GlyphId)],
 ) -> Result<String, String> {
+    embed_program(doc, fonts, bytes, family, mappings, None)
+}
+
+/// A character's code in a face [`embed_letters`] wrote, and its advance in ems.
+pub type Letters = std::collections::BTreeMap<char, (u16, f64)>;
+
+/// Embed the part of a TrueType face that draws `letters`, for text that is written once and not
+/// typed on in: the other glyphs' outlines are left out ([`subset`]). An OpenType/CFF face is
+/// embedded whole. The resource goes into `fonts` under a free name starting `prefix`. Fails on a
+/// letter the face lacks.
+pub fn embed_letters(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    family: &str,
+    letters: &std::collections::BTreeSet<char>,
+    prefix: &str,
+) -> Result<(String, Letters), String> {
+    let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let glyph = |c: char| font.charmap().map(c).filter(|g| g.to_u32() != 0).ok_or_else(|| format!("the font has no '{c}'"));
+    let mappings = letters.iter().map(|&c| Ok((c.to_string(), glyph(c)?))).collect::<Result<Vec<_>, String>>()?;
+    let resource = embed_program(doc, fonts, bytes, family, &mappings, Some(prefix))?;
+    let em = f64::from(font.metrics(Size::unscaled(), LocationRef::default()).units_per_em);
+    let advances = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+    // `embed_program` numbers the codes from 1, in order.
+    let codes = (1u16..).zip(&mappings).zip(letters);
+    let table = codes.map(|((code, (_, gid)), &c)| (c, (code, f64::from(advances.advance_width(*gid).unwrap_or(0.0)) / em))).collect();
+    Ok((resource, table))
+}
+
+/// The TrueType program `bytes` with the outlines of `keep` alone (and of the glyphs those are
+/// built from); glyph numbers stay. Tables a PDF viewer doesn't read are left out.
+fn subset(bytes: &[u8], keep: impl IntoIterator<Item = skrifa::GlyphId>) -> Result<Vec<u8>, String> {
+    use skrifa::raw::{tables::glyf::Glyph, types::Tag};
+    let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let loca = font.loca(None).map_err(|e| e.to_string())?;
+    let glyf = font.glyf().map_err(|e| e.to_string())?;
+    // `.notdef` always.
+    let mut pending: Vec<skrifa::GlyphId> = keep.into_iter().chain([skrifa::GlyphId::new(0)]).collect();
+    let mut kept = std::collections::BTreeSet::new();
+    while let Some(gid) = pending.pop() {
+        if kept.insert(gid.to_u32())
+            && let Some(Glyph::Composite(parts)) = loca.get_glyf(gid, &glyf).map_err(|e| e.to_string())?
+        {
+            pending.extend(parts.components().map(|c| skrifa::GlyphId::from(c.glyph)));
+        }
+    }
+    let table = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes().to_vec());
+    let all = table(b"glyf").ok_or("the font has no outlines")?;
+    let (mut outlines, mut offsets) = (Vec::new(), Vec::new());
+    for gid in 0..u32::from(font.maxp().map_err(|e| e.to_string())?.num_glyphs()) {
+        offsets.extend(u32::try_from(outlines.len()).map_err(|_| "font size limit")?.to_be_bytes());
+        let place = |i: u32| loca.get_raw(i as usize).map(|o| o as usize);
+        if kept.contains(&gid)
+            && let (Some(from), Some(to)) = (place(gid), place(gid.saturating_add(1)))
+            && to > from
+        {
+            outlines.extend_from_slice(all.get(from..to).ok_or("the font's outlines are cut short")?);
+            outlines.resize(outlines.len().next_multiple_of(4), 0);
+        }
+    }
+    offsets.extend(u32::try_from(outlines.len()).map_err(|_| "font size limit")?.to_be_bytes());
+    let mut head = table(b"head").ok_or("the font has no head table")?;
+    // The checksum of the whole is filled in last; the offsets above are the long kind.
+    head.get_mut(8..12).ok_or("the font's head table is cut short")?.fill(0);
+    head.get_mut(50..52).ok_or("the font's head table is cut short")?.copy_from_slice(&[0, 1]);
+    // In the order of their tags, as the format asks.
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    for tag in [b"cvt ", b"fpgm", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"prep"] {
+        let data = match tag {
+            b"glyf" => Some(std::mem::take(&mut outlines)),
+            b"head" => Some(std::mem::take(&mut head)),
+            b"loca" => Some(std::mem::take(&mut offsets)),
+            _ => table(tag),
+        };
+        tables.extend(data.map(|d| (*tag, d)));
+    }
+    let sum = |data: &[u8]| {
+        data.chunks(4).fold(0u32, |sum, c| {
+            let mut word = [0; 4];
+            word.iter_mut().zip(c).for_each(|(w, b)| *w = *b);
+            sum.wrapping_add(u32::from_be_bytes(word))
+        })
+    };
+    let count = u16::try_from(tables.len()).map_err(|_| "font table limit")?;
+    let power = count.ilog2() as u16;
+    let range = 16u16 << power;
+    let mut out = vec![0, 1, 0, 0];
+    for v in [count, range, power, count * 16 - range] {
+        out.extend(v.to_be_bytes());
+    }
+    let mut at = 12 + 16 * tables.len();
+    let mut head_at = 0;
+    for (tag, data) in &tables {
+        if tag == b"head" {
+            head_at = at;
+        }
+        out.extend(tag);
+        for v in [sum(data) as usize, at, data.len()] {
+            out.extend(u32::try_from(v).map_err(|_| "font size limit")?.to_be_bytes());
+        }
+        at += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    let whole = 0xB1B0_AFBAu32.wrapping_sub(sum(&out));
+    out.get_mut(head_at + 8..head_at + 12).ok_or("font size limit")?.copy_from_slice(&whole.to_be_bytes());
+    Ok(out)
+}
+
+/// `letters`: only the outlines `mappings` needs, in a resource whose name starts so.
+fn embed_program(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    family: &str,
+    mappings: &[(String, skrifa::GlyphId)],
+    letters: Option<&str>,
+) -> Result<String, String> {
     validate(bytes)?;
     if mappings.len() > 65_534 || mappings.iter().any(|(s, _)| s.len() > 4096) {
         return Err("shaped font mapping exceeds its budget".into());
@@ -169,13 +290,31 @@ pub fn embed_mapping(
     }
     cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     cid_encoding.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-    let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
+    let mut name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
     if name.is_empty() || name.len() > 128 {
         return Err("the font family name is invalid".into());
     }
+    let part = match letters {
+        Some(_) if !cff => {
+            // The tag that says the font is a part of a face, one for each set of letters.
+            let mut n = gids.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+            let tag: String = (0..6)
+                .map(|_| {
+                    let letter = char::from(b'A' + (n % 26) as u8);
+                    n /= 26;
+                    letter
+                })
+                .collect();
+            name = format!("{tag}+{name}");
+            Some(subset(bytes, mappings.iter().map(|(_, gid)| *gid))?)
+        }
+        _ => None,
+    };
     let glyph_map = if cff { cid_encoding.as_bytes() } else { gids.as_slice() };
     let mut programs = ProgramMatch::new(bytes);
-    if let Some(resource) = same_resource(doc, fonts, &name, &mut programs, glyph_map, cmap.as_bytes()) {
+    if letters.is_none()
+        && let Some(resource) = same_resource(doc, fonts, &name, &mut programs, glyph_map, cmap.as_bytes())
+    {
         return Ok(resource);
     }
     let mut descriptor = Dict::new();
@@ -195,14 +334,17 @@ pub fn embed_mapping(
     );
     // Reuse the program another resource of this page already has, else one registered on another
     // page; source subset programs stay untouched.
-    let existing = existing_program(doc, fonts, &mut programs);
+    let existing = if part.is_none() { existing_program(doc, fonts, &mut programs) } else { None };
     let program = existing.unwrap_or_else(|| {
+        let bytes = part.as_deref().unwrap_or(bytes);
         let mut d = Dict::new();
         d.set(b"Length1".to_vec(), Object::Int(bytes.len() as i64));
         if cff {
             d.set(b"Subtype".to_vec(), Object::name("OpenType"));
         }
-        d.set(b"PCFullFont".to_vec(), Object::Bool(true));
+        if part.is_none() {
+            d.set(b"PCFullFont".to_vec(), Object::Bool(true));
+        }
         Object::Ref(doc.add(Object::Stream(Stream::flate(d, bytes))))
     });
     descriptor.set(if cff { b"FontFile3".to_vec() } else { b"FontFile2".to_vec() }, program);
@@ -235,10 +377,11 @@ pub fn embed_mapping(
     top.set(b"DescendantFonts".to_vec(), Object::Array(vec![descendant]));
     top.set(b"ToUnicode".to_vec(), stream(doc, cmap.into_bytes()));
     let mut index = 0usize;
-    while fonts.contains(format!("PCFull{index}").as_bytes()) {
+    let prefix = letters.unwrap_or("PCFull");
+    while fonts.contains(format!("{prefix}{index}").as_bytes()) {
         index = index.saturating_add(1);
     }
-    let resource = format!("PCFull{index}");
+    let resource = format!("{prefix}{index}");
     fonts.set(resource.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(top))));
     Ok(resource)
 }
@@ -371,6 +514,41 @@ mod tests {
         embed(&mut doc, &mut second, bytes, "Inter").unwrap();
         assert_eq!(doc.scan_objects().filter(|(_, o)| matches!(o.as_ref(), Object::Stream(s) if s.dict.get(b"PCFullFont").is_some())).count(), 1);
         assert_eq!(face_key("ABCDEF+Droid-Sans-Fallback"), face_key("Droid Sans Fallback"));
+    }
+
+    #[test]
+    fn letters_alone_are_embedded_with_the_glyphs_they_are_built_from() {
+        let bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+        let letters = "ğışİ 12".chars().collect();
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        let (name, table) = embed_letters(&mut doc, &mut fonts, bytes, "Inter-Regular", &letters, "PCHF").unwrap();
+        assert_eq!(name, "PCHF0");
+        let font = doc.dict(fonts.get(name.as_bytes()).unwrap()).unwrap();
+        let base = String::from_utf8_lossy(font.name(b"BaseFont").unwrap()).into_owned();
+        assert!(base.len() == 20 && base.ends_with("+Inter-Regular"), "{base}");
+        let m = Metrics::from_dict(&doc, &font);
+        let codes: Vec<u8> = "ğış".chars().flat_map(|c| table[&c].0.to_be_bytes()).collect();
+        assert_eq!(m.decode(&codes), "ğış");
+        assert!((m.width(u32::from(table[&'ğ'].0)) - table[&'ğ'].1).abs() < 1e-6);
+        let part = crate::pdf::embedded_sfnt(&doc, &font).unwrap();
+        assert!(part.len() * 5 < bytes.len(), "{} of {} bytes", part.len(), bytes.len());
+        // Each letter's outline is that of the whole face; another letter's is gone.
+        let (whole, part) = (FontRef::new(bytes).unwrap(), FontRef::new(&part).unwrap());
+        let drawn = |f: &FontRef, c| {
+            let mut pen = skrifa::outline::pen::SvgPen::new();
+            let glyph = f.outline_glyphs().get(whole.charmap().map(c).unwrap());
+            glyph.unwrap().draw((Size::new(100.0), LocationRef::default()), &mut pen).unwrap();
+            pen.to_string()
+        };
+        for c in "ğışİ12".chars() {
+            assert!(!drawn(&part, c).is_empty());
+            assert_eq!(drawn(&part, c), drawn(&whole, c), "{c}");
+        }
+        assert_eq!(drawn(&part, 'Q'), "");
+        let objects = doc.object_numbers().len();
+        assert!(embed_letters(&mut doc, &mut fonts, bytes, "Inter", &['\u{F0000}'].into(), "PCHF").is_err());
+        assert_eq!(doc.object_numbers().len(), objects);
     }
 
     #[test]

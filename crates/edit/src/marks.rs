@@ -1,4 +1,9 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use pdfcraft_fonts::installed::FontClass;
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces, thai_refusal};
+use pdfcraft_fonts::win_ansi_encodable;
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
@@ -27,12 +32,7 @@ impl MarkText {
         if pieces.is_empty() {
             return Ok(Self::default());
         }
-        let mut taken = Dict::new();
-        for page in pages.iter().filter_map(|&i| all.get(i)) {
-            for (name, font) in crate::place::page_fonts(doc, page).iter() {
-                taken.set(name.clone(), font.clone());
-            }
-        }
+        let taken = taken_fonts(doc, all, pages);
         let mut fonts = Dict::new();
         let shaped =
             ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
@@ -43,7 +43,8 @@ impl MarkText {
     }
 
     /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
-    /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
+    /// the rest in the page font `latin` (selected when `current` is `None`), written by `encode`
+    /// and `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &self,
@@ -53,13 +54,14 @@ impl MarkText {
         y: f64,
         size: f64,
         latin: &str,
+        encode: impl Fn(&str) -> Vec<u8>,
         width: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
         let plain = || vec![Piece::Latin(line.into())];
         // `new` shaped every line drawn, so this shapes.
         let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
-        self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+        self.shaped.show_line(out, &pieces, x, y, size, latin, encode, width, current);
     }
 
     /// Add the fonts to `page`'s own resources.
@@ -69,6 +71,124 @@ impl MarkText {
         }
         crate::place::add_page_fonts(doc, page, &self.fonts)
     }
+}
+
+/// An installed font for a header or footer with letters the standard fonts lack: the one closest
+/// to the standard face, as for letters typed into a paragraph.
+pub(crate) struct MarkFont {
+    /// Its PostScript name.
+    name: String,
+    program: Arc<Vec<u8>>,
+}
+
+/// Whether `c` is drawn as it stands in the text: not a control or direction mark, and not of a
+/// script whose letters join, combine or run from right to left.
+fn stands_alone(c: char) -> bool {
+    match u32::from(c) {
+        // Latin, Greek, Cyrillic, Armenian; accents standing alone are left out.
+        0x20..=0x7E | 0xA0..=0x2FF | 0x370..=0x482 | 0x48A..=0x58F | 0x10A0..=0x10FF | 0x1C80..=0x1CBF | 0x1E00..=0x1FFF => true,
+        // Punctuation, currencies, arrows, symbols.
+        0x2010..=0x2027 | 0x2030..=0x205F | 0x2070..=0x20CF | 0x2100..=0x2BFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF => true,
+        // Chinese, Japanese and Korean.
+        0x3000..=0x3029 | 0x3030..=0x3098 | 0x309B..=0x30FF | 0x3400..=0x9FFF | 0xAC00..=0xD7A3 | 0xFF00..=0xFFEF => true,
+        _ => false,
+    }
+}
+
+impl MarkFont {
+    /// The font `lines` need instead of the standard face of `family`; `None` when that draws
+    /// them all. The error is a character no font here can draw.
+    pub(crate) fn needed<'a>(family: added::Family, lines: impl IntoIterator<Item = &'a str>) -> Result<Option<Self>, char> {
+        let lines: Vec<&str> = lines.into_iter().collect();
+        let Some(first) = lines.iter().find_map(|l| first_undrawable_in_line(l)) else { return Ok(None) };
+        let foreign = |c: &char| !is_thai(*c) && !win_ansi_encodable(*c);
+        if lines.iter().any(|l| thai_refusal(l).is_some()) {
+            return Err(first);
+        }
+        if let Some(c) = lines.iter().flat_map(|l| l.chars()).find(|c| foreign(c) && !stands_alone(*c)) {
+            return Err(c);
+        }
+        let letters: String =
+            lines.iter().flat_map(|l| l.chars()).filter(|c| !is_thai(*c) && *c != '\t').collect::<BTreeSet<_>>().into_iter().collect();
+        let class = match family {
+            added::Family::Helvetica => FontClass::Sans,
+            added::Family::Times => FontClass::Serif,
+            added::Family::Courier => FontClass::Mono,
+        };
+        let installed = crate::text::installed_fonts();
+        let mut lacking = None;
+        for (face, _) in installed.candidates(family.base_font(false, false), false, false, class) {
+            let Some(program) = face.bytes() else { continue };
+            let has = |c: char| pdfcraft_fonts::embedding::covers(&program, c.encode_utf8(&mut [0; 4]));
+            match letters.chars().find(|c| !has(*c)) {
+                None => return Ok(Some(Self { name: face.postscript.clone(), program })),
+                missing => lacking = lacking.or(missing),
+            }
+        }
+        Err(lacking.unwrap_or(first))
+    }
+}
+
+/// The part of a [`MarkFont`] a mark uses, embedded in the document.
+pub(crate) struct MarkFace {
+    pub(crate) resource: String,
+    /// The font under that name.
+    fonts: Dict,
+    letters: pdfcraft_fonts::embedding::Letters,
+}
+
+/// What the resource names of [`MarkFace`]s start with.
+pub(crate) const MARK_FACE: &str = "PCHF";
+
+impl MarkFace {
+    /// Embed the letters of `lines` (every line the mark draws, on any page) under a name none
+    /// of `pages` (of `all`) has.
+    pub(crate) fn new<'a>(
+        doc: &mut Document,
+        all: &[pdfcraft_model::Page],
+        pages: &[usize],
+        font: &MarkFont,
+        lines: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, EditError> {
+        // A tab is drawn as a space.
+        let letters = lines.into_iter().flat_map(str::chars).filter(|c| !is_thai(*c) && *c != '\t').chain([' ']).collect();
+        let mut table = taken_fonts(doc, all, pages);
+        let (resource, letters) =
+            pdfcraft_fonts::embedding::embed_letters(doc, &mut table, &font.program, &font.name, &letters, MARK_FACE).map_err(EditError::Invalid)?;
+        let mut fonts = Dict::new();
+        if let Some(font) = table.get(resource.as_bytes()) {
+            fonts.set(resource.clone().into_bytes(), font.clone());
+        }
+        Ok(Self { resource, fonts, letters })
+    }
+
+    fn letter(&self, c: char) -> (u16, f64) {
+        self.letters.get(&if c == '\t' { ' ' } else { c }).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn encode(&self, s: &str) -> Vec<u8> {
+        s.chars().flat_map(|c| self.letter(c).0.to_be_bytes()).collect()
+    }
+
+    pub(crate) fn width(&self, s: &str, size: f64) -> f64 {
+        s.chars().map(|c| self.letter(c).1).sum::<f64>() * size
+    }
+
+    /// Add the font to `page`'s own resources.
+    pub(crate) fn add_to(&self, doc: &mut Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
+        crate::place::add_page_fonts(doc, page, &self.fonts)
+    }
+}
+
+/// The fonts of all of `pages` (of `all`), by the names they are taken under.
+fn taken_fonts(doc: &Document, all: &[pdfcraft_model::Page], pages: &[usize]) -> Dict {
+    let mut taken = Dict::new();
+    for page in pages.iter().filter_map(|&i| all.get(i)) {
+        for (name, font) in crate::place::page_fonts(doc, page).iter() {
+            taken.set(name.clone(), font.clone());
+        }
+    }
+    taken
 }
 
 /// The kinds of page marks.
@@ -107,6 +227,8 @@ pub struct HeaderFooter {
     /// (digits, start, prefix, suffix).
     pub text: [String; 6],
     /// The standard face the text is drawn in (#3754): Helvetica (the default), Times or Courier.
+    /// Text with letters these lack (`ğ`, `ı`, `ş`, `İ`) is drawn in the installed font closest
+    /// to it, of which the letters used are embedded.
     pub font: added::Family,
     pub font_size: f64,
     pub color: Rgb,
@@ -115,6 +237,9 @@ pub struct HeaderFooter {
     pub margins: [f64; 4],
     /// The number `<<1>>` shows on the first page of the range.
     pub start_number: u32,
+    /// Number each page by its place in the document instead of counting the chosen pages:
+    /// `<<1>>` shows `start_number` on the document's first page, whether chosen or not.
+    pub number_by_place: bool,
     /// Shrink the page content so the header and footer don't cover it (Acrobat's Appearance
     /// Options): the original content is scaled down evenly into the band the header and footer
     /// leave free, centred across the page. Remove and Update take the scaling away again.
@@ -134,6 +259,7 @@ impl Default for HeaderFooter {
             underline: false,
             margins: [36.0, 36.0, 72.0, 72.0],
             start_number: 1,
+            number_by_place: false,
             shrink: false,
             filename: None,
         }
@@ -142,12 +268,13 @@ impl Default for HeaderFooter {
 
 impl HeaderFooter {
     /// The first character [`add_header_footer`] would refuse, because neither the standard
-    /// fonts nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
+    /// fonts, nor an installed font, nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
     /// prefixes and suffixes are part of the template), so checking the templates, split as
     /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
     /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        let text = self.text.each_ref().map(|t| pdfcraft_fonts::composed(t));
+        MarkFont::needed(self.font, text.iter().flat_map(|t| t.lines())).err()
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:

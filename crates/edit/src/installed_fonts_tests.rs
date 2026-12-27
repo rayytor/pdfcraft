@@ -276,3 +276,85 @@ fn bold_and_italic_in_a_standard_font_are_its_standard_faces() {
         assert!(fonts.iter().all(|(_, _, base, _)| base.starts_with("Helvetica")), "{fonts:?}");
     }
 }
+
+/// Page `page` of `doc`: the header's drawn text, read through its font, and that font.
+fn header_of(doc: &Document, page: usize) -> (String, Dict) {
+    let fonts = page_fonts(doc, &pdfcraft_model::pages(doc)[page]);
+    let (_, font) = fonts.iter().find(|(name, _)| name.starts_with(b"PCHF")).expect("the header's own font");
+    let font = doc.dict(font).unwrap();
+    let mark = text_lines(doc, page).unwrap().into_iter().filter(|l| l.font.starts_with("PCHF")).map(|l| l.text).collect::<Vec<_>>();
+    (mark.join("|"), font)
+}
+
+#[test]
+fn a_header_with_turkish_letters_embeds_the_letters_it_uses_once_for_all_pages() {
+    let hf = HeaderFooter {
+        text: ["Öğrenci çalışma kâğıdı — ĞİŞÇÖÜ".into(), String::new(), String::new(), String::new(), "Sayfa <<1>> / <<n>>".into(), String::new()],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(hf.first_undrawable(), Some('ğ'), "with no font installed");
+    let mut doc = fixture();
+    let before = streams(&doc, 0);
+    with_installed(true, || {
+        assert_eq!(hf.first_undrawable(), None);
+        add_header_footer(&mut doc, &[0, 1, 2], &hf, false, &cx()).unwrap();
+    });
+    let doc = reopen(&doc);
+    let fonts: Vec<_> = (0..3)
+        .map(|page| {
+            let (text, font) = header_of(&doc, page);
+            assert_eq!(text.replace(' ', ""), format!("Öğrenciçalışmakâğıdı—ĞİŞÇÖÜ|Sayfa{}/3", page + 1));
+            font
+        })
+        .collect();
+    assert!(fonts.iter().all(|f| *f == fonts[0]), "one font for every page");
+    let program = pdfcraft_fonts::pdf::embedded_sfnt(&doc, &fonts[0]).unwrap();
+    assert!(program.len() < 60_000, "only the letters used: {} bytes", program.len());
+
+    // Replaced by one the standard font draws, then taken away: nothing of the font stays.
+    let mut doc = doc;
+    let plain = HeaderFooter { text: ["Plain".into(), String::new(), String::new(), String::new(), String::new(), String::new()], ..hf.clone() };
+    with_installed(true, || add_header_footer(&mut doc, &[0], &plain, true, &cx()).unwrap());
+    assert!(!page_fonts(&doc, &pdfcraft_model::pages(&doc)[0]).iter().any(|(name, _)| name.starts_with(b"PCHF")));
+    remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap();
+    assert_eq!(streams(&doc, 0), before);
+    assert_eq!(header_of(&doc, 1).0.split('|').next_back().unwrap().replace(' ', ""), "Sayfa2/3", "the other pages keep theirs");
+}
+
+#[test]
+fn a_header_refuses_letters_no_font_has_and_scripts_that_need_shaping() {
+    let header = |t: &str| HeaderFooter {
+        text: [t.into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+        ..HeaderFooter::default()
+    };
+    with_installed(true, || {
+        // An accent typed apart becomes part of its letter.
+        let mut doc = fixture();
+        add_header_footer(&mut doc, &[0], &header("dag\u{306}"), false, &cx()).unwrap();
+        assert_eq!(header_of(&doc, 0).0, "dağ");
+        for (text, c) in [("ğ שלום", 'ש'), ("ş 龍", '龍'), ("ı\u{202E}", '\u{202E}')] {
+            let mut doc = fixture();
+            let error = add_header_footer(&mut doc, &[0], &header(text), false, &cx()).unwrap_err().to_string();
+            assert_eq!(error, undrawable_message(c));
+            assert!(!doc.is_modified());
+        }
+    });
+}
+
+#[test]
+fn page_numbers_can_go_by_the_place_in_the_document() {
+    let mut hf = HeaderFooter::default();
+    hf.text[1] = "<<1 of n>>".into();
+    for (number_by_place, expected) in [(false, ["1 of 3", "2 of 3"]), (true, ["1 of 3", "3 of 3"])] {
+        let mut doc = fixture();
+        add_header_footer(&mut doc, &[0, 2], &HeaderFooter { number_by_place, ..hf.clone() }, false, &cx()).unwrap();
+        for (page, text) in [0, 2].into_iter().zip(expected) {
+            assert!(streams(&doc, page).last().unwrap().contains(&format!("({text})")), "{number_by_place} {page}");
+        }
+        assert_eq!(pages_marked(&doc, MarkKind::HeaderFooter), [0, 2]);
+        assert!(pages_marked(&doc, MarkKind::Watermark).is_empty());
+    }
+    // The last page's number must fit, wherever the page is.
+    let last = HeaderFooter { number_by_place: true, start_number: u32::MAX - 1, ..hf };
+    assert!(add_header_footer(&mut fixture(), &[2], &last, false, &cx()).is_err());
+}

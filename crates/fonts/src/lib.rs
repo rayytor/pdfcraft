@@ -292,6 +292,12 @@ pub fn win_ansi_char(c: char) -> Option<u8> {
     if c == '\t' { Some(b' ') } else { win_ansi_byte(c) }
 }
 
+/// `s` with each letter and its accents as one character where Unicode has one (`g` + a breve is
+/// `ğ`), which is what fonts have glyphs for.
+pub fn composed(s: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(s).collect()
+}
+
 /// Whether every character can be represented without substitution in WinAnsi.
 pub fn fits_win_ansi(s: &str) -> bool {
     s.chars().all(win_ansi_encodable)
