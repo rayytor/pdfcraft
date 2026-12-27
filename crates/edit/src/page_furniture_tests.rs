@@ -108,6 +108,31 @@ fn a_page_number_with_a_word_before_it_is_furniture_too() {
     assert_eq!(number.baseline(), [150.0, 640.0], "{lines:?}");
 }
 
+/// "2 / 3" and "3 / 3": the number of pages beside the page number does not make it the page's text.
+#[test]
+fn a_page_number_with_the_number_of_pages_is_furniture_too() {
+    let contents =
+        |n: usize| format!("BT /T1 10 Tf 1 0 0 1 72 700 Tm (Text {n}{n}7 here.) Tj ET BT /T1 10 Tf 1 0 0 1 150 40 Tm (Page {n} / 3) Tj ET");
+    let doc = book_of([contents(1), contents(2), contents(3)]);
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let texts: Vec<&str> = text::page_furniture(&doc, 1).unwrap().iter().map(|i| blocks[*i].editor_text.trim()).collect();
+    assert_eq!(texts, ["Page 2 / 3"], "{blocks:?}");
+}
+
+/// A header and footer put on one page only repeat on no page around it, and are none of its text.
+#[test]
+fn a_header_put_on_a_single_page_is_its_furniture() {
+    let mut doc = book();
+    let mut hf = HeaderFooter::default();
+    hf.text[0] = "My header".into();
+    hf.text[4] = "Page <<1>> / <<n>>".into();
+    add_header_footer(&mut doc, &[1], &hf, false, &cx()).unwrap();
+    let blocks = text::text_blocks(&doc, 1).unwrap();
+    let texts: Vec<&str> = text::page_furniture(&doc, 1).unwrap().iter().map(|i| blocks[*i].editor_text.trim()).collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(texts.contains(&"My header") && texts.contains(&"2") && texts.iter().any(|t| t.starts_with("Page ")), "{texts:?}");
+}
+
 /// A list typed over two pages ("Line 2" on one page, "Line 49" at the same place on the next):
 /// the number does not count up with the pages, so the row is the page's own text. Taken for a
 /// footer, the last row typed on a new document's second page was written over the row before.

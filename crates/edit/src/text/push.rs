@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pdfcraft_content::{Matrix, Op};
 use pdfcraft_cos::{Document, Object};
 
+use crate::MarkKind;
+
 use super::fallback::drop_unused_fallback_fonts;
 
 use super::{
@@ -616,13 +618,15 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
     };
     // "Page 2" on this page and "Page 3" on the next: the same short words around one number,
     // which counts up with the pages. A number that does not is the page's own text: a list
-    // typed over two pages has "Line 49" where the page before has "Line 2".
+    // typed over two pages has "Line 49" where the page before has "Line 2". Another number may
+    // stand by it if it is the same on both ("2 / 10" and "3 / 10"): how many pages there are.
     let numbered = |theirs: &str, their_page: usize, mine: &str| {
         let words = |t: &str| t.trim().chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
-        let number = |t: &str| {
-            let mut runs = t.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty());
-            let n = runs.next()?.parse::<i64>().ok()?;
-            runs.next().is_none().then_some(n)
+        let numbers = |t: &str| t.split(|c: char| !c.is_ascii_digit()).filter(|run| !run.is_empty()).map(|run| run.parse::<i64>().ok()).collect();
+        let counts_up = |theirs: Option<Vec<i64>>, mine: Option<Vec<i64>>| {
+            let (Some(theirs), Some(mine)) = (theirs, mine) else { return false };
+            let mut steps = theirs.iter().zip(&mine).map(|(t, m)| t.saturating_sub(*m)).filter(|step| *step != 0);
+            theirs.len() == mine.len() && steps.next() == Some(their_page as i64 - page as i64) && steps.next().is_none()
         };
         let squeezed = |t: &str| {
             let mut out = String::new();
@@ -633,9 +637,7 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
             }
             out
         };
-        mine.trim().chars().count() <= 40
-            && squeezed(theirs) == squeezed(mine)
-            && number(theirs).zip(number(mine)).is_some_and(|(theirs, mine)| theirs - mine == their_page as i64 - page as i64)
+        mine.trim().chars().count() <= 40 && squeezed(theirs) == squeezed(mine) && counts_up(numbers(theirs), numbers(mine))
     };
     let others: Vec<(usize, Vec<super::TextLine>)> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
         .into_iter()
@@ -658,15 +660,18 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
             b.rows.len() == 1 && others.iter().any(|(p, lines)| lines.iter().any(|l| same(*p, l)))
         })
         .collect();
-    let mut out = BTreeSet::new();
+    // A header or footer put on the page as such is one, whether or not a page around has it.
+    let put = header_footer_blocks(doc, page, blocks);
+    let mut out = put.clone();
     for (i, b) in blocks.iter().enumerate() {
         if !repeats[i] {
             continue;
         }
         // At the foot or the head of the page: no other text wholly below it, or none above.
-        let counts = |j: usize| !overflowed || repeats[j];
+        // A footer put under the page's own number leaves that the lowest of the page's text.
+        let counts = |j: usize| !put.contains(&j) && (!overflowed || repeats[j]);
         let below = blocks.iter().enumerate().any(|(j, o)| o.rect[3] <= b.rect[1] && counts(j));
-        let above = blocks.iter().any(|o| o.rect[1] >= b.rect[3]);
+        let above = blocks.iter().enumerate().any(|(j, o)| o.rect[1] >= b.rect[3] && !put.contains(&j));
         if !below || !above {
             out.insert(i);
         }
@@ -684,6 +689,29 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
         out.insert(i);
     }
     out
+}
+
+/// The paragraphs in `blocks` that a header, footer or Bates number put on `page` draws
+/// ([`MarkKind`]), by index.
+fn header_footer_blocks(doc: &Document, page: usize, blocks: &[super::TextBlock]) -> BTreeSet<usize> {
+    let marks: Vec<bool> = match page_dict(doc, page).and_then(|p| content_streams(doc, &p.dict)) {
+        Ok(streams) => streams
+            .iter()
+            .map(|s| {
+                crate::place::stream_tag(doc, &s.entry).is_some_and(|tag| [MarkKind::HeaderFooter, MarkKind::Bates].iter().any(|k| k.tag() == tag))
+            })
+            .collect(),
+        Err(_) => return BTreeSet::new(),
+    };
+    if !marks.contains(&true) {
+        return BTreeSet::new();
+    }
+    let Ok(lines) = super::text_lines(doc, page) else { return BTreeSet::new() };
+    let marked = |b: &super::TextBlock| {
+        !b.lines.is_empty()
+            && b.lines.iter().all(|i| lines.get(*i).is_some_and(|l| marks.get(l.stream) == Some(&true) && b.editor_text.contains(&l.text)))
+    };
+    blocks.iter().enumerate().filter(|(_, b)| marked(b)).map(|(i, _)| i).collect()
 }
 
 /// The paragraphs of `page` that are its furniture (a page number, a running header or footer),
