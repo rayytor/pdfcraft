@@ -57,13 +57,17 @@ fn paragraph(words: &[&str], top: f64, indent: f64) -> (String, f64) {
 /// A one-page document of three justified paragraphs, a blank row between them, and a page
 /// number at the foot.
 fn document(content: &str) -> Vec<u8> {
-    let objs = [
+    file(vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
-    ];
+    ])
+}
+
+/// The PDF file of the objects `objs`, numbered from 1; the first is the catalog.
+fn file(objs: Vec<String>) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -562,4 +566,97 @@ fn a_batch_that_joins_two_paragraphs_keeps_what_is_below() {
     let now = page.s.get(page.id).unwrap().text_blocks(0);
     assert_eq!(now.len(), blocks.len() - 1);
     assert!((now[0].rect[1] - now[1].rect[3] - gap).abs() < 0.2, "{} {gap}", now[0].rect[1] - now[1].rect[3]);
+}
+
+/// How wide the two weights of [`two_weights`] draw a letter more than Helvetica does, in
+/// thousandths of the size.
+const WIDER: [f64; 2] = [40.0, 0.0];
+
+/// A page of `content` with two weights of a variable font as InDesign writes them: both fonts,
+/// `F1` (the bold one) and `F2`, have the same `/BaseFont`, and only their widths differ. Code 9 is a tab.
+fn two_weights(content: &str) -> Vec<u8> {
+    let font = |wider: f64| {
+        let width = |c: u8| if c < 32 { 0.0 } else { pdfcraft_fonts::helvetica_width(&char::from(c).to_string(), 1000.0) + wider };
+        let widths: Vec<String> = (9..127).map(|c| format!("{:.0}", width(c))).collect();
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+MadeUpVariable /Encoding /WinAnsiEncoding /FirstChar 9 /LastChar 126 /Widths [{}] \
+             /ToUnicode 7 0 R >>",
+            widths.join(" ")
+        )
+    };
+    let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+               1 beginbfchar\n<09> <0009>\nendbfchar\n1 beginbfrange\n<20> <7E> <0020>\nendbfrange\nendcmap end end";
+    file(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        font(WIDER[0]),
+        font(WIDER[1]),
+        format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len()),
+    ])
+}
+
+/// Three items of an exercise from `top` down: a bold number and a tab, then the text in the
+/// regular weight, going on under itself in a second row, and an instruction over them.
+fn exercise(top: f64) -> String {
+    let mut s = format!("BT /F1 10 Tf 1 0 0 1 55 {top} Tm (c\t) Tj 1 0 0 1 72 {top} Tm (Listen again and match each item to a person.) Tj\n");
+    let rows = [
+        ["The first person usually wakes up very early on most days and", "takes the bus to school."],
+        ["The second person relaxes in the evening by watching films", "after school with friends."],
+        ["The third person sometimes does the chores or runs the", "errands in the afternoons."],
+    ];
+    for (i, [a, b]) in rows.iter().enumerate() {
+        let y = top - 16.0 - 30.0 * i as f64;
+        s.push_str(&format!(
+            "/F1 10 Tf 1 0 0 1 72 {y} Tm ({}\t) Tj /F2 10 Tf 1 0 0 1 89 {y} Tm ({a} ) Tj 1 0 0 1 89 {} Tm ({b} ) Tj\n",
+            i + 1,
+            y - 13.0
+        ));
+    }
+    s + "ET\n"
+}
+
+fn open_bytes(bytes: Vec<u8>) -> Page {
+    let mut s = Session::new();
+    let id = s.open("weights.pdf", None, Arc::new(bytes), None).unwrap();
+    Page { s, id }
+}
+
+/// Two weights of a variable font under one font name (Dokuman: an exercise of a school book)
+/// were taken for one font: an item was rewritten in the bold of its number.
+#[test]
+fn a_bold_number_does_not_make_the_text_after_it_bold() {
+    let mut page = open_bytes(two_weights(&exercise(700.0)));
+    let fonts = |page: &Page| {
+        let cos = &page.s.get(page.id).unwrap().editor.as_ref().unwrap().cos;
+        let mut out: Vec<(String, String)> = Vec::new();
+        for l in pdfcraft_edit::text_lines(cos, 0).unwrap() {
+            out.extend(l.text.split_whitespace().map(|w| (w.to_owned(), l.font.clone())));
+        }
+        out.sort();
+        out
+    };
+    let before = fonts(&page);
+    assert!(before.contains(&("2".into(), "F1".into())) && before.contains(&("second".into(), "F2".into())), "{before:?}");
+    wraps_cleanly(&mut page, [260.0, 640.0, 360.0, 690.0]);
+    assert_eq!(fonts(&page), before, "each word in its own font");
+}
+
+/// The second row of an item whose number stands before a tab is under its text: it was read as
+/// a paragraph of its own, so a rewrap left the item's last word alone on a row over it.
+#[test]
+fn a_numbered_item_goes_on_under_its_text() {
+    let page = open_bytes(two_weights(&exercise(700.0)));
+    let texts: Vec<String> =
+        page.s.get(page.id).unwrap().text_blocks(0).iter().map(|b| b.text.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(
+        texts,
+        [
+            "c Listen again and match each item to a person.",
+            "1 The first person usually wakes up very early on most days and takes the bus to school.",
+            "2 The second person relaxes in the evening by watching films after school with friends.",
+            "3 The third person sometimes does the chores or runs the errands in the afternoons.",
+        ]
+    );
 }

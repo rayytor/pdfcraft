@@ -196,6 +196,8 @@ pub struct TextLine {
     pub visual_order: bool,
     /// The Japanese or Hebrew fallback face the font subsets, when the line is in one (see [`same_font`]).
     face: Option<String>,
+    /// How wide its font draws the plain letters: tells two weights of one name apart (see [`same_font`]).
+    letters: fallback::LetterWidths,
     /// Its box along and across its baseline, `[along0, across0, along1, across1]` (see
     /// [`TextLine::frame_rect`]). Upright text has `rect`; turned text has its own box, which is
     /// narrower than `rect` turned into the same frame.

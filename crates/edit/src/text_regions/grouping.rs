@@ -433,7 +433,7 @@ fn invisible(line: &TextLine) -> bool {
 }
 
 fn same_style(a: &TextLine, b: &TextLine) -> bool {
-    same_font(a, b.font.as_bytes(), &b.base_font, b.face.as_deref())
+    same_font(a, b.font.as_bytes(), &b.base_font, b.face.as_deref(), &b.letters)
         // With no `/BaseFont` (or only a subset tag) there is no name to compare: the resource or
         // fallback face `same_font` matched is the whole identity, so keep the lines together.
         && (same_base_font(&a.base_font, &b.base_font)
@@ -698,6 +698,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
                 || hanging
+                || (block.rows.len() == 1 && under_the_text_after_a_tab(prev_row, row, lines))
                 || (block.rows.len() == 1 && indented_opening(pr, prev_row, frame, first, lines, tol));
             // Once a paragraph has two rows, its own leading is the measured baseline gap. A
             // blank line is about twice that, so a wider gap is the next paragraph (#2517). A
@@ -767,8 +768,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let spaced = step.or(own_leading).is_some_and(|lead| gap > lead * 1.15 + 0.5);
             let numbered = block.rows.len() <= 2 && block.text.split_whitespace().next().is_some_and(|w| opens_item(w) || opens_with_marker(w));
             let heading_above = disjoint && stronger && (spaced || numbered);
+            // An item standing further in (or out) than the item the block opens with is of another
+            // list: the first question under its instruction, the next question under an answer.
+            let block_edge = block.rows.first().and_then(|r| frame_row_rect(r, lines)).map_or(pr[0], |r| r[0]);
+            let other_list = (frame[0] - block_edge).abs() > 3.0
+                && opens_with_number_and_tab(row, lines)
+                && block.rows.first().is_some_and(|r| opens_with_number_and_tab(r, lines));
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
             !heading_above
+                && !other_list
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
@@ -893,6 +901,27 @@ fn page_number_by(text: &str, narrow: [f64; 4], wide: [f64; 4], size: f64) -> bo
 fn reflow_text(block: &TextBlock, lines: &[TextLine], limits: &[Option<f64>]) -> (String, Vec<Option<usize>>) {
     let reflow = reflow_rows(block, lines, limits);
     (reflow.text, reflow.origin)
+}
+
+/// Whether `row` opens with an item's number or letter and a tab ("2⇥This person", "A⇥is / can").
+fn opens_with_number_and_tab(row: &[usize], lines: &[TextLine]) -> bool {
+    let text: String = row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.as_str()).collect();
+    let Some((head, _)) = text.split_once('\t') else { return false };
+    let head = head.trim().trim_end_matches(['.', ')']);
+    let count = head.chars().count();
+    (1..=3).contains(&count) && head.chars().all(|c| c.is_ascii_digit()) || count == 1 && head.chars().all(char::is_alphabetic)
+}
+
+/// Whether `row` starts right under the text after the number and tab the row `above` opens with
+/// ("2⇥This person relaxes by" over "after school."): that item goes on in it. A row that opens
+/// with a number or letter and a tab itself (an answer under its question) is an item of its own.
+fn under_the_text_after_a_tab(above: &[usize], row: &[usize], lines: &[TextLine]) -> bool {
+    let word = |row: &[usize], n: usize| {
+        row.iter().filter_map(|i| lines.get(*i)).filter(|l| l.upright()).flat_map(|l| l.ink.iter()).nth(n).map(|word| word[0])
+    };
+    opens_with_number_and_tab(above, lines)
+        && !opens_with_number_and_tab(row, lines)
+        && word(above, 1).zip(word(row, 0)).is_some_and(|(text, first)| (text - first).abs() < 1.0)
 }
 
 /// How far in the rows a wrap began start when the source drew them with a tab to a hanging

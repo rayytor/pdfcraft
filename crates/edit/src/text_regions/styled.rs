@@ -1,5 +1,6 @@
 use super::super::TextScript;
 use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_script, rule_ops, rules_with};
+use super::super::fallback::{letter_widths, other_weight};
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
@@ -79,6 +80,7 @@ impl FontResolver<'_> {
         if let Some((name, _)) = self.metrics.iter().find(|(_, metrics)| {
             pdfcraft_fonts::embedding::face_key(&metrics.base_font) == pdfcraft_fonts::embedding::face_key(&source.base_font)
                 && source_encodes(metrics, text)
+                && !other_weight(&letter_widths(metrics), &source.letters)
         }) {
             return Ok(Some(name.clone()));
         }

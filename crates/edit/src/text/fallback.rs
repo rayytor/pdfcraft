@@ -152,9 +152,12 @@ fn fonts_shown(doc: &Document, page: &Dict, resources: &Dict) -> Option<std::col
 /// Whether a run shown in `font` (a resource name), with `/BaseFont` `base_font` and the Japanese
 /// or Hebrew fallback face it subsets, if any, continues `line`: the same font resource, another
 /// resource for the same font (a writer may split one font into several subsets, #3661), or
-/// another subset of the same face.
-pub(crate) fn same_font(line: &TextLine, font: &[u8], base_font: &str, face: Option<&str>) -> bool {
-    line.font.as_bytes() == font || same_base_font(&line.base_font, base_font) || (line.face.is_some() && line.face.as_deref() == face)
+/// another subset of the same face. Two fonts of one name whose `letters` are not as wide are two
+/// weights of it (see [`other_weight`]), not one font.
+pub(crate) fn same_font(line: &TextLine, font: &[u8], base_font: &str, face: Option<&str>, letters: &LetterWidths) -> bool {
+    line.font.as_bytes() == font
+        || (same_base_font(&line.base_font, base_font) && !other_weight(&line.letters, letters))
+        || (line.face.is_some() && line.face.as_deref() == face)
 }
 
 /// Whether a run painted with `ts` continues `line` as it is painted: a line is rewritten in the
@@ -173,6 +176,33 @@ pub(super) fn same_paint(line: &TextLine, ts: &Ts) -> bool {
     let stroked = matches!((a.render_mode, ts.render_mode), (1 | 2, 1 | 2));
     let outline = a.stroke == ts.stroke && a.line_width == ts.line_width && a.dash == ts.dash && a.line_cap == ts.line_cap;
     same_mode && (!stroked || outline)
+}
+
+/// The characters two fonts of one name are compared by.
+const PLAIN_LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/// The widths (thousandths of the size) of the [`PLAIN_LETTERS`] a font shows, 0 for the others.
+pub(crate) type LetterWidths = std::sync::Arc<[u16]>;
+
+pub(crate) fn letter_widths(metrics: &Metrics) -> LetterWidths {
+    PLAIN_LETTERS
+        .chars()
+        .map(|c| {
+            let code = metrics.encode(c.encode_utf8(&mut [0; 4])).and_then(|bytes| metrics.codes(&bytes).first().map(|(code, _)| *code));
+            let width = code.map_or(0.0, |code| metrics.width(code) * 1000.0);
+            if width.is_finite() { width.round().clamp(0.0, f64::from(u16::MAX)) as u16 } else { 0 }
+        })
+        .collect()
+}
+
+/// Whether two fonts of the same name are two weights (or widths) of it: most of the letters both
+/// show are not equally wide. A variable font's weights are all written with one `/BaseFont`, and
+/// nothing else in the file tells them apart (InDesign: `Acumin Variable Concept`), while two
+/// subsets of one face give a letter the same width.
+pub(crate) fn other_weight(a: &LetterWidths, b: &LetterWidths) -> bool {
+    let common = || a.iter().zip(b.iter()).filter(|(a, b)| **a > 0 && **b > 0);
+    let differ = common().filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    differ * 2 > common().count()
 }
 
 /// Whether two `/BaseFont` names name the same font: a subset's six-letter tag and `+` prefix do
