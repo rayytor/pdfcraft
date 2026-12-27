@@ -5686,3 +5686,68 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+/// A link to a named destination goes to the page and the place the document has under that name:
+/// in the name tree, in the catalog's `/Dests`, by a `/Dest` or a GoTo action.
+#[test]
+fn links_to_named_destinations_know_their_page_and_place() {
+    use crate::links::{self, LinkAction, LinkZoom};
+    let mut doc = Document::new_empty();
+    let pages = [0, 1, 2].map(|_| doc.add(Object::Dict(Dict::new())));
+    let array = |page: ObjRef, rest: &[Object]| Object::Array([&[Object::Ref(page)], rest].concat());
+    let name = |n: &str| Object::name(n);
+    let string = |s: &str| Object::String(PdfString { bytes: s.into(), hex: false });
+    let dict = |entries: &[(&str, Object)]| {
+        let mut d = Dict::new();
+        for (k, v) in entries {
+            d.set(k.as_bytes().to_vec(), v.clone());
+        }
+        Object::Dict(d)
+    };
+    // The tree: a leaf under /Kids, one entry a dictionary with /D.
+    let leaf = doc.add(dict(&[(
+        "Names",
+        Object::Array(vec![
+            string("section.2"),
+            array(pages[1], &[name("XYZ"), Object::Real(72.0), Object::Real(500.5), Object::Null]),
+            string("section.3"),
+            dict(&[("D", array(pages[2], &[name("FitH"), Object::Int(300)]))]),
+        ]),
+    )]));
+    let tree = dict(&[("Kids", Object::Array(vec![Object::Ref(leaf)]))]);
+    let old = dict(&[("Old", array(pages[2], &[name("Fit")]))]);
+    let go_to = |dest: Object| ("A", dict(&[("S", name("GoTo")), ("D", dest)]));
+    let link = |to: (&str, Object)| {
+        let rect = Object::Array([10, 10, 60, 30].map(Object::Int).to_vec());
+        dict(&[("Subtype", name("Link")), ("Rect", rect), to])
+    };
+    let annots = vec![
+        link(("Dest", string("section.2"))),
+        link(go_to(string("section.3"))),
+        link(("Dest", name("Old"))),
+        link(go_to(array(pages[1], &[name("FitR"), Object::Int(1), Object::Int(2), Object::Int(3), Object::Int(4)]))),
+        link(("Dest", string("nowhere"))),
+    ];
+    let count = annots.len();
+    let tree_root = doc.add(Object::Null);
+    for (i, page) in pages.iter().enumerate() {
+        let mut d = dict(&[("Type", name("Page")), ("Parent", Object::Ref(tree_root))]).as_dict().cloned().unwrap();
+        if i == 0 {
+            d.set(b"Annots".to_vec(), Object::Array(annots.clone()));
+        }
+        doc.set(*page, Object::Dict(d));
+    }
+    doc.set(tree_root, dict(&[("Type", name("Pages")), ("Kids", Object::Array(pages.map(Object::Ref).to_vec())), ("Count", Object::Int(3))]));
+    let root = dict(&[("Type", name("Catalog")), ("Pages", Object::Ref(tree_root)), ("Names", dict(&[("Dests", tree)])), ("Dests", old)]);
+    let root = doc.add(root);
+    doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(root));
+
+    let found = links::list(&doc);
+    assert_eq!(found.len(), count);
+    let page = |page, zoom| LinkAction::Page { page, zoom };
+    assert_eq!((&found[0].action, found[0].place), (&page(1, LinkZoom::Inherit), [Some(72.0), Some(500.5)]));
+    assert_eq!((&found[1].action, found[1].place), (&page(2, LinkZoom::FitWidth), [None, Some(300.0)]));
+    assert_eq!((&found[2].action, found[2].place), (&page(2, LinkZoom::FitPage), [None, None]));
+    assert_eq!((&found[3].action, found[3].place), (&page(1, LinkZoom::FitPage), [Some(1.0), Some(4.0)]));
+    assert_eq!((&found[4].action, found[4].place), (&LinkAction::Other("named destination".into()), [None, None]));
+}

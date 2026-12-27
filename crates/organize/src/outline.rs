@@ -282,6 +282,25 @@ pub(crate) fn resolve_dest(doc: &Document, dest: &Object) -> Option<Vec<Object>>
     explicit_dest(doc, &mut targets, dest, 0)
 }
 
+/// Where a document's destinations lead, for looking up many of them: its pages, and its named
+/// destinations (read once, when the first is asked for).
+pub struct Destinations(Targets);
+
+impl Destinations {
+    pub fn new(doc: &Document) -> Self {
+        Self(Targets::new(doc))
+    }
+
+    /// The page (0-based) that `dest` goes to and its explicit destination array (`[page /XYZ …]`).
+    /// `dest` is such an array, a dictionary whose `/D` is one, or a named destination (a name or
+    /// string, ISO 32000-2 §12.3.2.4), looked up in the `/Names /Dests` tree and then the
+    /// catalog's `/Dests`. `None` when it leads to no page of this document.
+    pub fn find(&mut self, doc: &Document, dest: &Object) -> Option<(usize, Vec<Object>)> {
+        let dest = explicit_dest(doc, &mut self.0, dest, 0)?;
+        Some((page_of_explicit(&self.0, &dest)?, dest))
+    }
+}
+
 /// The page index an explicit destination array names.
 fn page_of_explicit(targets: &Targets, dest: &[Object]) -> Option<usize> {
     match dest.first()? {

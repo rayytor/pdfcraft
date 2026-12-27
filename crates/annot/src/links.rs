@@ -2,19 +2,21 @@
 //! Properties (appearance and a go-to-page or open-a-web-page action).
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+use pdfcraft_organize::Destinations;
 
 use crate::{AnnotError, annots, page_ref, page_refs, set_annots};
 
 /// Where a link goes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkAction {
-    /// A page of this document (0-based), shown at `zoom`.
+    /// A page of this document (0-based), shown at `zoom`: given outright or by a name the
+    /// document has for a place in it.
     Page {
         page: usize,
         zoom: LinkZoom,
     },
     Uri(String),
-    /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
+    /// Something PdfCraft doesn't edit yet (JavaScript, a name that leads nowhere…): kept as is.
     Other(String),
 }
 
@@ -139,7 +141,23 @@ pub struct LinkItem {
     pub obj: Option<ObjRef>,
     pub rect: [f64; 4],
     pub action: LinkAction,
+    /// For a link to a page, the place on it that it goes to, `[left, top]` in the page's user
+    /// space: what its destination says, `None` where it says nothing (ISO 32000-2 §12.3.2.2).
+    pub place: [Option<f64>; 2],
     pub style: LinkStyle,
+}
+
+/// The left and top edges the explicit destination array `dest` asks to be shown.
+fn place_of_dest(doc: &Document, dest: &[Object]) -> [Option<f64>; 2] {
+    let number = |at: usize| dest.get(at).and_then(|n| doc.resolve(n).as_f64()).filter(|v| v.is_finite());
+    let kind = dest.get(1).map(|k| doc.resolve(k));
+    match kind.as_deref().and_then(Object::as_name) {
+        Some(b"XYZ") => [number(2), number(3)],
+        Some(b"FitH" | b"FitBH") => [None, number(2)],
+        Some(b"FitV" | b"FitBV") => [number(2), None],
+        Some(b"FitR") => [number(2), number(5)],
+        _ => [None, None],
+    }
 }
 
 /// Bytes of web-address text one listing keeps, counted after conversion to UTF-8; past it a link
@@ -150,21 +168,17 @@ fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect())).unwrap_or_default()
 }
 
-fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> LinkAction {
-    let page_view = |dest: &Object| -> Option<LinkAction> {
-        let a = doc.resolve(dest);
-        let a = a.as_array()?;
-        let page = match a.first()? {
-            Object::Ref(r) => pages.iter().position(|p| p == r),
-            Object::Int(i) => usize::try_from(*i).ok(),
-            _ => None,
-        }?;
-        Some(LinkAction::Page { page, zoom: LinkZoom::of_dest(doc, a) })
+/// Where link `d` goes, and the place on the page for a link to one.
+fn action_of(doc: &Document, d: &Dict, dests: &mut Destinations, uri_budget: &mut usize) -> (LinkAction, [Option<f64>; 2]) {
+    let mut page_view = |dest: &Object| match dests.find(doc, dest) {
+        Some((page, dest)) => (LinkAction::Page { page, zoom: LinkZoom::of_dest(doc, &dest) }, place_of_dest(doc, &dest)),
+        None => (LinkAction::Other("named destination".into()), [None; 2]),
     };
     if let Some(dest) = d.get(b"Dest") {
-        return page_view(dest).unwrap_or_else(|| LinkAction::Other("named destination".into()));
+        return page_view(dest);
     }
-    let Some(a) = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { return LinkAction::Other("no action".into()) };
+    let other = |what: String| (LinkAction::Other(what), [None; 2]);
+    let Some(a) = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { return other("no action".into()) };
     match a.name(b"S") {
         Some(b"URI") => {
             let uri = a.get(b"URI").map(|u| doc.resolve(u));
@@ -175,14 +189,14 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
             match text.and_then(|t| Some((uri_budget.checked_sub(t.len())?, t))) {
                 Some((left, text)) => {
                     *uri_budget = left;
-                    LinkAction::Uri(text.into_owned())
+                    (LinkAction::Uri(text.into_owned()), [None; 2])
                 }
-                None => LinkAction::Other("web address too long".into()),
+                None => other("web address too long".into()),
             }
         }
-        Some(b"GoTo") => a.get(b"D").and_then(page_view).unwrap_or_else(|| LinkAction::Other("named destination".into())),
-        Some(s) => LinkAction::Other(String::from_utf8_lossy(s).into_owned()),
-        None => LinkAction::Other("no action".into()),
+        Some(b"GoTo") => page_view(a.get(b"D").unwrap_or(&Object::Null)),
+        Some(s) => other(String::from_utf8_lossy(s).into_owned()),
+        None => other("no action".into()),
     }
 }
 
@@ -215,6 +229,7 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut uri_budget = MAX_URI_BYTES;
+    let mut dests = Destinations::new(doc);
     for (pi, p) in pages.iter().enumerate() {
         for (k, a) in annots(doc, *p).iter().enumerate() {
             // One annotation object listed under several entries or pages is one link.
@@ -231,12 +246,14 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
             if r.len() != 4 {
                 continue;
             }
+            let (action, place) = action_of(doc, &d, &mut dests, &mut uri_budget);
             out.push(LinkItem {
                 page: pi,
                 index: k,
                 obj: a.as_ref(),
                 rect: [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])],
-                action: action_of(doc, &d, &pages, &mut uri_budget),
+                action,
+                place,
                 style: style_of(doc, &d),
             });
         }
@@ -279,7 +296,8 @@ fn uri_bytes(u: &str) -> Vec<u8> {
     out
 }
 
-/// The explicit destination array link `d` goes to now: its `/Dest`, or a GoTo action's `/D`.
+/// The explicit destination array link `d` goes to now: its `/Dest`, or a GoTo action's `/D`,
+/// and what the document has under its name when it is one.
 fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
     let dest = match d.get(b"Dest") {
         Some(dest) => doc.resolve(dest),
@@ -289,7 +307,7 @@ fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
             doc.resolve(go_to.get(b"D")?)
         }
     };
-    dest.as_array().cloned()
+    dest.as_array().cloned().or_else(|| Destinations::new(doc).find(doc, &dest).map(|(_, dest)| dest))
 }
 
 fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), AnnotError> {
