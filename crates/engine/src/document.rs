@@ -14,6 +14,9 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// A document's links, and what it read as when they were listed (`None` for one that can't be edited).
+pub(crate) type LinkList = Option<(pdfcraft_cos::ReadState, Vec<pdfcraft_annot::links::LinkItem>)>;
+
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -40,7 +43,7 @@ pub struct Document {
     /// Interactive form fields of the current state (empty without a form).
     pub form: Arc<Vec<pdfcraft_forms::Field>>,
     pub(crate) marker_scan: OnceLock<pdfcraft_edit::MarkerScan>,
-    pub(crate) links: OnceLock<Vec<pdfcraft_annot::links::LinkItem>>,
+    pub(crate) links: OnceLock<LinkList>,
     /// Signature fields, validated against the session's trust store (Signatures panel).
     pub signatures: Arc<Vec<SignatureInfo>>,
     pub(crate) trust: Arc<TrustStore>,
@@ -814,16 +817,38 @@ impl Document {
 
     /// Link annotations, for Edit a PDF ▸ Link.
     pub fn links(&self) -> &[pdfcraft_annot::links::LinkItem] {
-        self.links.get_or_init(|| {
-            self.editor
-                .as_ref()
-                .map(|e| {
-                    #[cfg(test)]
-                    record_link_scan();
-                    pdfcraft_annot::links::list(&e.cos)
+        let listed = self.links.get_or_init(|| {
+            let e = self.editor.as_ref()?;
+            #[cfg(test)]
+            record_link_scan();
+            Some((e.cos.read_state(), pdfcraft_annot::links::list(&e.cos)))
+        });
+        listed.as_ref().map_or(&[], |(_, links)| links)
+    }
+
+    /// Drops the list of links when an edit of page content changed one: links go with the words
+    /// it moves (`pdfcraft_edit::text::links_follow_text`).
+    pub(crate) fn refresh_moved_links(&mut self) {
+        let (Some(Some((state, links))), Some(e)) = (self.links.get(), self.editor.as_ref()) else { return };
+        let is_link = |o: &pdfcraft_cos::Object| e.cos.resolve(o).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Link"));
+        let still = |r: &pdfcraft_cos::ObjRef| match &*e.cos.get(*r) {
+            pdfcraft_cos::Object::Dict(d) if d.name(b"Type") == Some(b"Page") => {
+                let page = pdfcraft_annot::page_refs(&e.cos).ok().and_then(|pages| pages.iter().position(|p| p == r));
+                let annots = d.get(b"Annots").map(|a| e.cos.resolve(a));
+                let entries = annots.as_deref().and_then(|a| a.as_array()).map_or(&[][..], |a| a);
+                let now = entries.iter().enumerate().filter(|(_, a)| is_link(a)).map(|(i, a)| (i, a.as_ref()));
+                // One in the page itself has no object of its own to have changed.
+                page.is_some_and(|page| {
+                    links.iter().filter(|l| l.page == page).map(|l| (l.index, l.obj)).eq(now.clone()) && now.clone().all(|(_, obj)| obj.is_some())
                 })
-                .unwrap_or_default()
-        })
+            }
+            // Perhaps a page's list of annotations.
+            pdfcraft_cos::Object::Array(_) => false,
+            o => !is_link(o) && links.iter().all(|l| l.obj != Some(*r)),
+        };
+        if !state.changed_in(&e.cos).is_some_and(|changed| changed.iter().all(still)) {
+            self.links = OnceLock::new();
+        }
     }
 
     /// Changes to content and document information are allowed.

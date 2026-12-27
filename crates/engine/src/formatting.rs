@@ -134,13 +134,25 @@ fn reads(block: &TextBlock, text: &str) -> bool {
 }
 
 /// What `edit` makes of the document `base`: written into it by `write`, or made of the page the
-/// formatting changes `rework` goes on from began with.
+/// formatting changes `rework` goes on from began with. Links go with the words they lie over.
 pub(crate) fn written(
     rework: &mut Option<Rework>,
     base: Document,
     edit: &Edit,
     mut write: impl FnMut(&mut Document, &Edit) -> Result<(), EditError>,
 ) -> Result<Document, EditError> {
+    let mut write = |doc: &mut Document, edit: &Edit| {
+        let before = moves_text(edit).then(|| doc.clone());
+        write(doc, edit)?;
+        if let Some(before) = before {
+            // A page whose text can't be read keeps its links where they are.
+            let mut linked = doc.clone();
+            if let Ok(Ok(true)) = guard(|| pdfcraft_edit::text::links_follow_text(&before, &mut linked)) {
+                *doc = linked;
+            }
+        }
+        Ok(())
+    };
     if let Some(made) = rework.as_mut().and_then(|r| r.made(&mut write)) {
         return Ok(made);
     }
@@ -150,6 +162,33 @@ pub(crate) fn written(
         rework.begin_anew(base, edit);
     }
     Ok(next)
+}
+
+/// Whether `edit` sets text of a page anew or moves it, so that the links over it go along.
+fn moves_text(edit: &Edit) -> bool {
+    match edit {
+        Edit::EditTextLine { .. }
+        | Edit::EditTextBlock { .. }
+        | Edit::CreateTextBlock { .. }
+        | Edit::JoinTextBlocks { .. }
+        | Edit::SplitTextBlock { .. }
+        | Edit::RemoveKerning { .. }
+        | Edit::WrapText { .. }
+        | Edit::StraightenText { .. }
+        | Edit::PullFromNextPage { .. }
+        | Edit::PullFromNextPageUntil { .. }
+        | Edit::PushToNextPage { .. }
+        | Edit::PushToNextPageFrom { .. }
+        | Edit::PushToNextPageAuto { .. }
+        | Edit::PushToNextPageAutoFrom { .. }
+        | Edit::SetPageMargins { .. }
+        | Edit::EditPageImage { .. }
+        | Edit::MoveObjects { .. }
+        | Edit::DeleteObjects { .. }
+        | Edit::PasteObjects { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(moves_text),
+        _ => false,
+    }
 }
 
 impl Rework {

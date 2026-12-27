@@ -60,6 +60,8 @@ pub use join::rewrite_joined;
 mod laid_out;
 pub use laid_out::page_is_laid_out;
 mod lines;
+mod links;
+pub use links::links_follow_text;
 mod painted;
 pub(crate) use painted::{PagePaint, page_paint};
 pub use painted::{content_bounds, drop_outside, group_parts, page_is_blank};

@@ -672,13 +672,13 @@ impl Session {
     }
 
     /// Rebuild working bytes, display bytes and renderer after a content-only edit: page
-    /// content streams, resources and added content/marks. The page tree, annotations, form
-    /// fields, links, outline and fonts are unchanged, so the full re-inspection (seconds on
+    /// content streams, resources and added content/marks, and the links that go with moved text.
+    /// The page tree, other annotations, form fields, outline and fonts are unchanged, so the full re-inspection (seconds on
     /// very large files) is skipped. `edit` selects which derived lists are re-read (`None`,
     /// from undo/redo, re-reads both: always correct, rarely paid). The cached display
-    /// appearances are kept: content edits leave every annotation dictionary alone.
+    /// appearances are kept: content edits leave every annotation dictionary but links' alone.
     fn refresh_content(doc: &mut Document, edit: Option<&Edit>) -> Result<(), EditError> {
-        // A content edit (or its undo) leaves every annotation and form field as it was, so when
+        // A content edit (or its undo) leaves every comment and form field as it was, so when
         // they needed no display copy before it, they need none after: the working file is shown
         // as it is, without going through every page's comments and every field again (tens of
         // milliseconds per typed letter on a long document). Signatures and XFA forms (whose data
@@ -737,6 +737,12 @@ impl Session {
         if touches_added || touches_marks {
             doc.marker_scan = OnceLock::new();
         }
+        // A link that went with its words changes the numbers of the comments after it.
+        if !crate::comments::still_listed(&editor.cos, &doc.info.annotations) {
+            doc.info.annotations = comment_list(&editor.cos);
+        }
+        doc.refresh_moved_links();
+        let Some(editor) = doc.editor.as_mut() else { return };
         doc.info.file_size = bytes.len();
         let mut signatures = if doc.signatures.is_empty() { Vec::new() } else { signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache) };
         doc.display = if plain { bytes.clone() } else { display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions) };

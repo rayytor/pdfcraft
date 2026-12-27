@@ -331,6 +331,29 @@ impl ReadState {
                     }
             })
     }
+
+    /// The objects that read otherwise in `doc` than in this state, by number: changed, added or
+    /// taken off since, or changed back. `None` when `doc` is not of the same source.
+    pub fn changed_in(&self, doc: &Document) -> Option<Vec<ObjRef>> {
+        if self.source != doc.source_identity() {
+            return None;
+        }
+        let same = |a: &Slot, b: &Slot| match (a, b) {
+            (Slot::Set(g, o), Slot::Set(h, p)) => g == h && Arc::ptr_eq(o, p),
+            (Slot::RepairedSet(g, a, o), Slot::RepairedSet(h, b, p)) => g == h && a == b && Arc::ptr_eq(o, p),
+            (Slot::Freed(g), Slot::Freed(h)) => g == h,
+            _ => false,
+        };
+        let reference = |num: u32, slot: &Slot| {
+            let (Slot::Set(g, _) | Slot::RepairedSet(g, ..) | Slot::Freed(g)) = slot;
+            ObjRef::new(num, *g)
+        };
+        let now = doc.overlay.iter().filter(|(num, slot)| self.overlay.get(num).is_none_or(|was| !same(was, slot)));
+        let back = self.overlay.iter().filter(|(num, _)| !doc.overlay.contains_key(num));
+        let mut changed: Vec<ObjRef> = now.chain(back).map(|(num, slot)| reference(*num, slot)).collect();
+        changed.sort_unstable();
+        Some(changed)
+    }
 }
 
 impl std::fmt::Debug for ReadState {

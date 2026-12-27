@@ -1,5 +1,26 @@
 //! The comment list and its summary.
 
+/// Whether every comment of `list` is still at its place in its page's `/Annots`.
+pub(crate) fn still_listed(doc: &pdfcraft_cos::Document, list: &[pdfcraft_render::Annotation]) -> bool {
+    if list.is_empty() {
+        return true;
+    }
+    let Ok(pages) = pdfcraft_annot::page_refs(doc) else { return false };
+    let mut read: Option<(usize, Option<std::sync::Arc<pdfcraft_cos::Object>>)> = None;
+    list.iter().all(|comment| {
+        if read.as_ref().is_none_or(|(page, _)| *page != comment.page) {
+            let page = pages.get(comment.page).map(|p| doc.get(*p));
+            let entries = page.as_ref().and_then(|p| p.as_dict()).and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a));
+            read = Some((comment.page, entries));
+        }
+        let entry = read.as_ref().and_then(|(_, entries)| entries.as_ref()?.as_array()?.get(comment.index).map(|a| doc.resolve(a)));
+        entry.as_ref().and_then(|a| a.as_dict()).is_some_and(|d| {
+            d.name(b"Subtype") == Some(comment.subtype.as_bytes())
+                && d.get(b"NM").map(|n| doc.resolve(n)).and_then(|n| n.as_string().map(|s| s.to_text())) == comment.name
+        })
+    })
+}
+
 /// The comment list, read from the object graph (as `inspect` lists comments).
 pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render::Annotation> {
     let mut list: Vec<pdfcraft_render::Annotation> = pdfcraft_annot::summaries(doc)

@@ -213,6 +213,8 @@ mod flow_text_tests;
 #[cfg(test)]
 mod formatting_tests;
 #[cfg(test)]
+mod links_follow_tests;
+#[cfg(test)]
 mod margins_tests;
 #[cfg(test)]
 mod tests;
