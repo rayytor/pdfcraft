@@ -648,8 +648,17 @@ fn interleave_pages(
     Ok(())
 }
 
-/// [`Edit::ResizePages`]: the boxes, the content and the comments, then the added items.
+/// [`Edit::ResizePages`]: the boxes, the content and the comments, then the added items. Those
+/// wholly in the part a crop cut off go first, or the new size could show them again.
 fn resize_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], width: f64, height: f64, scale_content: bool) -> Result<(), EditError> {
+    let boxes = pdfcraft_organize::page_boxes(doc)?;
+    for &page in pages.iter().collect::<std::collections::BTreeSet<_>>() {
+        if boxes.get(page).is_some_and(|[media, crop, ..]| media != crop)
+            && let Some(view) = pdfcraft_model::page(doc, page).map(|p| p.view_matrix(doc))
+        {
+            pdfcraft_edit::refit_added(doc, page, view, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], true)?;
+        }
+    }
     let before: Vec<_> = pdfcraft_model::pages(doc).iter().map(|p| p.view_matrix(doc)).collect();
     for (page, map) in pdfcraft_organize::resize_pages(doc, pages, width, height, scale_content)? {
         if let Some(view) = before.get(page) {

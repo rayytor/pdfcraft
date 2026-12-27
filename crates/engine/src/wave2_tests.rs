@@ -447,6 +447,45 @@ fn resizing_scales_the_content_the_comments_and_the_added_items() {
 }
 
 #[test]
+fn what_a_crop_cut_off_stays_cut_off_when_the_page_is_resized() {
+    // The picture covers the whole page, of which a 100 × 200 part shows; a comment lies beside it.
+    let file = || {
+        pdf(
+            &["q 300 0 0 300 0 0 cm /Im0 Do Q"],
+            "/CropBox [100 100 200 300] /Annots [<< /Type /Annot /Subtype /Square /Rect [60 150 90 200] >> << /Type /Annot /Subtype /Square /Rect [120 150 150 200] >>]",
+        )
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("r.pdf", None, file(), None).unwrap();
+    s.apply(id, Edit::AddShape { page: 0, shape: square([-40.0, 20.0, -10.0, 60.0], [0.0, 0.0, 1.0]) }).unwrap();
+    s.apply(id, Edit::AddShape { page: 0, shape: square([10.0, 20.0, 40.0, 60.0], [0.0, 0.0, 1.0]) }).unwrap();
+    let comments = |s: &Session, id| s.get(id).unwrap().info.annotations.len();
+    assert_eq!(comments(&s, id), 2);
+    // Scaled by two and centred: free room of 100 to the left and to the right.
+    s.apply(id, Edit::ResizePages { pages: vec![0], width: 400.0, height: 400.0, scale_content: true }).unwrap();
+    let again = reopened(&mut s, id);
+    for id in [id, again] {
+        assert_colour(&s, id, 0, (200, 350), RED);
+        assert_colour(&s, id, 0, (150, 80), BLUE);
+        assert_colour(&s, id, 0, (50, 350), WHITE);
+        assert_colour(&s, id, 0, (350, 80), WHITE);
+        assert_colour(&s, id, 0, (50, 80), WHITE);
+        assert_eq!(shapes(&s, id, 0).len(), 1, "the shape in the part cut off went");
+        assert_eq!(comments(&s, id), 1, "and so did the comment there");
+    }
+    s.undo(id).unwrap();
+    assert_eq!((shapes(&s, id, 0).len(), comments(&s, id)), (2, 2));
+    assert_eq!(s.get(id).unwrap().info.pages[0].width, 100.0);
+
+    // Not scaled: the part that shows is at the lower left.
+    s.apply(id, Edit::ResizePages { pages: vec![0], width: 400.0, height: 400.0, scale_content: false }).unwrap();
+    assert_colour(&s, id, 0, (50, 150), RED);
+    assert_colour(&s, id, 0, (25, 40), BLUE);
+    assert_colour(&s, id, 0, (150, 150), WHITE);
+    assert_colour(&s, id, 0, (50, 250), WHITE);
+}
+
+#[test]
 fn a_page_splits_into_its_parts_in_reading_order() {
     let content = "BT /F1 12 Tf 20 250 Td (top left) Tj 150 0 Td (top right) Tj -150 -200 Td (low left) Tj 150 0 Td (low right) Tj ET";
     for rotate in [0, 90] {

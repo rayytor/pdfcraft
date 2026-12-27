@@ -321,8 +321,13 @@ fn transform_page_annots(
 /// When `scale_content` is `true`, computes a uniform aspect-preserving scale and centering
 /// translation from each page's previous visible box to `[0, 0, width, height]`, wraps its
 /// content stream in `q s 0 0 s tx ty cm ... Q`, and scales annotation coordinates proportionally.
+///
+/// What is resized is the page as it is seen. On a cropped page (visible box smaller than the media
+/// box) the content is clipped to that box and comments wholly outside it go, so what was cut off
+/// stays cut off; without `scale_content` the visible box moves to the new page's lower left corner.
+///
 /// Added items are left to the caller, with what is returned: each page resized, and the matrix
-/// its user space went through (the identity without `scale_content`).
+/// its user space went through (the identity on an uncropped page without `scale_content`).
 pub fn resize_pages(
     doc: &mut Document,
     pages: &[usize],
@@ -353,17 +358,27 @@ pub fn resize_pages(
             d.remove(b"TrimBox");
             d.remove(b"ArtBox");
         })?;
-        if scale_content {
-            let s = (width / ow).min(height / oh);
-            let tx = (width - ow * s) / 2.0 - old_visible[0] * s;
-            let ty = (height - oh * s) / 2.0 - old_visible[1] * s;
-            let prefix = format!("q\n{} 0 0 {} {} {} cm\n", pdf_num(s), pdf_num(s), pdf_num(tx), pdf_num(ty));
-            wrap_page_contents(doc, page, prefix.as_bytes(), b"\nQ\n")?;
-            transform_page_annots(doc, page, s, s, tx, ty, None)?;
-            maps.push((i, [s, 0.0, 0.0, s, tx, ty]));
-        } else {
+        let cropped = old_visible != boxes[i][0];
+        if !(scale_content || cropped) {
             maps.push((i, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+            continue;
         }
+        let (s, left, bottom) = if scale_content {
+            let s = (width / ow).min(height / oh);
+            (s, (width - ow * s) / 2.0, (height - oh * s) / 2.0)
+        } else {
+            (1.0, 0.0, 0.0)
+        };
+        let (tx, ty) = (left - old_visible[0] * s, bottom - old_visible[1] * s);
+        let mut prefix = format!("q\n{} 0 0 {} {} {} cm\n", pdf_num(s), pdf_num(s), pdf_num(tx), pdf_num(ty));
+        let mut seen = None;
+        if cropped {
+            prefix.push_str(&format!("{} {} {} {} re W n\n", pdf_num(old_visible[0]), pdf_num(old_visible[1]), pdf_num(ow), pdf_num(oh)));
+            seen = Some([left, bottom, left + ow * s, bottom + oh * s]);
+        }
+        wrap_page_contents(doc, page, prefix.as_bytes(), b"\nQ\n")?;
+        transform_page_annots(doc, page, s, s, tx, ty, seen)?;
+        maps.push((i, [s, 0.0, 0.0, s, tx, ty]));
     }
     // If an ancestor `/Pages` node still supplies an inherited CropBox, pin CropBox explicitly.
     let after = walk(doc)?;
