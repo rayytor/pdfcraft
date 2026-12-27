@@ -220,7 +220,11 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     // under it, and what lies less than that under such things in turn. A paste of more than a
     // page pushes what was under it further down than one page's height, in one piece, and
     // that is still the page's text to move on; something drawn alone far off the page is not.
-    let floor = {
+    // On a page that keeps margins all of it is: the page was written here, and line ends typed
+    // before its first letter put that letter any number of page heights down.
+    let floor = if super::page_margins(doc, page).is_some() {
+        f64::NEG_INFINITY
+    } else {
         let mut tops: Vec<[f64; 4]> = rects.iter().enumerate().filter(|(i, _)| !fixed.contains(i)).map(|(_, r)| *r).collect();
         tops.extend(images.iter().filter_map(|(_, image)| image.visible_rect));
         tops.extend(paths.iter().filter(|p| p.painted && !p.rule).map(|p| p.rect));
@@ -601,6 +605,20 @@ fn split_first_band(doc: &Document, page: usize, here: &Body, band: &[usize], li
     Ok((fit >= MIN_ROWS).then_some((para, fit)))
 }
 
+/// Whether the first band of `page`, which goes under `limit` and can't be split there, moves on to
+/// the next page whole: on a page that keeps margins, when it starts so far under the top margin
+/// that it has more room there. Line ends typed before the first letter of a new document put that
+/// letter there, under the foot of the page, where nothing shows it.
+fn first_band_moves(doc: &Document, page: usize, here: &Body, band: &[usize], limit: f64) -> bool {
+    let Some([top, ..]) = super::page_margins(doc, page) else {
+        return false;
+    };
+    let highest = band.iter().filter_map(|i| here.things.get(*i)).map(|(_, r)| r[3]).fold(f64::NEG_INFINITY, f64::max);
+    let lowest = band.iter().filter_map(|i| here.drawn.get(*i)).copied().fold(f64::INFINITY, f64::min);
+    let start = here.media[3] - top;
+    highest < start - DEFAULT_GAP && start - (highest - lowest) >= limit - 0.5
+}
+
 /// Whether the content of `page` goes lower than the pages around it do (or below the default
 /// bottom margin on a standalone page).
 pub fn page_overflows(doc: &Document, page: usize) -> Result<bool, EditError> {
@@ -631,7 +649,7 @@ pub fn page_overflows_from(doc: &Document, page: usize, lowest: Option<f64>) -> 
     let rows = bands(&here.things);
     match overflow_drawn(&here, &rows, limit) {
         Some(first) if first > 0 => Ok(true),
-        Some(0) => Ok(split_first_band(doc, page, &here, &rows[0].0, limit)?.is_some()),
+        Some(0) => Ok(split_first_band(doc, page, &here, &rows[0].0, limit)?.is_some() || first_band_moves(doc, page, &here, &rows[0].0, limit)),
         _ => Ok(false),
     }
 }
@@ -692,10 +710,11 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
     let Some(first) = overflow_drawn(&here, &rows, limit) else {
         return Ok(false);
     };
-    if first == 0 {
-        let Some((para, fit)) = split_first_band(doc, page, &here, &rows[0].0, limit)? else {
-            return Ok(false);
-        };
+    let split = if first == 0 { split_first_band(doc, page, &here, &rows[0].0, limit)? } else { None };
+    if first == 0 && split.is_none() && !first_band_moves(doc, page, &here, &rows[0].0, limit) {
+        return Ok(false);
+    }
+    if let Some((para, fit)) = split {
         let there = body(doc, next, next_media)?;
         let tail_top = para[fit].top;
         let tail_bottom = rows.get(1..).and_then(|rest| rest.last()).map_or(para[para.len() - 1].bottom, |r| r.2);
@@ -737,7 +756,7 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
     let there = body(doc, next, next_media)?;
     let (top, bottom) = (rows[first].1, rows[rows.len() - 1].2);
     let [least, most] = gap_range(doc, page);
-    let gap = (rows[first - 1].2 - top).max(0.0);
+    let gap = first.checked_sub(1).map_or(DEFAULT_GAP, |above| (rows[above].2 - top).max(0.0));
     let land = landing(doc, next, &there, rows[0].1 - media[1]);
     let moved: Vec<Thing> = rows[first..].iter().flat_map(|(members, ..)| members.iter().map(|i| here.things[*i].0)).collect();
     let targets: Vec<ObjectTarget> = moved
@@ -765,8 +784,10 @@ pub fn push_to_next_page_from(doc: &mut Document, page: usize, lowest: Option<f6
     paste_objects(&mut work, next, &copied, [dx, land - top])?;
     remove(&mut work, page, &here, &moved)?;
     trim_blank_rows(&mut work, page, &here, &rows[..first], limit)?;
-    // The rows of the first band that fit above the limit come back.
-    pull(&mut work, page, Some((limit - media[1], gap)), None)?;
+    // The rows of the first band that fit above the limit come back. With nothing above it none do.
+    if first > 0 {
+        pull(&mut work, page, Some((limit - media[1], gap)), None)?;
+    }
     *doc = work;
     Ok(true)
 }

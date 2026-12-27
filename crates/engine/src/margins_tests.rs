@@ -72,6 +72,24 @@ fn a_new_document_fills_pages_down_to_its_margin_and_goes_on() {
     assert!(places.is_sorted(), "{places:?}");
 }
 
+/// Line ends typed before the first letter: with more of them than the page has rows, the letters
+/// go on to the next page, whole, however few they are. They stayed under the foot of the page.
+#[test]
+fn text_typed_after_a_page_of_line_ends_is_on_the_next_page() {
+    for (rows, page) in [(0, 0), (3, 0), (30, 0), (45, 1), (70, 1), (200, 1)] {
+        for text in ["Word", "Word and\nanother\nand another"] {
+            let (mut s, id) = new_document(Some([72.0; 4]), &format!("{}{text}", "\n".repeat(rows)));
+            settle(&mut s, id);
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.info.pages.len(), page + 1, "{rows} line ends, {text:?}");
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let on_page = doc.text_blocks(page).iter().map(|b| b.reflow_text.clone()).collect::<Vec<_>>().join(" ");
+            assert_eq!(on_page.split_whitespace().collect::<Vec<_>>(), words, "{rows} line ends");
+            assert!(doc.text_blocks(page).iter().all(|b| b.rect[1] >= 71.5 && b.rect[3] <= A4[1] - 70.0), "{rows} line ends, {text:?}");
+        }
+    }
+}
+
 #[test]
 fn every_length_of_text_settles_with_or_without_margins() {
     for margins in [Some([72.0; 4]), None] {
