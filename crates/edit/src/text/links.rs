@@ -518,10 +518,11 @@ fn matched(old: &[Letter], new: &[Letter]) -> Vec<Option<usize>> {
         pair(&mut to, &mut from, i, j, len);
     }
 
+    split_between_words(old, new, &mut to, &mut from);
     fill_gaps(old, new, &mut to, &mut from);
-    slide(old, &mut to);
+    slide(old, &mut to, new);
     from = turned(&to, new.len());
-    slide(new, &mut from);
+    slide(new, &mut from, old);
     to = turned(&from, old.len());
     drop_chance_letters(old, &mut to);
     to
@@ -545,6 +546,54 @@ fn turned(map: &[Option<usize>], len: usize) -> Vec<Option<usize>> {
         }
     }
     out
+}
+
+/// Moves the end of a piece that has gone apart from the one after it to between two words, where
+/// the letters allow it: a paragraph on the next page now starts with the letter the page number
+/// after it here starts with, and that one letter was taken for the page number's.
+fn split_between_words(old: &[Letter], new: &[Letter], to: &mut [Option<usize>], from: &mut [Option<usize>]) {
+    let opens = |at: usize| old.get(at).is_none_or(|l| l.starts);
+    for cut in 1..old.len() {
+        let place = |to: &[Option<usize>], at: usize| to.get(at).copied().flatten();
+        let (Some(a), Some(b)) = (place(to, cut - 1), place(to, cut)) else { continue };
+        if b == a + 1 || opens(cut) {
+            continue;
+        }
+        let free = |i: usize, j: usize| from.get(j) == Some(&None) && old.get(i).zip(new.get(j)).is_some_and(|(p, q)| p.ch == q.ch);
+        let back = (1..=MOST_SLIDE.min(cut).min(b)).take_while(|&k| free(cut - k, b - k)).find(|&k| opens(cut - k));
+        let on = (1..=MOST_SLIDE).take_while(|&k| free(cut + k - 1, a + k)).find(|&k| opens(cut + k));
+        let (first, place, count) = match (back, on) {
+            (Some(back), on) if on.is_none_or(|on| back <= on) => (cut - back, b - back, back),
+            (_, Some(on)) => (cut, a + 1, on),
+            _ => continue,
+        };
+        for was in to.get(first..first + count).into_iter().flatten().flatten() {
+            if let Some(slot) = from.get_mut(*was) {
+                *slot = None;
+            }
+        }
+        pair(to, from, first, place, count);
+    }
+    // The letters a neighbour had taken go to their own piece.
+    let same = |i: usize, j: usize| old.get(i).zip(new.get(j)).is_some_and(|(p, q)| p.ch == q.ch);
+    for i in (1..old.len()).rev() {
+        if let Some(j) = to.get(i).copied().flatten().and_then(|j| j.checked_sub(1))
+            && to.get(i - 1) == Some(&None)
+            && from.get(j) == Some(&None)
+            && same(i - 1, j)
+        {
+            pair(to, from, i - 1, j, 1);
+        }
+    }
+    for i in 1..old.len() {
+        if let Some(j) = to.get(i - 1).copied().flatten().map(|j| j + 1)
+            && to.get(i) == Some(&None)
+            && from.get(j) == Some(&None)
+            && same(i, j)
+        {
+            pair(to, from, i, j, 1);
+        }
+    }
 }
 
 /// Pairs what is left between two found pieces: runs of three letters, and whole words.
@@ -609,10 +658,10 @@ fn longest_common(old: &[Letter], new: &[Letter], a: &std::ops::Range<usize>, b:
 }
 
 /// Moves each cut in `text` (letters without a pair between two that follow one another in the
-/// other text) to fall between two words where it can: of "our partner people" with "partner"
+/// `other` text) to fall between two words where it can: of "our partner people" with "partner"
 /// taken out, the p left is the one of "people".
-fn slide(text: &[Letter], map: &mut [Option<usize>]) {
-    let opens = |at: usize| text.get(at).is_some_and(|l| l.starts);
+fn slide(text: &[Letter], map: &mut [Option<usize>], other: &[Letter]) {
+    let opens = |text: &[Letter], at: usize| usize::from(text.get(at).is_none_or(|l| l.starts));
     let ch = |at: usize| text.get(at).map(|l| l.ch);
     let mut i = 1;
     while i < text.len() {
@@ -624,28 +673,24 @@ fn slide(text: &[Letter], map: &mut [Option<usize>]) {
         let start = std::mem::replace(&mut i, end + 1);
         let place = |k: usize| map.get(k).copied().flatten();
         let (Some(before), Some(after)) = (place(start - 1), place(end)) else { continue };
-        if after != before + 1 || (opens(start) && opens(end)) {
+        if after != before + 1 {
             continue;
         }
+        // Where the other text has no cut counts twice: its words are whole there.
+        let whole = |from: usize, to: usize, at: usize| opens(text, from) + opens(text, to) + 2 * opens(other, at);
         let back = (1..=MOST_SLIDE.min(start).min(after))
             .take_while(|&k| ch(start - k) == ch(end - k) && place(start - k) == Some(after - k))
-            .find(|&k| opens(start - k) && opens(end - k));
+            .map(|k| (whole(start - k, end - k, after - k), Reverse(k), true));
         let on = (1..=MOST_SLIDE)
             .take_while(|&k| ch(end + k - 1).is_some() && ch(start + k - 1) == ch(end + k - 1) && place(end + k - 1) == Some(before + k))
-            .find(|&k| opens(start + k) && opens(end + k));
-        if let Some(back) = back.filter(|b| on.is_none_or(|on| *b <= on)) {
-            for k in 1..=back {
-                let moved = map.get_mut(start - k).and_then(Option::take);
-                if let Some(slot) = map.get_mut(end - k) {
-                    *slot = moved;
-                }
-            }
-        } else if let Some(on) = on {
-            for k in 0..on {
-                let moved = map.get_mut(end + k).and_then(Option::take);
-                if let Some(slot) = map.get_mut(start + k) {
-                    *slot = moved;
-                }
+            .map(|k| (whole(start + k, end + k, after + k), Reverse(k), false));
+        let here = (whole(start, end, after), Reverse(0), false);
+        let Some((_, Reverse(count), backward)) = back.chain(on).chain([here]).max() else { continue };
+        for k in 0..count {
+            let (from, to) = if backward { (start - 1 - k, end - 1 - k) } else { (end + k, start + k) };
+            let moved = map.get_mut(from).and_then(Option::take);
+            if let Some(slot) = map.get_mut(to) {
+                *slot = moved;
             }
         }
     }
@@ -705,6 +750,17 @@ mod tests {
         assert_eq!(left(line, "partner", &line.replace("partner", "associate")), "@0");
         assert_eq!(left(line, "partner", &line.replace("partner", "person")), "@0", "another word with the same first letter");
         assert_eq!(left(line, "I", &line.replace("Charlie and", "We").replace("thank", "are")), "I@3", "all around it changed, but I is a word");
+        // While "on " is being typed before "To": the n of Verification is its own.
+        let (head, typed) =
+            ("4.3.4. https Certificate Verification To establish", "4.3.4. https Certificate Verification push the others onTo establish");
+        assert_eq!(left(head, "Verification", typed), "Verification@25");
+        // The paragraph goes on past the page number; both start with a P.
+        let (page, next) = (
+            "some words are here. People go on to read all of it. Page 30 of this",
+            "some words are here. Page 30 of this People go on to read all of it.",
+        );
+        assert_eq!(left(page, "People", next), "People@37");
+        assert_eq!(left(page, "Page", next), "Page@21");
         // Paragraphs that changed places.
         assert_eq!(left("One paragraph of words. Another one with more.", "words", "Another one with more. One paragraph of words."), "words@40");
         // The first of two alike goes; the link was over the second.
