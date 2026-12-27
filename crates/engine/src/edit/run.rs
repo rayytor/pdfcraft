@@ -416,23 +416,25 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         .into_iter()
         .nth(index)
         .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("page {} has no image {}", page + 1, index + 1))))?;
+    // A group turns about the middle of what it paints: its own box can be as large as the page.
+    let painted = || {
+        let parts = img.is_form.then(|| pdfcraft_edit::text::group_parts(doc, page).ok())??;
+        let (_, boxes) = parts.into_iter().find(|(i, _)| *i == index)?;
+        boxes.into_iter().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    };
+    let frame = || painted().unwrap_or(img.visible_rect.unwrap_or(img.rect));
     let c = match change {
         ImageEdit::Move(to) => pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::rect_to_rect(img.rect, *to)),
         ImageEdit::Transform(t) => pdfcraft_edit::ImageChange::Transform(*t),
-        ImageEdit::Rotate(q) => {
-            pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(img.visible_rect.unwrap_or(img.rect), *q, false, false))
-        }
+        ImageEdit::Rotate(q) => pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(frame(), *q, false, false)),
         ImageEdit::RotateBy(degrees) => {
-            let t = pdfcraft_edit::turn_by_degrees(img.visible_rect.unwrap_or(img.rect), *degrees)
+            let t = pdfcraft_edit::turn_by_degrees(frame(), *degrees)
                 .ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid("the rotation angle must be a finite number".into())))?;
             pdfcraft_edit::ImageChange::Transform(t)
         }
-        ImageEdit::Flip { horizontal } => pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(
-            img.visible_rect.unwrap_or(img.rect),
-            0,
-            *horizontal,
-            !*horizontal,
-        )),
+        ImageEdit::Flip { horizontal } => {
+            pdfcraft_edit::ImageChange::Transform(pdfcraft_edit::turn_about_centre(frame(), 0, *horizontal, !*horizontal))
+        }
         ImageEdit::Replace { name, bytes } => {
             if img.is_form {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("grouped Form artwork cannot be replaced with a bitmap".into())));

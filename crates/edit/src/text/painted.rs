@@ -31,6 +31,9 @@ pub(crate) struct Painted {
     /// The page's background, not part of its content: a fill that covers the whole page, or one
     /// in the background's own colour, which shows only where it hides something.
     pub ground: bool,
+    /// Whether it can be seen where it is, a background included: paint in the colour of what is
+    /// behind it can't.
+    pub seen: bool,
 }
 
 /// A page's content and what it paints, in painting order.
@@ -126,7 +129,7 @@ impl Walk<'_> {
     fn push(&mut self, op: usize, rect: [f64; 4], clip: [f64; 4], shows: bool, ground: bool) {
         // A clip without area lets nothing through, however thin what is drawn may be.
         match within(rect, clip).filter(|_| clip[2] > clip[0] && clip[3] > clip[1]) {
-            Some(rect) => self.out.push(Painted { op, rect, shows, ground }),
+            Some(rect) => self.out.push(Painted { op, rect, shows, ground, seen: shows }),
             None => self.unseen.push((op, rect)),
         }
     }
@@ -220,7 +223,8 @@ impl Walk<'_> {
                         let fills = !matches!(op.op.as_slice(), b"S" | b"s" | b"n");
                         let strokes = !matches!(op.op.as_slice(), b"f" | b"F" | b"f*" | b"n");
                         if fills && !was_curved && path.len() <= 5 && within(r, st.clip).is_some_and(|r| self.covers_page(r)) {
-                            self.out.push(Painted { op: index, rect: self.page, shows: false, ground: true });
+                            let seen = self.seen(st.fill, st.fill_alpha);
+                            self.out.push(Painted { op: index, rect: self.page, shows: false, ground: true, seen });
                             if st.fill_alpha >= 1.0 {
                                 self.ground = st.fill;
                             } else if self.seen(st.fill, st.fill_alpha) {
@@ -260,7 +264,7 @@ impl Walk<'_> {
                 }
                 b"sh" => {
                     if self.covers_page(st.clip) {
-                        self.out.push(Painted { op: index, rect: self.page, shows: false, ground: true });
+                        self.out.push(Painted { op: index, rect: self.page, shows: false, ground: true, seen: st.fill_alpha > 0.0 });
                         self.ground = None;
                     } else {
                         self.push(index, st.clip, st.clip, st.fill_alpha > 0.0, false);
@@ -336,6 +340,28 @@ pub(crate) fn page_paint(doc: &Document, page: usize) -> Result<PagePaint, EditE
 /// content. `None` when the page draws nothing visible.
 pub fn content_bounds(doc: &Document, page: usize) -> Result<Option<[f64; 4]>, EditError> {
     Ok(page_paint(doc, page)?.painted.iter().filter(|p| p.shows).map(|p| p.rect).reduce(super::interp::union))
+}
+
+/// The parts of each grouped artwork of `page` (from 0) that can be seen: the group's index in
+/// [`crate::page_images`], and the boxes (user space, in painting order) of the letters, pictures and
+/// shapes it paints. A group's own box can be far larger than what it paints: a book's program
+/// writes the header its pages share as one group with a box the size of the page. A group that
+/// paints nothing visible has no boxes. An error when the page's content can't all be read.
+pub fn group_parts(doc: &Document, page: usize) -> Result<Vec<(usize, Vec<[f64; 4]>)>, EditError> {
+    let groups: Vec<(usize, usize)> =
+        crate::page_images(doc, page)?.iter().enumerate().filter(|(_, image)| image.is_form).map(|(i, image)| (i, image.op)).collect();
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paint = page_paint(doc, page)?;
+    if !paint.whole {
+        return Err(EditError::Invalid("the page's content could not be completely read".into()));
+    }
+    let mut parts: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
+    for p in paint.painted.iter().filter(|p| p.seen) {
+        parts.entry(p.op).or_default().push(p.rect);
+    }
+    Ok(groups.into_iter().map(|(i, op)| (i, parts.remove(&op).unwrap_or_default())).collect())
 }
 
 /// Whether `page` (from 0) shows nothing: no content ([`content_bounds`]) and no visible comment or

@@ -62,7 +62,7 @@ pub use laid_out::page_is_laid_out;
 mod lines;
 mod painted;
 pub(crate) use painted::{PagePaint, page_paint};
-pub use painted::{content_bounds, drop_outside, page_is_blank};
+pub use painted::{content_bounds, drop_outside, group_parts, page_is_blank};
 mod margins;
 pub(crate) use margins::{alignment_column, break_room, column, side_margins};
 pub use margins::{page_margins, set_page_margins};

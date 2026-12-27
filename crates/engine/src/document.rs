@@ -422,6 +422,14 @@ impl Document {
         pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
     }
 
+    /// What each grouped artwork on the page (`"form"` in [`Self::editable_objects`]) paints: its
+    /// index and the boxes of its visible parts, in user space (see
+    /// [`pdfcraft_edit::text::group_parts`]). An error when the page's content can't all be read.
+    pub fn group_parts(&self, page: usize) -> Result<Vec<(usize, Vec<[f64; 4]>)>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        pdfcraft_edit::text::group_parts(&editor.cos, page).map_err(|e| e.to_string())
+    }
+
     /// The page's own content as it is now, to put back with [`Edit::WrapText`](crate::Edit::WrapText).
     pub fn page_layout(&self, page: usize) -> Result<pdfcraft_edit::text::PageLayout, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;

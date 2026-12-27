@@ -15,6 +15,11 @@ const FONT: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helve
 /// A PDF of 300 × 300 pages drawing `contents`; `/Im0` is a red picture. `page` goes into each
 /// page's dictionary.
 fn pdf(contents: &[&str], page: &str) -> Arc<Vec<u8>> {
+    pdf_with_group(contents, page, "0 0 50 50 re f")
+}
+
+/// The same with the group `/Fm0`, its own box the whole page, painting `group`.
+fn pdf_with_group(contents: &[&str], page: &str, group: &str) -> Arc<Vec<u8>> {
     let n = contents.len();
     let image = 3 + 2 * n;
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
@@ -24,8 +29,9 @@ fn pdf(contents: &[&str], page: &str) -> Arc<Vec<u8>> {
     ];
     for i in 0..n {
         objs.push(format!(
-            "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << {FONT} /XObject << /Im0 {image} 0 R >> >> {page} >>",
-            3 + n + i
+            "<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << {FONT} /XObject << /Im0 {image} 0 R /Fm0 {} 0 R >> >> {page} >>",
+            3 + n + i,
+            image + 1
         ));
     }
     for c in contents {
@@ -34,6 +40,7 @@ fn pdf(contents: &[&str], page: &str) -> Arc<Vec<u8>> {
     objs.push(
         "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 7 >>\nstream\nff0000>\nendstream".into(),
     );
+    objs.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Length {} >>\nstream\n{group}\nendstream", group.len()));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -385,6 +392,25 @@ fn blank_pages_and_content_bounds() {
     assert!(s.get(commented).unwrap().detect_blank_pages().is_empty());
     let linked = s.open("l.pdf", None, pdf(&[""], "/Annots [<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] >>]"), None).unwrap();
     assert_eq!(s.get(linked).unwrap().detect_blank_pages(), [0]);
+}
+
+#[test]
+fn a_group_is_what_it_paints_not_its_box() {
+    // A book's header as InDesign writes it: a group whose own box is the page. The white
+    // rectangle behind it can't be seen.
+    let header = "1 g 0 0 300 300 re f 0 0 1 rg 200 270 80 20 re f 150 275 40 10 re f";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("h.pdf", None, pdf_with_group(&["/Fm0 Do 20 100 m 250 100 l S"], "", header), None).unwrap();
+    let parts = |s: &Session| s.get(id).unwrap().group_parts(0).unwrap();
+    assert_eq!(s.get(id).unwrap().page_images(0)[0].rect, [0.0, 0.0, 300.0, 300.0]);
+    assert_eq!(parts(&s), [(0, vec![[200.0, 270.0, 280.0, 290.0], [150.0, 275.0, 190.0, 285.0]])]);
+    // It turns about its own middle (215, 280), not the page's.
+    s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Rotate(2) }).unwrap();
+    let turned: Vec<[i64; 4]> = parts(&s)[0].1.iter().map(|b| b.map(|v| v.round() as i64)).collect();
+    assert_eq!(turned, [[150, 270, 230, 290], [240, 275, 280, 285]]);
+    // A background that can be seen is part of the group.
+    let id = s.open("b.pdf", None, pdf_with_group(&["/Fm0 Do"], "", "0.9 g 0 0 300 300 re f"), None).unwrap();
+    assert_eq!(s.get(id).unwrap().group_parts(0).unwrap(), [(0, vec![[0.0, 0.0, 300.0, 300.0]])]);
 }
 
 #[test]
