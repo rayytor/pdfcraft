@@ -21,6 +21,8 @@ mod kept_positions;
 mod lesson_books;
 #[path = "make_room_tests.rs"]
 mod make_room;
+#[path = "nightly_fixes_tests.rs"]
+mod nightly_fixes;
 #[path = "page_furniture_tests.rs"]
 mod page_furniture;
 #[path = "pull_tests.rs"]

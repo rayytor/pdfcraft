@@ -132,6 +132,107 @@ impl TextState {
 pub(super) struct Paint {
     layers: Vec<Vec<u8>>,
     gs: Gs,
+    /// The clipping paths in force; text in different clips (table cells) is never one paragraph.
+    shape: Rc<Shape>,
+}
+
+/// One point of a clipping path: the byte of the operator that added it (`m`, `l`, `c`, `v`, `y`, `re`
+/// as `r`), so a curve never equals line segments through the same points, and its page-space position.
+type Pt = (u8, f64, f64);
+
+/// The most points one clip shape keeps. Past this a path is left out and only the bounds keep
+/// telling clips apart, so a stream that builds huge paths cannot grow every run it shows.
+const MAX_SHAPE_POINTS: usize = 1024;
+
+/// The clipping paths (`W`/`W*`) in force: their intersected page-space bounding box, and each path's
+/// fill rule and points. Two shapes are the same cell only when every path agrees, since equal bounds
+/// can still show different parts of a cell. Beside [`Clip`], which only decides what is visible.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Shape {
+    bounds: Option<[f64; 4]>,
+    paths: Vec<(bool, Vec<Pt>)>,
+    /// Whether a path isn't one upright rectangle, or was left out: the bounds then don't say what
+    /// shows.
+    partial: bool,
+}
+
+impl Shape {
+    /// Whether all of the box `r` shows. Glyph boxes reach from the font's descent to its ascent,
+    /// farther than most letters' ink, so a clip may cut a quarter of the height off either end.
+    fn shows(&self, r: [f64; 4]) -> bool {
+        let slack = (r[3] - r[1]).abs() / 4.0;
+        !self.partial && self.bounds.is_none_or(|b| b[0] <= r[0] + slack && b[1] <= r[1] + slack && b[2] >= r[2] - slack && b[3] >= r[3] - slack)
+    }
+}
+
+impl Paint {
+    /// Whether text at `at` painted in this and text at `other_at` painted in `other` may be one
+    /// paragraph: the same layers and transparency, and no clip that keeps them apart. Producers
+    /// clip every piece of one title or paragraph with a box of its own (the cover of the Federal
+    /// Reserve's 2024 report: "M", "onetary", "P", "olicy"), so clips that differ part texts only
+    /// when one of them would hide the other's text, which is then drawn in the first one's clip.
+    pub(super) fn joins(&self, at: [f64; 4], other: &Paint, other_at: [f64; 4]) -> bool {
+        self.layers == other.layers
+            && self.gs == other.gs
+            && (Rc::ptr_eq(&self.shape, &other.shape) || self.shape == other.shape || (self.shape.shows(other_at) && other.shape.shows(at)))
+    }
+}
+
+/// Whether a clipping path is one upright rectangle: every point on a corner of its bounds and
+/// all four corners used, drawn with straight lines.
+fn is_rectangle(points: &[Pt], bounds: [f64; 4]) -> bool {
+    let corner = |p: &Pt| match (near(p.1, bounds[0]), near(p.1, bounds[2]), near(p.2, bounds[1]), near(p.2, bounds[3])) {
+        (true, _, true, _) => Some(0u8),
+        (_, true, true, _) => Some(1),
+        (_, true, _, true) => Some(2),
+        (true, _, _, true) => Some(3),
+        _ => None,
+    };
+    let corners: Option<Vec<u8>> = points.iter().map(corner).collect();
+    (4..=5).contains(&points.len())
+        && points.iter().all(|p| matches!(p.0, b'm' | b'l' | b'r'))
+        && corners.is_some_and(|c| {
+            // Around the box one corner at a time, either way round, not across it.
+            let steps: Vec<u8> = c.windows(2).map(|w| (4 + w[1] - w[0]) % 4).collect();
+            steps.iter().all(|s| *s == 1) || steps.iter().all(|s| *s == 3)
+        })
+}
+
+/// Whether two numbers are the same clip coordinate. The same clip computes the same numbers, so
+/// only rounding noise is tolerated: a wider tolerance would join clips that are slivers apart.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Whether two clipping paths have the same fill rule and the same points.
+fn same_path(a: &(bool, Vec<Pt>), b: &(bool, Vec<Pt>)) -> bool {
+    a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(p, q)| p.0 == q.0 && near(p.1, q.1) && near(p.2, q.2))
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Shape) -> bool {
+        let same_bounds = match (self.bounds, other.bounds) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.iter().zip(&b).all(|(x, y)| near(*x, *y)),
+            _ => false,
+        };
+        same_bounds && self.paths.len() == other.paths.len() && self.paths.iter().zip(&other.paths).all(|(a, b)| same_path(a, b))
+    }
+}
+
+/// The points a path-construction operator adds, in page space.
+fn path_points(op: &Op, ctm: &Matrix) -> Vec<Pt> {
+    let tag = if op.op.as_slice() == b"re" { b'r' } else { op.op.first().copied().unwrap_or(0) };
+    let pts: Vec<(f64, f64)> = match op.op.as_slice() {
+        b"re" => match op.nums::<4>() {
+            Some([x, y, w, h]) => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+            None => Vec::new(),
+        },
+        b"c" => op.nums::<6>().map_or_else(Vec::new, |[a, b, c, d, e, f]| vec![(a, b), (c, d), (e, f)]),
+        b"v" | b"y" => op.nums::<4>().map_or_else(Vec::new, |[a, b, c, d]| vec![(a, b), (c, d)]),
+        _ => op.nums::<2>().map_or_else(Vec::new, |[x, y]| vec![(x, y)]),
+    };
+    pts.into_iter().map(|(x, y)| ctm.apply(x, y)).map(|(x, y)| (tag, x, y)).collect()
 }
 
 /// The transparency parameters of the graphics state: what the `gs` operators have set, resolved,
@@ -357,6 +458,8 @@ pub(super) fn shows(r: [f64; 4], region: &Region) -> bool {
 #[derive(Clone)]
 pub(super) struct Ts {
     pub(super) ctm: Matrix,
+    /// The shapes of the clipping paths in force, which keep text of different table cells apart.
+    pub(super) shape: Rc<Shape>,
     /// The clip in force, if any, as what it leaves visible: the intersection of every
     /// rectangular content-stream clip (`re` `W`/`W*` `n`, ISO 32000-2 §8.5.4) and every enclosing
     /// form's `/BBox` ([`super::lines`]), each in the shape its matrix gives it. `q`/`Q` save and
@@ -734,6 +837,7 @@ impl Carry {
         let ts = Ts {
             ctm: Matrix::IDENTITY,
             clip: None,
+            shape: Rc::default(),
             fill: Vec::new(),
             font: None,
             face: None,
@@ -1315,7 +1419,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         visual_order: m.visual_order,
         decodable,
         scope: marked.regions.last().copied().flatten(),
-        paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
+        paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone(), shape: ts.shape.clone() },
         logical_order: false,
         actual_text: false,
         soft_break: state.soft_break,
@@ -1372,6 +1476,10 @@ pub(super) fn interpret(
         layers: std::mem::take(&mut carry.layers),
         ..MarkedContent::default()
     };
+    // The path under construction (bounding box and points), and the fill rule when `W`/`W*` made it the next clip.
+    let mut path_box: Option<[f64; 4]> = None;
+    let mut path_pts: Vec<Pt> = Vec::new();
+    let mut shape_pending: Option<bool> = None;
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
@@ -1485,6 +1593,34 @@ pub(super) fn interpret(
                 if let Some(m) = op.nums::<6>() {
                     ts.ctm = Matrix(m).then(&ts.ctm);
                 }
+            }
+            b"m" | b"l" | b"re" | b"c" | b"v" | b"y" => {
+                for (tag, x, y) in path_points(op, &ts.ctm) {
+                    path_box = Some(path_box.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+                    if path_pts.len() < MAX_SHAPE_POINTS {
+                        path_pts.push((tag, x, y));
+                    }
+                }
+            }
+            b"W" => shape_pending = Some(false),
+            b"W*" => shape_pending = Some(true),
+            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                if let (Some(even_odd), Some(b)) = (shape_pending, path_box) {
+                    let shape = Rc::make_mut(&mut ts.shape);
+                    shape.bounds = Some(shape.bounds.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
+                    // A path already in force cannot change the clip, so setting it again keeps the shape.
+                    let new_path = (even_odd, std::mem::take(&mut path_pts));
+                    let known = shape.paths.iter().any(|p| same_path(p, &new_path));
+                    shape.partial |= !is_rectangle(&new_path.1, b);
+                    if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
+                        shape.paths.push(new_path);
+                    } else {
+                        shape.partial |= !known;
+                    }
+                }
+                path_box = None;
+                path_pts.clear();
+                shape_pending = None;
             }
             b"BT" => {
                 tm = Matrix::IDENTITY;

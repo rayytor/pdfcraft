@@ -1,7 +1,7 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
-    a.scope == b.scope && a.paint == b.paint && same_turn(a, b)
+    a.scope == b.scope && a.paint.joins(a.rect, &b.paint, b.rect) && same_turn(a, b)
 }
 
 /// Whether `a` and `b` run the same way on the page, whatever paragraph or layer they are in.
@@ -1153,7 +1153,7 @@ fn indented_opening(pr: [f64; 4], prev_row: &[usize], frame: [f64; 4], first: &T
     let edge = lines
         .iter()
         .filter(|l| {
-            l.paint == first.paint
+            l.paint.joins(l.rect, &first.paint, first.rect)
                 && same_turn(l, first)
                 && (l.frame_rect()[0] - frame[0]).abs() < tol * 0.5
                 && (l.frame_origin().1 - first.frame_origin().1).abs() > tol * 0.5
