@@ -1460,6 +1460,50 @@ fn note_blank_row(carry: &mut Carry, out: &mut [Shown], hang: bool, gap: f64) ->
     Ok(())
 }
 
+/// The path under construction: its bounding box and points, and the fill rule when `W`/`W*` made
+/// it the next clip.
+#[derive(Default)]
+struct PathRead {
+    bounds: Option<[f64; 4]>,
+    points: Vec<Pt>,
+    clips: Option<bool>,
+}
+
+impl PathRead {
+    /// Takes in one operator; one that ends a path set to clip narrows `shape` to it.
+    fn read(&mut self, op: &Op, ctm: &Matrix, shape: &mut Rc<Shape>) {
+        match op.op.as_slice() {
+            b"m" | b"l" | b"re" | b"c" | b"v" | b"y" => {
+                for (tag, x, y) in path_points(op, ctm) {
+                    self.bounds = Some(self.bounds.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+                    if self.points.len() < MAX_SHAPE_POINTS {
+                        self.points.push((tag, x, y));
+                    }
+                }
+            }
+            b"W" => self.clips = Some(false),
+            b"W*" => self.clips = Some(true),
+            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                let ended = std::mem::take(self);
+                if let (Some(even_odd), Some(b)) = (ended.clips, ended.bounds) {
+                    let shape = Rc::make_mut(shape);
+                    shape.bounds = Some(shape.bounds.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
+                    // A path already in force cannot change the clip, so setting it again keeps the shape.
+                    let new_path = (even_odd, ended.points);
+                    let known = shape.paths.iter().any(|p| same_path(p, &new_path));
+                    shape.partial |= !is_rectangle(&new_path.1, b);
+                    if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
+                        shape.paths.push(new_path);
+                    } else {
+                        shape.partial |= !known;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn interpret(
     doc: &Document,
     ops: &[Op],
@@ -1486,10 +1530,7 @@ pub(super) fn interpret(
         layers: std::mem::take(&mut carry.layers),
         ..MarkedContent::default()
     };
-    // The path under construction (bounding box and points), and the fill rule when `W`/`W*` made it the next clip.
-    let mut path_box: Option<[f64; 4]> = None;
-    let mut path_pts: Vec<Pt> = Vec::new();
-    let mut shape_pending: Option<bool> = None;
+    let mut path = PathRead::default();
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
@@ -1515,6 +1556,7 @@ pub(super) fn interpret(
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
             carry.gap_space = false;
         }
+        path.read(op, &ts.ctm, &mut ts.shape);
         match op.op.as_slice() {
             b"re" => {
                 let rect = op.nums::<4>().map(|[x, y, w, h]| [x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]);
@@ -1603,34 +1645,6 @@ pub(super) fn interpret(
                 if let Some(m) = op.nums::<6>() {
                     ts.ctm = Matrix(m).then(&ts.ctm);
                 }
-            }
-            b"m" | b"l" | b"re" | b"c" | b"v" | b"y" => {
-                for (tag, x, y) in path_points(op, &ts.ctm) {
-                    path_box = Some(path_box.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
-                    if path_pts.len() < MAX_SHAPE_POINTS {
-                        path_pts.push((tag, x, y));
-                    }
-                }
-            }
-            b"W" => shape_pending = Some(false),
-            b"W*" => shape_pending = Some(true),
-            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
-                if let (Some(even_odd), Some(b)) = (shape_pending, path_box) {
-                    let shape = Rc::make_mut(&mut ts.shape);
-                    shape.bounds = Some(shape.bounds.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
-                    // A path already in force cannot change the clip, so setting it again keeps the shape.
-                    let new_path = (even_odd, std::mem::take(&mut path_pts));
-                    let known = shape.paths.iter().any(|p| same_path(p, &new_path));
-                    shape.partial |= !is_rectangle(&new_path.1, b);
-                    if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
-                        shape.paths.push(new_path);
-                    } else {
-                        shape.partial |= !known;
-                    }
-                }
-                path_box = None;
-                path_pts.clear();
-                shape_pending = None;
             }
             b"BT" => {
                 tm = Matrix::IDENTITY;
