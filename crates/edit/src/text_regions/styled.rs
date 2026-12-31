@@ -129,7 +129,7 @@ impl FontResolver<'_> {
         }
         let key = (source.base_font.clone(), source.bold, source.italic);
         if !self.candidates.contains_key(&key) {
-            let class = source_class(self.doc, self.fonts, source);
+            let class = self.class_of(source);
             let preferred = crate::text::preferred_fallback_font();
             let found = installed
                 .candidates_with_fallback(&source.base_font, source.bold, source.italic, class, preferred.as_deref())
@@ -158,9 +158,16 @@ impl FontResolver<'_> {
         Ok(None)
     }
 
+    /// The kind of letters `source`'s font has ([`source_class`]); the placeholder font of a scan's
+    /// recognised text has none, so it is replaced by a sans-serif, whatever its descriptor claims.
+    fn class_of(&self, source: &TextLine) -> FontClass {
+        let resource = installed_face(&source.font).unwrap_or(&source.font);
+        if self.metrics.get(resource).is_some_and(Metrics::is_glyphless) { FontClass::Sans } else { source_class(self.doc, self.fonts, source) }
+    }
+
     /// The standard font standing in for `source`'s: of its kind (a serif for a serif).
     fn standard_face(&self, source: &TextLine) -> &'static str {
-        let family = match source_class(self.doc, self.fonts, source) {
+        let family = match self.class_of(source) {
             FontClass::Serif => crate::added::Family::Times,
             FontClass::Mono => crate::added::Family::Courier,
             _ => source_family(&source.base_font),

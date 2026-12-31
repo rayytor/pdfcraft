@@ -299,13 +299,14 @@ fn a_fonts_streams_are_paid_for_from_its_allowance() {
     let m = Metrics::from_dict_within(&doc, &f, &mut budget);
     assert!(m.past_allowance && m.outlined_cids.is_empty());
     assert_eq!(m.codes, Codes::Two, "the Encoding CMap was left unread");
-    // Only a subset's program says which glyphs it lacks: the whole font pays for its CMaps alone.
+    // Only a subset's program says which glyphs it lacks: the whole font inspects `/CIDToGIDMap`
+    // once for shared-glyph placeholders and leaves the `FontFile2` program unread.
     let mut whole_font = f.clone();
     whole_font.set(b"BaseFont".to_vec(), Object::name("Inter"));
     let mut budget = DecodeBudget::new(cost, 0);
     let m = Metrics::from_dict_within(&doc, &whole_font, &mut budget);
     assert!(!m.past_allowance && m.outlined_cids.is_empty());
-    assert_eq!(cost - budget.remaining(), sizes[0] + sizes[3]);
+    assert_eq!(cost - budget.remaining(), sizes[0] + sizes[2] + sizes[3]);
 }
 
 /// With nothing left, an empty stream still reads, as the allowance reads one, and is no reason to
