@@ -4451,6 +4451,14 @@ pub(crate) fn rewrite_styled_block(
     validate_contextual_rows(&rows, &kept)?;
     let row_gaps = marker_gaps.in_rows(&row_soft, &row_lines, &row_ranges);
     let measured = measured_rows(&rows, &row_gaps, &measure)?;
+    // How much of each row the spaces after its last letter take (nothing in a row of spaces).
+    let row_tails: Vec<f64> = rows
+        .iter()
+        .map(|row| {
+            let letters = row.len() - row.iter().rev().take_while(|c| c.0 == ' ').count();
+            row.get(letters..).filter(|spaces| letters > 0 && !spaces.is_empty()).map_or(Ok(0.0), &measure)
+        })
+        .collect::<Result<_, _>>()?;
     let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance)?;
     let ShapedRows { runs: shaped_runs, advances: segment_advances, char_advances } = shaped;
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
@@ -4549,6 +4557,8 @@ pub(crate) fn rewrite_styled_block(
         let body_after = body_after(style, block, new_paragraphs, row_index);
         let asked = body_alignment(body_after, asked);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
+        // Right-aligned, the last letter stands at the edge: a space typed after it goes past it.
+        let w = if align == crate::added::Align::Right { w - row_tails.get(row_index).copied().unwrap_or(0.0) } else { w };
         // A paragraph typed into this one is laid out from the paragraph's first row, as it stands.
         let source_row = |row: usize| {
             let hard = row_soft.get(row) != Some(&true);

@@ -548,9 +548,15 @@ pub(crate) fn rewrite_block_unchecked(
     Ok(edit)
 }
 
-/// Whether a one-row left-to-right paragraph is right-aligned, and so should keep its right edge
-/// as its text changes (PdfCraft #2582, #10020). Its left edge is on no margin and lines up with
-/// no other text, and its right edge is
+/// Where the last letter of a row ends: a space typed after it is no part of its edge.
+fn letters_end(row: &[usize], lines: &[TextLine]) -> f64 {
+    row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| &l.ink).map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Whether a left-to-right paragraph is right-aligned, and so should keep its right edge as its
+/// text changes (PdfCraft #2582, #10020). Of several rows it is when all end at one edge and the
+/// last starts far to the right of the first. A single row is when its left edge is on no margin
+/// and lines up with no other text, and its right edge is
 ///
 /// - on the right margin;
 /// - or level with the right edge of two other lines, or of one whose left edge lines up with
@@ -559,31 +565,58 @@ pub(crate) fn rewrite_block_unchecked(
 /// Level is half a point: on a page of ragged lines some line ends within a few points of any
 /// place, and a row taken for right-aligned by such a line would move under the typing. A row that
 /// fits none of it keeps growing to the right from its left edge.
-fn right_anchored_row(b: &TextBlock, lines: &[TextLine], margins: [f64; 2]) -> bool {
-    if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
+fn right_anchored(b: &TextBlock, lines: &[TextLine], margins: [f64; 2]) -> bool {
+    let (left, right) = (b.rect[0], b.rows.iter().map(|row| letters_end(row, lines)).fold(f64::NEG_INFINITY, f64::max));
+    if b.rotation.abs() > 0.01 || ![left, right, margins[0], margins[1]].iter().all(|v| v.is_finite()) {
         return false;
     }
-    let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
-    let near = row.size.abs().clamp(0.5, 4.0);
-    let (left, right) = (b.rect[0], b.rect[2]);
-    if ![left, right, margins[0], margins[1]].iter().all(|v| v.is_finite()) {
-        return false;
+    let near = b.size.abs().clamp(0.5, 4.0);
+    if b.rows.len() > 1 {
+        let last = b.rows.last().and_then(|row| super::regions::row_rect(row, lines));
+        return b.rows.iter().all(|row| (letters_end(row, lines) - right).abs() <= 0.5)
+            && last.is_some_and(|last| last[0] - left > b.size.abs() * 4.0);
     }
+    let others = || lines.iter().enumerate().filter(|(i, l)| !b.lines.contains(i) && !l.text.trim().is_empty());
     // Whether line `own` starts where another line does.
-    let starts_level = |own: usize, left: f64| lines.iter().enumerate().any(|(i, l)| i != own && (l.rect[0] - left).abs() <= near);
-    let own = b.lines.first().copied().unwrap_or_default();
-    if (left - margins[0]).abs() <= near || starts_level(own, left) {
+    let starts_level = |own: Option<usize>, left: f64, by: f64| others().any(|(i, l)| Some(i) != own && (l.rect[0] - left).abs() <= by);
+    // A row that ends right on the margin comes past the other lines' left edge, and close to the
+    // left margin, as it is typed on: only one that starts just there says nothing.
+    let level = if (right - margins[1]).abs() <= 0.5 { 0.02 } else { near };
+    if (left - margins[0]).abs() <= level || starts_level(None, left, level) {
         return false;
     }
     if (right - margins[1]).abs() <= near {
         return true;
     }
-    let mut level = lines.iter().enumerate().filter(|(i, l)| *i != own && (l.rect[2] - right).abs() <= 0.5);
-    match (level.next(), level.next()) {
+    let mut ends = others().filter(|(i, _)| (letters_end(&[*i], lines) - right).abs() <= 0.5);
+    match (ends.next(), ends.next()) {
         (Some(_), Some(_)) => true,
-        (Some((i, other)), None) => !starts_level(i, other.rect[0]),
+        (Some((i, other)), None) => !starts_level(Some(i), other.rect[0], near),
         _ => false,
     }
+}
+
+/// The edges a new text of block `b` is set right-aligned between, where `b` is right-aligned
+/// ([`right_anchored`]) and nothing else is asked for that says where its text goes.
+fn right_column(doc: &Document, page: usize, b: &TextBlock, lines: &[TextLine], text: Option<&str>, style: &BlockStyle) -> Option<[f64; 2]> {
+    let asked = style.width.is_some()
+        || style.offset.is_some()
+        || style.indent.is_some()
+        || style.in_column.is_some()
+        || !matches!(style.align, None | Some(crate::added::Align::Right));
+    if asked || !text.is_some_and(|t| t != b.editor_text && t != b.reflow_text && !crate::bidi::rtl_base(t)) {
+        return None;
+    }
+    let found = pdfcraft_model::page(doc, page)?;
+    let (crop, sides) = (found.crop(doc), super::side_margins(doc, &found));
+    let margins = [crop[0] + sides[0], crop[2] - sides[1]];
+    let right = b.rows.iter().map(|row| letters_end(row, lines)).fold(f64::NEG_INFINITY, f64::max);
+    // A row nearly as wide as the page has its middle near the page's: with its end right on the
+    // margin and its middle off the page's by more than a rounding, it is no centred title.
+    let middle = (crop[0] + crop[2]) / 2.0;
+    let on_margin = (right - margins[1]).abs() <= 0.5 && ((b.rect[0] + right) / 2.0 - middle).abs() > 0.01;
+    let centred = !on_margin && is_centred(b, lines, middle, b.size);
+    (!centred && right_anchored(b, lines, margins)).then(|| [margins[0].min(b.rect[0]), right])
 }
 
 /// What a paragraph rewrite must leave on its page: the letters the page shows between its crop
@@ -2021,6 +2054,20 @@ pub(crate) fn rewrite_block_from(
         }
         None => style,
     };
+    // Right-aligned text grows to the left: it is set from the left margin to where its rows end.
+    let righted;
+    let style = match right_column(doc, page, &b, &lines, text, style) {
+        Some([left, right]) => {
+            righted = BlockStyle {
+                align: Some(crate::added::Align::Right),
+                width: Some(right - left),
+                offset: Some([left - b.rect[0], 0.0]),
+                ..style.clone()
+            };
+            &righted
+        }
+        None => style,
+    };
     // An indent leaves the paragraph room for its text: pressed on and on, it squeezed a heading to
     // a letter a row at the page's edge, and what lay under it off the page.
     let limited;
@@ -2165,6 +2212,7 @@ pub(crate) fn rewrite_block_from(
     // Right-to-left text (more Hebrew or Arabic letters than Latin) is right-aligned unless an
     // alignment is asked for, and a single right-to-left line keeps its right edge as it grows.
     let rtl = crate::bidi::rtl_base(&flat);
+    let anchored_right = rtl && upright && style.width.is_none() && members.len() == 1;
     // The paragraph's width along its lines: in user space unless it is turned.
     let frame = if upright {
         b.rect
@@ -2176,22 +2224,13 @@ pub(crate) fn rewrite_block_from(
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let sides = super::side_margins(doc, &p);
-    // A left-to-right row found right-aligned keeps its right edge only when no other alignment is
-    // asked for: those measure from the left edge.
-    let right_row = !rtl
-        && !centred
-        && style.indent.is_none()
-        && matches!(style.align, None | Some(crate::added::Align::Right))
-        && right_anchored_row(&b, &lines, [crop[0] + sides[0], crop[2] - sides[1]]);
-    let anchored_right = (rtl || right_row) && upright && style.width.is_none() && members.len() == 1;
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (b.rect[0] + dx)));
     let move_dx = dx + effective_indent;
     let geometry = ParaGeometry {
         rect: b.rect,
         frame,
         crop,
-        sides,
+        sides: super::side_margins(doc, &p),
         column: super::column(doc, &p, b.rect, b.rows.len()),
         upright,
         k,
@@ -2228,7 +2267,7 @@ pub(crate) fn rewrite_block_from(
     let align = if centred {
         Some(crate::added::Align::Center)
     } else {
-        style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)).or(auto_justified.map(|_| crate::added::Align::Justify))
+        style.align.or(rtl.then_some(crate::added::Align::Right)).or(auto_justified.map(|_| crate::added::Align::Justify))
     };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };

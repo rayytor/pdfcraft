@@ -688,3 +688,43 @@ fn text_pushed_down_moves_its_own_clip_too() {
     assert!(field[3] < 675.0, "pushed below its old place: {field:?}");
     assert!(ink_in(&doc, field) > 0, "and drawn there");
 }
+
+/// Typed on key by key, as Dokuman does, a right-aligned row (in one style or two) keeps its right
+/// edge: before and after it wraps, and when the text is taken away again. PdfCraft's fix holds
+/// for a row whose text is replaced, not for one that is added to.
+#[test]
+fn a_right_aligned_row_keeps_its_right_edge_under_typing() {
+    let style = text::BlockStyle { paragraphs: true, push_below: true, list_item: true, ..Default::default() };
+    let long = " and more words of a long text, on and on until it is far too long for one row of the page, wraps";
+    for row in ["474.612 740 Td (15 October 2026) Tj", "460.9 740 Td (15 ) Tj /F6 12 Tf (October 2026) Tj"] {
+        let mut doc = text_page(&format!("BT /F1 12 Tf {row} ET BT /F1 12 Tf 60 600 Td (Other text of the page) Tj ET"));
+        let mut rows = 1;
+        for end in (1..=long.len()).chain((0..long.len()).rev()) {
+            let draft = format!("15 October 2026{}", &long[..end]);
+            text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+            let block = text::text_blocks(&doc, 0).unwrap().swap_remove(0);
+            let lines = text::text_lines(&doc, 0).unwrap();
+            for row in &block.rows {
+                let words: Vec<_> = row.iter().flat_map(|i| &lines[*i].ink).collect();
+                let (left, right) = (words.iter().map(|r| r[0]).fold(f64::MAX, f64::min), words.iter().map(|r| r[2]).fold(0.0, f64::max));
+                assert!((right - 564.0).abs() < 0.5 && left > 35.5, "{draft:?}: {left} to {right}");
+            }
+            rows = rows.max(block.rows.len());
+        }
+        assert_eq!(rows, 2, "it wrapped on the way");
+        let line = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().filter(|l| l.baseline()[1] > 700.0).map(|l| l.rect[2]).fold(0.0, f64::max);
+        assert!((line - 564.0).abs() < 0.5, "back where it was: {line}");
+    }
+}
+
+/// An indented line that happens to end about where another line of a ragged page ends is not
+/// right-aligned: it stays where it starts as it is typed on.
+#[test]
+fn an_indented_line_ending_near_another_stays_where_it_starts() {
+    let mut doc =
+        text_page("BT /F1 12 Tf 90 740 Td (An indented line of its own) Tj ET BT /F1 12 Tf 60 600 Td (Other text of this page, longer it) Tj ET");
+    let before = text::text_lines(&doc, 0).unwrap();
+    assert!((before[0].rect[2] - before[1].rect[2]).abs() < 4.0, "they end close to each other: {before:?}");
+    text::rewrite_block(&mut doc, 0, 0, Some("An indented line of its own, longer"), &text::BlockStyle::default()).unwrap();
+    assert!((text::text_lines(&doc, 0).unwrap()[0].rect[0] - before[0].rect[0]).abs() < 0.01);
+}
