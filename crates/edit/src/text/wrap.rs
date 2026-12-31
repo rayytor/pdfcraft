@@ -378,6 +378,10 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
             Item::Picture(i) => picture_moves.entry(shift.to_bits()).or_default().push(*i),
         }
     }
+    if !path_moves.is_empty() {
+        let paths = page_paths(doc, page)?;
+        super::push::leave_text_clips(doc, page, &paths, &mut path_moves, &text_moves)?;
+    }
     translate_shows(doc, page, &text_moves)?;
     // Moving text changes no path or picture, nor their order, so their indexes still hold.
     if !path_moves.is_empty() {

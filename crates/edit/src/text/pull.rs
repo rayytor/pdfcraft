@@ -339,18 +339,20 @@ fn bands(things: &[(Thing, [f64; 4])]) -> Vec<(Vec<usize>, f64, f64)> {
 /// Moves `things` of `page` by `offset`: paths first (their operators are indexed as the page is
 /// now), then pictures, then paragraphs, each found again by its text and box.
 fn translate(doc: &mut Document, page: usize, body: &Body, things: &[Thing], clips: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
-    let moves: BTreeMap<usize, f64> = things
+    let paragraphs: Vec<usize> = things.iter().filter_map(|t| if let Thing::Paragraph(i) = t { Some(*i) } else { None }).collect();
+    let mut moves: BTreeMap<usize, f64> = things
         .iter()
         .filter_map(|t| if let Thing::Path(i) = t { Some(*i) } else { None })
         .chain(clips.iter().copied())
         .map(|i| (i, -offset[1]))
         .collect();
+    let texts = super::rewrite::paragraph_ops(doc, page, &paragraphs, false)?.into_iter().map(|op| (op, offset)).collect();
+    super::push::leave_text_clips(doc, page, &body.paths, &mut moves, &texts)?;
     translate_paths(doc, page, &body.paths, &moves)?;
     let pictures: Vec<usize> = things.iter().filter_map(|t| if let Thing::Picture(i) = t { Some(*i) } else { None }).collect();
     if !pictures.is_empty() {
         translate_images(doc, page, &pictures, offset)?;
     }
-    let paragraphs: Vec<usize> = things.iter().filter_map(|t| if let Thing::Paragraph(i) = t { Some(*i) } else { None }).collect();
     if !paragraphs.is_empty() {
         let now = text_blocks(doc, page)?;
         let found = paragraphs

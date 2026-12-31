@@ -7,8 +7,8 @@ use super::fallback::{
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
-    content_streams, dropped_advances, dropped_side_effects, joined, page_dict, reopen_text_object, rewritten_contents, show_side_effects, splice,
-    text_lines,
+    content_streams, dropped_advances, dropped_side_effects, first_op_after_damage, joined, page_dict, reopen_text_object, rewritten_contents,
+    show_side_effects, splice, text_lines,
 };
 use super::{
     Dict, Document, EditError, GapStretch, HashMap, HashSet, LOOSE_GAP_STRETCH, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession,
@@ -2509,6 +2509,125 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     translate_shows(doc, page, &selected.into_iter().map(|op| (op, offset)).collect())
 }
 
+/// The rectangles (`re`) of the clips that go with the text `moves` moves, being its alone
+/// ([`own_clip_scopes`]): whoever moves the page's drawings too leaves these out, or they would
+/// be moved twice.
+pub(super) fn clips_moving_with(
+    doc: &Document,
+    page: usize,
+    moves: &std::collections::BTreeMap<usize, [f64; 2]>,
+) -> Result<std::collections::BTreeSet<usize>, EditError> {
+    let p = page_dict(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let pieces = joined(&streams);
+    let ops = pieces.parse().ops;
+    let hidden = first_op_after_damage(&streams, &pieces, &ops);
+    let scopes = own_clip_scopes(&ops, moves, hidden);
+    // The rectangle is the first operator after the scope's `q` and its transformations.
+    Ok(scopes.into_iter().filter_map(|s| (s.q + 1..s.end).find(|i| ops.get(*i).is_some_and(|o| o.is("re")))).collect())
+}
+
+/// Operators a field's own clip scope may hold besides its clip and text: text and colour state,
+/// marked content, and the text-showing operators themselves (and, inside a nested `q … Q` such
+/// as an edit writes, `cm`). Anything that paints otherwise (a path, a picture, a shading) makes
+/// the clip shared, not the text's own.
+const IN_OWN_CLIP: [&str; 40] = [
+    "BT", "ET", "Tj", "TJ", "'", "\"", "Tf", "Tc", "Tw", "Tz", "TL", "Ts", "Tr", "Td", "TD", "Tm", "T*", "g", "G", "rg", "RG", "k", "K", "cs", "CS",
+    "sc", "SC", "scn", "SCN", "gs", "w", "J", "j", "M", "d", "ri", "i", "BMC", "BDC", "EMC",
+];
+
+/// Whether a `TJ` shows glyphs: one of numbers only (the shift an earlier move wrote around a
+/// row) shows nothing.
+fn shows_glyphs(op: &Op) -> bool {
+    !op.is("TJ") || op.operands.iter().any(|a| matches!(a, Object::Array(items) if items.iter().any(|i| matches!(i, Object::String(_)))))
+}
+
+/// A clip scope [`own_clip_scopes`] found: its `q` and `Q`, the CTM at its `q`, and how far all of
+/// its text moves.
+struct ClipScope {
+    q: usize,
+    end: usize,
+    ctm: Matrix,
+    offset: [f64; 2],
+}
+
+/// The scopes `q [cm…] re W n … Q` whose clip holds only text and whose text-showing operators
+/// all move by one offset (`moves`), as report generators draw each field (#9276).
+/// Such a clip belongs to the selected text alone, so it may move with it. A scope whose `Q` is
+/// at or past `hidden` ([`first_op_after_damage`]) is left out: a stream between that wasn't
+/// read may draw in it too.
+fn own_clip_scopes(ops: &[Op], moves: &std::collections::BTreeMap<usize, [f64; 2]>, hidden: usize) -> Vec<ClipScope> {
+    let is_show = |o: &Op| o.is("Tj") || (o.is("TJ") && shows_glyphs(o)) || o.is("'") || o.is("\"");
+    let mut scopes = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut stack = Vec::new();
+    let mut i = 0;
+    // A field's clip nested in a shared one (often a page-wide clip) is judged on its own: the
+    // shared clip stays, and the text shows wherever that allows. The walk stays linear without
+    // skipping nested scopes: `re` ends a scan, and a nested clip's scan starts after its `re`.
+    while let Some(op) = ops.get(i) {
+        if op.is("q") {
+            let mut j = i + 1;
+            while ops.get(j).is_some_and(|o| o.is("cm")) {
+                j += 1;
+            }
+            let clip = ops.get(j).is_some_and(|o| o.is("re"))
+                && ops.get(j + 1).is_some_and(|o| o.is("W") || o.is("W*"))
+                && ops.get(j + 2).is_some_and(|o| o.is("n"));
+            if clip {
+                let mut k = j + 3;
+                let mut shows = 0_usize;
+                let mut own = true;
+                let mut offset: Option<[f64; 2]> = None;
+                let mut depth = 0_usize;
+                while let Some(o) = ops.get(k) {
+                    if o.is("q") && depth < 64 {
+                        depth += 1;
+                    } else if o.is("Q") {
+                        let Some(up) = depth.checked_sub(1) else { break };
+                        depth = up;
+                    } else if !(IN_OWN_CLIP.iter().any(|name| o.is(name)) || (depth > 0 && o.is("cm"))) {
+                        break;
+                    }
+                    if is_show(o) {
+                        let by = moves.get(&k).copied();
+                        own &= by.is_some() && offset.is_none_or(|o| Some(o) == by);
+                        offset = by;
+                        shows += 1;
+                    }
+                    k += 1;
+                }
+                // A scan stopped by other drawing, short of its `Q`, found a shared clip.
+                if own
+                    && shows > 0
+                    && k < hidden
+                    && ops.get(k).is_some_and(|o| o.is("Q"))
+                    && let Some(offset) = offset
+                {
+                    scopes.push(ClipScope { q: i, end: k, ctm, offset });
+                }
+            }
+        }
+        match op.op.as_slice() {
+            b"q" => {
+                if stack.len() >= 1024 {
+                    break;
+                }
+                stack.push(ctm);
+            }
+            b"Q" => ctm = stack.pop().unwrap_or(ctm),
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    ctm = Matrix(m).then(&ctm);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    scopes
+}
+
 /// [`translate_blocks`] for single operators: each of `moves` (an operator's index among the
 /// page's streams parsed joined, and how far it moves in user space) is moved on its own, so rows
 /// of one paragraph can move apart (Dokuman: text making room for a picture, `text/wrap.rs`).
@@ -2527,6 +2646,32 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     // Keep full precision: a tiny rounded text-space change can be magnified by a CTM,
     // and restoring rise/spacing must not alter following unselected text.
     let n = Object::Real;
+    // Text alone in a clip of its own moves with that clip (PdfCraft #9276): one translation after
+    // the scope's `q` moves both, where moving the glyphs alone would leave them clipped out.
+    let hidden = first_op_after_damage(&streams, &pieces, &ops);
+    let mut in_moved_clip = std::collections::BTreeSet::new();
+    for ClipScope { q, end, ctm, offset } in own_clip_scopes(&ops, moves, hidden) {
+        let inverse = Matrix([ctm.0[0], ctm.0[1], ctm.0[2], ctm.0[3], 0.0, 0.0]).invert();
+        let Some([a, b, c, d, _, _]) = inverse.map(|m| m.0) else { continue };
+        let (dx, dy) = (a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]);
+        if ![dx, dy].iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+            continue;
+        }
+        // A translation already first in the scope (one an earlier move put there) takes this
+        // one too, so moving a field again doesn't add a `cm` each time.
+        let first = ops.get(q + 1).filter(|o| o.is("cm")).and_then(|o| o.nums::<6>());
+        match first {
+            Some([1.0, 0.0, 0.0, 1.0, e, f]) => {
+                patches.insert(q + 1, vec![Op::new("cm", [1.0, 0.0, 0.0, 1.0, e + dx, f + dy].into_iter().map(n).collect())]);
+            }
+            _ => {
+                let open = ops.get(q).cloned().ok_or_else(|| EditError::Invalid("a selected text operation is missing".into()))?;
+                patches.insert(q, vec![open, Op::new("cm", [1.0, 0.0, 0.0, 1.0, dx, dy].into_iter().map(n).collect())]);
+            }
+        }
+        in_moved_clip.extend(q..end);
+    }
+    let mut moved = std::collections::BTreeSet::new();
     for s in shown.into_iter() {
         let Some(&offset) = moves.get(&s.op) else { continue };
         if !(0..=3).contains(&s.state.render_mode) {
@@ -2539,6 +2684,10 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
             .ok_or_else(|| EditError::Invalid("a selected paragraph has no font".into()))?;
         if vertical_encoding(doc, &font)? {
             return Err(EditError::Invalid("vertical text cannot be moved in a group".into()));
+        }
+        moved.insert(s.op);
+        if in_moved_clip.contains(&s.op) {
+            continue;
         }
         let inverse = s.tm.then(&s.state.ctm).invert().ok_or_else(|| EditError::Invalid("a selected paragraph has no area".into()))?;
         let [a, b, c, d, _, _] = inverse.0;
@@ -2590,11 +2739,8 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     }
     // A line's operators also hold the marked-content operators around its glyphs (an
     // `/ActualText` span); they show nothing and stay as they are.
-    // A `TJ` of numbers only (the shift an earlier move wrote around a row) shows nothing either.
-    let shows_glyphs =
-        |o: &Op| !o.is("TJ") || o.operands.iter().any(|a| matches!(a, Object::Array(items) if items.iter().any(|i| matches!(i, Object::String(_)))));
     let showing = moves.keys().filter(|i| ops.get(**i).is_some_and(|o| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k)) && shows_glyphs(o))).count();
-    if patches.len() != showing {
+    if moved.len() != showing {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
     // The underlines and highlights of the moved text go as far.

@@ -571,7 +571,14 @@ pub(super) fn move_below(
     }
 
     // Drawn paths first: their operator indexes are from the page as it is now.
-    let moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
+    let mut moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
+    let mut texts: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
+    for (t, s) in &shifts {
+        if let Thing::Paragraph(i) = t {
+            texts.extend(super::rewrite::paragraph_ops(doc, page, &[*i], false)?.into_iter().map(|op| (op, [0.0, -s])));
+        }
+    }
+    leave_text_clips(doc, page, &paths, &mut moves, &texts)?;
     translate_paths(doc, page, &paths, &moves)?;
     let mut pictures: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     let mut paragraphs: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -944,6 +951,22 @@ pub(super) fn transformations(ops: &[Op]) -> Vec<Matrix> {
         }
     }
     ctms
+}
+
+/// Takes out of `moves` (paths to move, as [`translate_paths`] takes them) the clips that go with
+/// the text `texts` moves (its operators, with how far each goes).
+pub(super) fn leave_text_clips(
+    doc: &Document,
+    page: usize,
+    paths: &[PagePath],
+    moves: &mut BTreeMap<usize, f64>,
+    texts: &BTreeMap<usize, [f64; 2]>,
+) -> Result<(), EditError> {
+    if moves.keys().any(|i| paths.get(*i).is_some_and(|p| p.clips && !p.painted)) {
+        let clips = super::rewrite::clips_moving_with(doc, page, texts)?;
+        moves.retain(|i, _| !paths.get(*i).is_some_and(|p| p.ops.iter().any(|op| clips.contains(op))));
+    }
+    Ok(())
 }
 
 /// Moves paths `moves` (index into `paths` → points down) by rewriting their coordinates, in the
