@@ -25,7 +25,7 @@ use super::fallback::drop_unused_fallback_fonts;
 
 use super::{
     BlockKey, BlockStyle, EditError, LineEdit, Read, TextSession, content_streams, joined, page_dict, rewrite_block_unchecked, rewritten_contents,
-    splice, text_blocks, translate_blocks,
+    splice, text_blocks,
 };
 
 /// A gap wider than this many of the paragraph's rows gives up its extra room before what lies
@@ -575,33 +575,23 @@ pub(super) fn move_below(
     let mut texts: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
     for (t, s) in &shifts {
         if let Thing::Paragraph(i) = t {
-            texts.extend(super::rewrite::paragraph_ops(doc, page, &[*i], false)?.into_iter().map(|op| (op, [0.0, -s])));
+            texts.extend(super::rewrite::paragraph_ops(doc, page, &[*i], true)?.into_iter().map(|op| (op, [0.0, -s])));
         }
     }
     leave_text_clips(doc, page, &paths, &mut moves, &texts)?;
     translate_paths(doc, page, &paths, &moves)?;
+    // The paragraphs by the operators read before anything moved (moving the drawings changed no
+    // operator's index): looked up again, texts a moved panel no longer lies behind, or half of
+    // them moved, would group otherwise and not be found.
+    super::rewrite::translate_shows(doc, page, &texts)?;
     let mut pictures: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    let mut paragraphs: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (t, s) in &shifts {
-        match t {
-            Thing::Picture(i) => pictures.entry(s.to_bits()).or_default().push(*i),
-            Thing::Paragraph(i) => paragraphs.entry(s.to_bits()).or_default().push(*i),
-            Thing::Path(_) => {}
+        if let Thing::Picture(i) = t {
+            pictures.entry(s.to_bits()).or_default().push(*i);
         }
     }
     for (shift, indexes) in pictures {
         crate::images::translate_images(doc, page, &indexes, [0.0, -f64::from_bits(shift)])?;
-    }
-    // Paragraphs that moved regroup the page, so each group is found again by text and box.
-    for (shift, indexes) in paragraphs {
-        let now = text_blocks(doc, page)?;
-        let found = indexes
-            .iter()
-            .map(|i| {
-                BlockKey::of(&blocks[*i]).find(&now, *i).ok_or_else(|| EditError::Invalid("a paragraph below the edit could not be moved".into()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        translate_blocks(doc, page, &found, [0.0, -f64::from_bits(shift)])?;
     }
     Ok(Some(shifts.first().map_or(0.0, |(_, s)| -s)))
 }

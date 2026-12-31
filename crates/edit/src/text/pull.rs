@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pdfcraft_cos::Document;
 
 use super::push::{PagePath, furniture_where, page_paths, translate_paths};
-use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines, translate_blocks};
+use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines};
 use crate::images::{ImageChange, change_image, translate_images};
 use crate::objects::{ObjectKind, ObjectTarget, copy_objects_with_paths, paste_objects};
 
@@ -337,7 +337,8 @@ fn bands(things: &[(Thing, [f64; 4])]) -> Vec<(Vec<usize>, f64, f64)> {
 }
 
 /// Moves `things` of `page` by `offset`: paths first (their operators are indexed as the page is
-/// now), then pictures, then paragraphs, each found again by its text and box.
+/// now), then the paragraphs by their operators as read before (moving a path changes no operator's
+/// index, but texts a moved panel no longer lies behind would group otherwise), then pictures.
 fn translate(doc: &mut Document, page: usize, body: &Body, things: &[Thing], clips: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     let paragraphs: Vec<usize> = things.iter().filter_map(|t| if let Thing::Paragraph(i) = t { Some(*i) } else { None }).collect();
     let mut moves: BTreeMap<usize, f64> = things
@@ -346,30 +347,24 @@ fn translate(doc: &mut Document, page: usize, body: &Body, things: &[Thing], cli
         .chain(clips.iter().copied())
         .map(|i| (i, -offset[1]))
         .collect();
-    let texts = super::rewrite::paragraph_ops(doc, page, &paragraphs, false)?.into_iter().map(|op| (op, offset)).collect();
+    let texts = super::rewrite::paragraph_ops(doc, page, &paragraphs, true)?.into_iter().map(|op| (op, offset)).collect();
     super::push::leave_text_clips(doc, page, &body.paths, &mut moves, &texts)?;
     translate_paths(doc, page, &body.paths, &moves)?;
+    super::rewrite::translate_shows(doc, page, &texts)?;
     let pictures: Vec<usize> = things.iter().filter_map(|t| if let Thing::Picture(i) = t { Some(*i) } else { None }).collect();
     if !pictures.is_empty() {
         translate_images(doc, page, &pictures, offset)?;
-    }
-    if !paragraphs.is_empty() {
-        let now = text_blocks(doc, page)?;
-        let found = paragraphs
-            .iter()
-            .map(|i| {
-                BlockKey::of(&body.blocks[*i])
-                    .find(&now, *i)
-                    .ok_or_else(|| EditError::Invalid("a paragraph of the next page could not be moved".into()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        translate_blocks(doc, page, &found, offset)?;
     }
     Ok(())
 }
 
 /// Takes `things` off `page`.
 fn remove(doc: &mut Document, page: usize, body: &Body, things: &[Thing]) -> Result<(), EditError> {
+    // The paragraphs' text by its place among the page's text operators, read before anything goes:
+    // without the panel behind them, or with some of the cells of a table gone, the texts left
+    // group otherwise, and a paragraph looked up then was not found and stayed behind.
+    let paragraphs: Vec<usize> = things.iter().filter_map(|t| if let Thing::Paragraph(i) = t { Some(*i) } else { None }).collect();
+    let texts = super::rewrite::shown_places(doc, page, &paragraphs)?;
     let paths: Vec<usize> = things.iter().filter_map(|t| if let Thing::Path(i) = t { Some(*i) } else { None }).collect();
     super::push::delete_paths(doc, page, &body.paths, &paths)?;
     // A deleted picture renumbers those after it: from the last to the first.
@@ -378,21 +373,7 @@ fn remove(doc: &mut Document, page: usize, body: &Body, things: &[Thing]) -> Res
     for i in pictures {
         change_image(doc, page, i, &ImageChange::Delete)?;
     }
-    // The paragraphs go in one pass, each found by its text and box as the page is read now.
-    // Taken off one by one, the ones left could group anew after each: the cells of a table
-    // pushed under the page's foot read as one paragraph once a cell had gone, that paragraph
-    // was found nowhere, and it stayed behind under the page, where nothing shows it.
-    let now = text_blocks(doc, page)?;
-    let found: Vec<usize> = things
-        .iter()
-        .filter_map(|t| if let Thing::Paragraph(i) = t { BlockKey::of(&body.blocks[*i]).find(&now, *i) } else { None })
-        .collect::<BTreeSet<usize>>()
-        .into_iter()
-        .collect();
-    if !found.is_empty() {
-        super::rewrite::delete_blocks(doc, page, &found)?;
-    }
-    Ok(())
+    super::rewrite::delete_shown(doc, page, &texts)
 }
 
 /// A row of a paragraph: its top and bottom, the operators that show it, and their boxes.

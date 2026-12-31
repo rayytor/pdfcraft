@@ -728,3 +728,29 @@ fn an_indented_line_ending_near_another_stays_where_it_starts() {
     text::rewrite_block(&mut doc, 0, 0, Some("An indented line of its own, longer"), &text::BlockStyle::default()).unwrap();
     assert!((text::text_lines(&doc, 0).unwrap()[0].rect[0] - before[0].rect[0]).abs() < 0.01);
 }
+/// Typing a heading longer moves the coloured panel under it before the texts in and below the
+/// panel; those are still the texts to move once the panel no longer lies behind them. Every
+/// letter goes in, and the panel keeps its texts.
+#[test]
+fn a_heading_typed_longer_moves_a_panel_with_its_texts() {
+    let style = text::BlockStyle { push_below: true, list_item: true, paragraphs: true, ..Default::default() };
+    let mut doc = text_page(
+        "0.85 0.92 1 rg 60 610 300 60 re f 0 g BT /F1 18 Tf 72 700 Td (Yearly report) Tj /F6 11 Tf 0 -20 Td (Prepared for the board) Tj ET \
+         BT /F1 12 Tf 72 640 Td (Text in the panel) Tj ET BT /F1 12 Tf 72 620 Td (Second row in it) Tj 0 -18 Td (Outside, under the panel) Tj ET",
+    );
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|b| b.reflow_text).collect::<Vec<_>>();
+    let below = ["Prepared for the board", "Text in the panel\nSecond row in it", "Outside, under the panel"];
+    let mut draft = "Yearly report".to_owned();
+    assert_eq!(texts(&doc)[1..], below);
+    let gap = |doc: &Document| text::text_blocks(doc, 0).unwrap()[2].rect[1] - text::painted_paths(doc, 0)[0][1];
+    let before = gap(&doc);
+    for c in " of the whole school for all of its many classes and for everyone who teaches in them".chars() {
+        draft.push(c);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+        let now = texts(&doc);
+        assert_eq!(now[0], draft);
+        assert_eq!(now[1..], below, "{draft:?}");
+        assert!((gap(&doc) - before).abs() < 0.01, "{draft:?}: the panel goes as far as its texts");
+    }
+    assert!(text::text_blocks(&doc, 0).unwrap()[2].rect[3] < 640.0, "what is below did move");
+}

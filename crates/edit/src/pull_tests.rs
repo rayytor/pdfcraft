@@ -204,6 +204,57 @@ fn a_paragraph_that_overflows_is_split_where_the_page_ends() {
     assert_eq!(there[2].0, "Second page first.");
 }
 
+/// A coloured panel that overflows goes to the next page with all of its texts, though without the
+/// panel behind them the texts left group otherwise: none stays behind, and none is there twice.
+/// The next page's own panel and texts move down together.
+#[test]
+fn a_panel_that_overflows_takes_all_its_texts_along() {
+    let panel = |y: f64| format!("0.8 0.9 1 rg 60 {y} 300 26 re f 0 g");
+    let first = [
+        line(700.0, "First page text."),
+        line(100.0, "First page last."),
+        panel(54.0),
+        line(70.0, "In the panel."),
+        line(58.0, "Also in the panel."),
+        line(46.0, "Under the panel."),
+    ]
+    .join(" ");
+    let second = [
+        panel(684.0),
+        line(700.0, "Second page panel."),
+        line(688.0, "More of its panel."),
+        line(676.0, "Second page text."),
+        line(100.0, "Its last line."),
+    ]
+    .join(" ");
+    let mut doc = book(&[&first, &second, &[line(700.0, "Third page."), line(100.0, "Its last line.")].join(" ")]);
+    assert!(text::push_to_next_page(&mut doc, 0).unwrap());
+    let doc = reopen(&doc);
+    let (here, there) = (rows(&doc, 0), rows(&doc, 1));
+    let names = |rows: &[(String, f64)]| rows.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&here), ["First page text.", "First page last."]);
+    assert_eq!(
+        names(&there),
+        [
+            "In the panel.",
+            "Also in the panel.",
+            "Under the panel.",
+            "Second page panel.",
+            "More of its panel.",
+            "Second page text.",
+            "Its last line."
+        ]
+    );
+    assert_eq!(text::painted_paths(&doc, 0).len(), 0);
+    let mut panels = text::painted_paths(&doc, 1);
+    panels.sort_by(|a, b| b[1].total_cmp(&a[1]));
+    // Each panel lies under its two texts as before: its lower edge 4 pt below the second one.
+    for (panel, second) in panels.iter().zip([1, 4]) {
+        assert!((there[second].1 - panel[1] - 4.0).abs() < 0.01, "{panel:?} {there:?}");
+    }
+    assert_eq!(panels.len(), 2);
+}
+
 /// Whether `page` draws anything dark in the user-space box `r` (pages 600 × 800 at scale 1).
 fn inks(doc: &Document, page: usize, r: [f64; 4]) -> bool {
     let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();

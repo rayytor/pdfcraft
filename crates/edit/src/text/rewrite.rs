@@ -177,11 +177,53 @@ fn delete_blocks_but(doc: &mut Document, page: usize, blocks: &[usize], stays: O
     targets.iter().try_for_each(|line| line.ensure_editable())?;
     let mut dropped = coincident_ops(&lines, &targets);
     dropped.extend(targets.iter().flat_map(|l| l.ops.iter().copied()));
-    let staying = stays.and_then(|i| all.get(i)).into_iter().flat_map(|b| &b.lines).filter_map(|i| lines.get(*i)).flat_map(|l| &l.ops);
+    drop_ops(doc, page, &lines, dropped, stays.and_then(|i| all.get(i)))
+}
+
+/// Where the text of paragraphs `blocks` (indexes into [`text_blocks`]) stands among the text
+/// `page` shows: 0 is its first text-showing operator. Taking drawings or pictures off the page
+/// does not change these places, as it does the operators' indexes.
+pub(super) fn shown_places(doc: &Document, page: usize, blocks: &[usize]) -> Result<std::collections::BTreeSet<usize>, EditError> {
+    let ops = paragraph_ops(doc, page, blocks, true)?;
+    Ok(showing_ops(doc, page)?.into_iter().enumerate().filter(|(_, op)| ops.contains(op)).map(|(place, _)| place).collect())
+}
+
+/// The indexes of the operators of `page` that show text, in order.
+fn showing_ops(doc: &Document, page: usize) -> Result<Vec<usize>, EditError> {
+    let ops = joined(&content_streams(doc, &page_dict(doc, page)?.dict)?).parse().ops;
+    Ok(ops.iter().enumerate().filter(|(_, o)| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k))).map(|(i, _)| i).collect())
+}
+
+/// [`delete_blocks`] for the text at `places` ([`shown_places`]), however it groups now.
+pub(super) fn delete_shown(doc: &mut Document, page: usize, places: &std::collections::BTreeSet<usize>) -> Result<(), EditError> {
+    if places.is_empty() {
+        return Ok(());
+    }
+    let showing = showing_ops(doc, page)?;
+    let shows: std::collections::HashSet<usize> = showing.iter().copied().collect();
+    let mut dropped: std::collections::HashSet<usize> = places.iter().filter_map(|place| showing.get(*place).copied()).collect();
+    let lines = text_lines(doc, page)?;
+    // A row that goes whole takes along what else is its own: its marked content and its shadow.
+    let whole: Vec<&TextLine> = lines.iter().filter(|l| l.ops.iter().filter(|op| shows.contains(op)).all(|op| dropped.contains(op))).collect();
+    dropped.extend(coincident_ops(&lines, &whole));
+    dropped.extend(whole.iter().flat_map(|l| l.ops.iter().copied()));
+    drop_ops(doc, page, &lines, dropped, None)
+}
+
+/// Takes the operators `dropped` of `page` (whose rows are `lines`) and the underlines of their
+/// text off it, but for what `stays` draws.
+fn drop_ops(
+    doc: &mut Document,
+    page: usize,
+    lines: &[TextLine],
+    mut dropped: std::collections::HashSet<usize>,
+    stays: Option<&TextBlock>,
+) -> Result<(), EditError> {
+    let staying = stays.into_iter().flat_map(|b| &b.lines).filter_map(|i| lines.get(*i)).flat_map(|l| &l.ops);
     let staying: std::collections::HashSet<usize> = staying.copied().collect();
     dropped.retain(|op| !staying.contains(op));
-    dropped.extend(super::decor::rules_with(&lines, &dropped));
-    refuse_clipping_text(&lines, &dropped)?;
+    dropped.extend(super::decor::rules_with(lines, &dropped));
+    refuse_clipping_text(lines, &dropped)?;
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict)?;
