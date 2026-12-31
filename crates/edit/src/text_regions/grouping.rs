@@ -1,7 +1,55 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
+/// Whether both are marked as one paragraph, by the file or by a rewrite: then neither a panel
+/// behind part of it nor another font tells them apart (a paragraph typed on past its panel, a row
+/// of letters only a stand-in font has).
+fn one_marked(a: &TextLine, b: &TextLine) -> bool {
+    a.scope.is_some() && a.scope == b.scope
+}
+
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
+    on_one_panel(a, b) && same_layer(a, b)
+}
+
+/// Whether `a` and `b` stand on the same filled panels, or are marked as one paragraph.
+fn on_one_panel(a: &TextLine, b: &TextLine) -> bool {
+    one_marked(a, b) || a.containers == b.containers
+}
+
+/// [`same_plane`] whatever panels the two stand on.
+fn same_layer(a: &TextLine, b: &TextLine) -> bool {
     a.scope == b.scope && a.paint.joins(a.rect, &b.paint, b.rect) && same_turn(a, b)
+}
+
+/// Whether the file itself sets `b` as the next line of `a`'s text: in the same text object, down
+/// by the leading it states (`TL`). A paragraph that runs out of the bottom of its card is one.
+fn next_line_of(a: &TextLine, b: &TextLine) -> bool {
+    let step = a.frame_origin().1 - b.frame_origin().1;
+    a.origin.bt_op == b.origin.bt_op && a.origin.state.leading > 0.0 && (step - a.wrap_leading()).abs() < a.size * 0.05
+}
+
+/// How high a row stands: the baseline of its widest run. Its first can be a fraction's lower half.
+fn line_at(row: &[usize], lines: &[TextLine]) -> Option<f64> {
+    let width = |l: &TextLine| l.frame_rect()[2] - l.frame_rect()[0];
+    row.iter().filter_map(|i| lines.get(*i)).max_by(|a, b| width(a).total_cmp(&width(b))).map(|l| l.frame_origin().1)
+}
+
+/// Whether `row` can be the wrap of `above`: its first word had no room left there, by the column
+/// the page's other rows from the same left edge show. With no such row nothing says so.
+fn wrap_of(above: &[usize], row: &[usize], lines: &[TextLine]) -> bool {
+    let (Some(pr), Some(frame)) = (frame_row_rect(above, lines), frame_row_rect(row, lines)) else { return false };
+    let size = above.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).fold(1.0, f64::max);
+    let from_same_edge = |left: f64| (left - pr[0]).abs() < size || (left - frame[0]).abs() < size;
+    let column = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !above.contains(i) && !row.contains(i))
+        .map(|(_, l)| l.frame_rect())
+        .filter(|r| from_same_edge(r[0]))
+        .map(|r| r[2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let word = first_word_width(row.iter().filter_map(|i| lines.get(*i)), size).unwrap_or(frame[2] - frame[0]);
+    column.is_finite() && pr[2] + size * 0.25 + word > column
 }
 
 /// Whether `a` and `b` run the same way on the page, whatever paragraph or layer they are in.
@@ -707,14 +755,37 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // step that repeats on the following row is that leading; one large gap, with no
             // second step to compare, stays a break. The old cap of 2.5 × the size joined the
             // blank line too.
-            let own_leading = block.rows.len().checked_sub(2).and_then(|i| {
-                let above = block.rows.get(i)?.first().and_then(|n| lines.get(*n));
-                let below = prev_row.first().and_then(|n| lines.get(*n));
-                match (above, below) {
-                    (Some(above), Some(below)) => Some((above.frame_origin().1 - below.frame_origin().1).abs()),
-                    _ => None,
+            let above_row = block.rows.len().checked_sub(2).and_then(|i| block.rows.get(i));
+            let above_first = above_row.and_then(|row| row.first()).and_then(|i| lines.get(*i));
+            let own_leading = above_first.map(|line| (line.frame_origin().1 - prev.frame_origin().1).abs());
+            // A producer can write each body paragraph as a separate multi-line text object.
+            // A little extra space at that boundary is significant even below the blank-line
+            // threshold. Inside an object, the same step can be intentional paragraph spacing
+            // applied to rows that the editor must still be able to restyle together.
+            if first.scope.is_none()
+                && first.origin.bt_op != prev.origin.bt_op
+                && let Some(above_first) = above_first
+                && above_first.origin.bt_op == prev.origin.bt_op
+                && let Some([above, last, next]) = above_row.and_then(|above| Some([line_at(above, lines)?, line_at(prev_row, lines)?, line_at(row, lines)?]))
+                && above - last > tol * 0.8
+            {
+                if last - next > (above - last) * 1.15 {
+                    return false;
                 }
-            });
+                // With ordinary leading, require evidence of justification on both sides: the
+                // two stretched rows reach the same margin, while the natural final row ends short.
+                if above_first.origin.state.word_spacing.abs() > 0.0
+                    && first.origin.state.word_spacing.abs() > 0.0
+                    && prev.origin.state.word_spacing == 0.0
+                    && let Some(full) = above_row.and_then(|row| frame_row_rect(row, lines))
+                    && (full[2] - frame[2]).abs() < tol
+                    && full[2].min(frame[2]) - pr[2] > tol
+                    && (full[0] - frame[0]).abs() < tol
+                    && (pr[0] - frame[0]).abs() < tol
+                {
+                    return false;
+                }
+            }
             // The next row is not in this block yet. Its gap is only a leading when it matches
             // this one: a blank line is a single wider gap and has no matching step after it.
             let repeated = rows.get(row_at.saturating_add(1)).and_then(|next| {
@@ -779,7 +850,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && !other_list
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
-                && same_plane(prev, first)
+                && same_layer(prev, first)
+                && (on_one_panel(prev, first) || next_line_of(prev, first))
                 // The rewrite sets every row in the first one's horizontal scale. A rewrite of
                 // its own sets each run a little narrower or wider (`Tz` 98.78, 99.77: a subset whose
                 // `/Widths` differ from its program's advances) to keep the width its source run
@@ -791,6 +863,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // that name it), which the right-edge match would otherwise take in.
                 && frame[0] < pr[2]
                 && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
+                && (one_marked(prev, first)
+                    || (super::super::row_style::sizes_agree(prev_row, row, lines)
+                        && (super::super::row_style::share_family(prev_row, row, lines) || wrap_of(prev_row, row, lines))))
                 && gap > first.size.min(prev.size) * 0.8
                 && gap < max_gap
         });

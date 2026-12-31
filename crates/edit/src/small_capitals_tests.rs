@@ -74,18 +74,23 @@ fn a_heading_drawn_twice_a_little_apart_is_edited_as_one() {
     assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Conents"], "the new text is all that shows");
 }
 
-/// A heading whose row fills the width, over a line in another font and a much smaller size:
-/// the line is no wrap of the heading, and typing in the heading moves no word of it down.
+/// A heading whose row fills the width, over a line in another font and a much smaller size: the
+/// line is a paragraph of its own (the Federal Reserve's report). Of nearly the heading's size,
+/// with no room left in the heading's row, the two are one paragraph, and the line is still no
+/// wrap of the heading: typing in the heading moves no word of it down.
 #[test]
 fn a_row_in_another_font_and_size_is_a_line_of_its_own() {
     let heading = "Statement on Longer-Run Goals and Monetary Policy Strategy";
-    let content = format!(
-        "BT /F1 18 Tf 1 0 0 1 66 702 Tm ({heading}) Tj /F6 11 Tf 1 0 0 1 66 682 Tm (Adopted effective January 24, 2012; as reaffirmed) Tj ET"
-    );
-    let doc = text_page(&content);
-    let blocks = text::text_blocks(&doc, 0).unwrap();
-    assert_eq!(blocks.len(), 1, "one paragraph, as the report's is");
-    assert_eq!(blocks[0].reflow_text, format!("{heading}\nAdopted effective January 24, 2012; as reaffirmed"));
+    let under = "Adopted effective January 24, 2012; as reaffirmed";
+    let blocks = |size: f64| {
+        let doc = text_page(&format!(
+            "BT /F1 18 Tf 1 0 0 1 66 702 Tm ({heading}) Tj /F6 {size} Tf 1 0 0 1 66 682 Tm ({under}) Tj \
+             /F1 18 Tf 1 0 0 1 66 400 Tm ({heading}) Tj ET"
+        ));
+        text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.reflow_text).collect::<Vec<_>>()
+    };
+    assert_eq!(blocks(11.0), [heading, under, heading]);
+    assert_eq!(blocks(13.0), [format!("{heading}\n{under}"), heading.to_owned()]);
 }
 
 /// A one-row heading over a ragged column that nearly fills the page: typed on, it goes on to

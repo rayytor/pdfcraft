@@ -607,6 +607,8 @@ pub(super) struct Shown {
     pub(super) decodable: bool,
     pub(super) scope: Option<usize>,
     pub(super) paint: Paint,
+    /// The filled panels it stands on.
+    pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
     pub(super) actual_text: bool,
     /// Set when a `/PCSoft` or `/PCHard` marker was seen since the previous text line.
@@ -825,6 +827,11 @@ pub(super) struct Carry {
     /// The paragraph each marked-content identifier of the page is part of, from the structure
     /// tree ([`super::structure::paragraph_scopes`]); empty when nobody read it.
     pub(super) scopes: std::sync::Arc<HashMap<i64, usize>>,
+    /// The page's filled panels, also those its forms draw.
+    pub(super) containers: Rc<super::containers::Containers>,
+    /// Where the content being read stands in the page's drawing order: the `Do` operators from the
+    /// page down to it.
+    pub(super) at: Vec<usize>,
 }
 
 /// The most glyph text one page's extraction produces, in bytes. A ToUnicode destination is
@@ -866,6 +873,8 @@ impl Carry {
             text_left: MAX_PAGE_TEXT,
             gap_space: false,
             scopes: std::sync::Arc::default(),
+            containers: Rc::default(),
+            at: Vec::new(),
         }
     }
 }
@@ -1420,6 +1429,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         decodable,
         scope: marked.regions.last().copied().flatten(),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone(), shape: ts.shape.clone() },
+        containers: Vec::new(),
         logical_order: false,
         actual_text: false,
         soft_break: state.soft_break,
@@ -1780,5 +1790,54 @@ pub(super) fn interpret(
     highlights.settle(&mut out);
     reading_order(&mut out);
     fill_line_gaps(&mut out);
+    assign_containers(&mut out, carry);
     Ok(out)
+}
+
+/// The filled panels each piece of text sits in: its `membership`, less a box a highlight's
+/// height that only part of the text or of its line is in.
+fn assign_containers(out: &mut [Shown], carry: &Carry) {
+    for shown in out.iter_mut() {
+        shown.containers = carry.containers.membership(shown.rect, &[carry.at.as_slice(), &[shown.op]].concat());
+    }
+    // A box a highlight's height that does not reach across the text is a highlight behind part
+    // of it, as when one `Tj` draws the whole line.
+    for shown in out.iter_mut() {
+        let rect = shown.rect;
+        // Nor is a highlight behind all of it, a box for each row, a panel.
+        let highlighted = shown.highlight.is_some();
+        shown.containers.retain(|panel| (carry.containers.spans(*panel, rect) && !highlighted) || !carry.containers.hugs(*panel, rect));
+    }
+    // Text that runs on along its line keeps a box only part of it is in when the box is a
+    // panel's height: a highlight padded around one word of the line is not a panel.
+    let mut start = 0;
+    while start < out.len() {
+        let mut end = start + 1;
+        while out.get(end).is_some_and(|next| runs_on(&out[end - 1].rect, &next.rect)) {
+            end += 1;
+        }
+        if end - start > 1 {
+            // How many of the run's pieces each box holds (`membership` lists a box once per piece),
+            // counted in one pass: a hostile page can chain thousands of runs into one line.
+            let mut held: HashMap<usize, usize> = HashMap::new();
+            for shown in &out[start..end] {
+                for panel in &shown.containers {
+                    *held.entry(*panel).or_default() += 1;
+                }
+            }
+            for shown in &mut out[start..end] {
+                let rect = shown.rect;
+                shown.containers.retain(|panel| held.get(panel) == Some(&(end - start)) || !carry.containers.hugs(*panel, rect));
+            }
+        }
+        start = end;
+    }
+}
+
+/// Whether text in `next` continues `previous` along its line: about the same height across it,
+/// and starting at or after it with less than a line's height between them.
+fn runs_on(previous: &[f64; 4], next: &[f64; 4]) -> bool {
+    let height = (previous[3] - previous[1]).max(next[3] - next[1]);
+    let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    (centre(previous) - centre(next)).abs() < height / 2.0 && next[0] >= previous[0] && next[0] - previous[2] < height
 }

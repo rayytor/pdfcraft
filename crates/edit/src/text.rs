@@ -20,8 +20,12 @@ use pdfcraft_fonts::{CraftFont, GlyphError, japanese_glyph_from};
 
 use crate::EditError;
 
+#[path = "text_containers.rs"]
+mod containers;
 #[path = "text_regions.rs"]
 mod regions;
+#[path = "text_row_style.rs"]
+mod row_style;
 
 /// Whether `text[at]` is one of the spaces a row opens with (after a newline, before its first
 /// letter): an indent drawn with spaces, which a wrap rejoining the row leaves out.
@@ -214,6 +218,8 @@ pub struct TextLine {
     scope: Option<usize>,
     /// The layers and graphics state parameters it is drawn in; see [`Paint`].
     paint: Paint,
+    /// The filled panels it stands on ([`containers::Containers::membership`]).
+    containers: Vec<usize>,
     /// Right-to-left `/ActualText` already supplies typing order; glyph text still needs bidi
     /// recovery. Left-to-right ActualText (e.g. a Latin ligature) joins its line as usual.
     logical_order: bool,

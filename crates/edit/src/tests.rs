@@ -25,6 +25,9 @@ mod make_room;
 mod nightly_fixes;
 #[path = "page_furniture_tests.rs"]
 mod page_furniture;
+// PdfCraft's, and two of our own at the end.
+#[path = "paragraph_grouping_tests.rs"]
+mod paragraph_grouping;
 #[path = "pull_tests.rs"]
 mod pull;
 #[path = "small_capitals_tests.rs"]
@@ -9611,12 +9614,13 @@ fn japanese_paragraphs_wrap_between_characters_without_closing_marks_at_a_row_st
 
 #[test]
 fn rewritten_paragraph_is_drawn_after_backgrounds_between_its_rows() {
-    // Each row has its own background box drawn immediately before its BT..ET, as cards and
-    // highlighted headings exported from LibreOffice or browsers do (#2377).
-    let card = "0 0.45 0.25 rg 60 696 240 16 re f BT /F1 10 Tf 1 1 1 rg 64 700 Td (SEMINARIO ONLINE) Tj ET \
-                0 0.45 0.25 rg 60 668 240 24 re f BT /F1 16 Tf 1 1 1 rg 64 674 Td (Dalla teoria alla pratica:) Tj ET \
-                0 0.45 0.25 rg 60 632 240 32 re f BT /F1 24 Tf 1 1 1 rg 64 640 Td (gestire con metodo) Tj ET \
-                0 0.45 0.25 rg 60 596 240 32 re f BT /F1 24 Tf 1 1 1 rg 64 604 Td (un progetto complesso) Tj ET";
+    // Layered paragraph-wide backgrounds still paint between rows (#2377), but every row has
+    // the same container membership. Compatible size changes retain the mixed-style rewrite
+    // without asking the grouping heuristic to merge independent panels or headings.
+    let card = "0 0.45 0.25 rg 60 540 240 180 re f BT /F1 16 Tf 1 1 1 rg 64 700 Td (SEMINARIO ONLINE) Tj ET \
+                0 0.45 0.25 rg 60 540 240 180 re f BT /F1 20 Tf 1 1 1 rg 64 674 Td (Dalla teoria alla pratica:) Tj ET \
+                0 0.45 0.25 rg 60 540 240 180 re f BT /F1 24 Tf 1 1 1 rg 64 640 Td (gestire con metodo) Tj ET \
+                0 0.45 0.25 rg 60 540 240 180 re f BT /F1 24 Tf 1 1 1 rg 64 604 Td (un progetto complesso) Tj ET";
     let shown_at = |ops: &[pdfcraft_content::Op], needle: &str| {
         ops.iter()
             .position(|op| {

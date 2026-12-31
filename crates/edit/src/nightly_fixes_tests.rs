@@ -548,6 +548,55 @@ fn form_artwork_with_its_bbox_corners_in_another_order_is_listed() {
     }
 }
 
+fn spaced_page(content: &str) -> Document {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// A word processor can put each body paragraph in a text object, using extra space
+/// between objects or just the short final line of justified text to mark the break.
+#[test]
+fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
+    for (extra, word_spacing) in [(0.0, 0.0), (0.0, 0.6), (3.0, 0.0), (6.0, 0.0)] {
+        let lower = 700.0 - 27.0 - extra;
+        let mut doc = spaced_page(&format!(
+            "BT /F1 10 Tf 13.5 TL 72 700 Td {word_spacing} Tw (First body row spans the column.) Tj T* 0 Tw (Short end.) Tj ET \
+             BT /F1 10 Tf 13.5 TL 72 {lower} Td {word_spacing} Tw (Other body row spans the column.) Tj T* 0 Tw (Other end.) Tj ET"
+        ));
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        if extra == 0.0 && word_spacing == 0.0 {
+            // A short row without other evidence is common in left-aligned text.
+            assert_eq!(blocks.len(), 1);
+            continue;
+        }
+        assert_eq!(blocks.len(), 2, "extra spacing {extra}");
+        let neighbour = &blocks[1];
+        text::replace_block(&mut doc, 0, 0, "One row\nTwo rows\nThree rows").unwrap();
+        let saved = text::text_blocks(&reopen(&doc), 0).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[1].text, neighbour.text);
+        assert_eq!(saved[1].rect, neighbour.rect);
+    }
+}
+
 /// The cover of the Federal Reserve's July 2024 report draws one title in pieces of two sizes, each in
 /// a clip of its own that leaves room for all of them: it is one title, not four.
 #[test]

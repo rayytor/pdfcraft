@@ -206,12 +206,13 @@ fn a_line_end_taken_away_joins_the_next_line_onto_its_row() {
 
 /// The line joined onto the row above (as in the test before) came from a row set further down
 /// than the paragraph's own step (a list item under the line asking for the list, Dokuman): the
-/// row it wraps onto is set at the paragraph's step, not where that farther row was.
+/// row it wraps onto is set at the paragraph's step, not where that farther row was. All in one
+/// text object: in one of its own the farther row is a paragraph of its own.
 #[test]
 fn the_row_a_joined_line_wraps_onto_takes_the_paragraphs_step() {
     let mut doc = page(
-        "BT /F1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Write True or False for the) Tj T* (statements below.) Tj ET \
-         BT /F1 10 Tf 1 0 0 1 72 670.5 Tm (All students learn best in the same way, as the book says.) Tj ET",
+        "BT /F1 10 Tf 12 TL 1 0 0 1 72 700 Tm (Write True or False for the) Tj T* (statements below.) Tj \
+         1 0 0 1 72 670.5 Tm (All students learn best in the same way, as the book says.) Tj ET",
     );
     let blocks = text_blocks(&doc, 0).unwrap();
     assert_eq!(blocks.len(), 1, "one paragraph: {:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
