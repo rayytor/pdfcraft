@@ -75,6 +75,38 @@ fn ink_in(doc: &Document, r: [f64; 4]) -> usize {
 }
 
 #[test]
+fn wrapped_rows_of_slanted_text_keep_their_alignment() {
+    let draft = "One two three four five six seven eight nine ten eleven twelve and a short end";
+    for (cm, tm) in [
+        ("1 0 0 1 0 0", "1 0 0 1"),
+        ("1 0 0 1 0 0", "1 0 0.5 1"),
+        ("1 0 0 1 0 0", "1 0 -0.5 1"),
+        // The text axes now have different lengths and the shear comes entirely from cm.
+        ("0 2 -1 0.5 600 0", "1 0 0 1"),
+    ] {
+        let page = text_page(&format!("q {cm} cm BT /F1 12 Tf {tm} 72 500 Tm (Original) Tj ET Q"));
+        for align in [Align::Left, Align::Center, Align::Right, Align::Justify] {
+            let mut doc = page.clone();
+            let style = text::BlockStyle { align: Some(align), width: Some(105.0), ..Default::default() };
+            text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+            let rows = text::text_lines(&reopen(&doc), 0).unwrap();
+            assert!(rows.len() >= 3, "expected several wraps: {rows:?}");
+            let anchor = |line: &text::TextLine| {
+                let [left, _, right, _] = line.frame_rect();
+                match align {
+                    Align::Left | Align::Justify => left,
+                    Align::Center => (left + right) / 2.0,
+                    Align::Right => right,
+                }
+            };
+            for row in &rows[1..] {
+                assert!((anchor(row) - anchor(&rows[0])).abs() < 0.1, "{cm} cm {tm} Tm {align:?}: {} vs {}", anchor(row), anchor(&rows[0]));
+            }
+        }
+    }
+}
+
+#[test]
 fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
     let doc = subset_with_full_widths_page();
     // Glyphs the subset has: the font stays.
@@ -226,6 +258,39 @@ fn editing_to_eacute_uses_the_fallback_when_only_mac_egrave_is_kept() {
     let lines = text::text_lines(&doc, 0).unwrap();
     assert_eq!(lines[0].text, "Café");
     assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+#[test]
+fn a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge() {
+    // The page is 600 wide, so the right margin is at 564, and "15 October 2026" is 89.388 wide.
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[2] - 564.0).abs() < 0.01, "the row starts on the right margin: {before:?}");
+
+    // Shorter text stays at the old right edge, and starts further right.
+    let mut doc = text_page(row);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "October").unwrap().substituted, None);
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert_eq!(line.text, "October");
+    assert!((line.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], line.rect[2]);
+    assert!(line.rect[0] > before[0] + 1.0, "shorter text starts further right: {:?} vs {before:?}", line.rect);
+
+    // Longer text grows to the left; once it no longer fits, every row ends at the same edge and
+    // none of them starts left of the left margin.
+    let mut doc = text_page(row);
+    text::replace_block(
+        &mut doc,
+        0,
+        0,
+        "15 October 2026 with many more words added so that this single row has to become much much longer than the page is wide",
+    )
+    .unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[2] - before[2]).abs() < 0.5, "row right edge {} → {}", before[2], line.rect[2]);
+        assert!(line.rect[0] >= 36.0 - 0.5, "row runs off the left margin: {:?}", line.rect);
+    }
 }
 
 #[test]
