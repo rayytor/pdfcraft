@@ -689,7 +689,9 @@ fn open_with_wide_space(space: &TextLine, l: &mut TextLine) {
     let wide = |c: char| matches!(c, '\u{2000}'..='\u{200a}' | '\u{3000}');
     let meets = (l.rect[0] - space.rect[2]).abs() < l.size * 0.1 && (l.origin.baseline - space.origin.baseline).abs() < l.size * 0.05;
     let alike = l.scope == space.scope && (l.size - space.size).abs() < 0.01 && l.para.zip(space.para).is_none_or(|(a, b)| a == b);
-    if !(space.text.chars().all(wide) && space.upright() && l.upright() && meets && alike) {
+    // A letter that can't be read has no text at all, and is no space: taken into the row, an edit drew over it.
+    let spaces = !space.text.is_empty() && space.text.chars().all(wide);
+    if !(spaces && space.upright() && l.upright() && meets && alike) {
         return;
     }
     let count = space.text.chars().count();

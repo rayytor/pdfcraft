@@ -134,6 +134,11 @@ fn a_wide_space_drawn_by_itself_opens_the_row_after_it() {
         assert!((first.rect[0] - if opens { 72.0 } else { at }).abs() < 0.01, "{at}: {:?}", first.rect);
         assert_eq!(first.char_x.len(), first.text.chars().count());
     }
+    // A letter that can't be read, right before the row, is not of it.
+    let unread = "/Span <</ActualText <FEFF>>> BDC BT 0.5 g /T1 10 Tf 1 0 0 1 72 700 Tm (a) Tj ET EMC";
+    let doc = book(&[&format!("{unread} BT 0 g /T1 10 Tf 1 0 0 1 77 700 Tm (March projection) Tj ET")]);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!((lines[0].rect[0] - 77.0).abs() < 0.01, "{:?}", lines[0].rect);
 }
 
 /// The box of what moved on keeps the size that typed text gave it, and what was under it stands on its foot
