@@ -7,7 +7,8 @@
 //! so a table with its vertical rules is one band). Each band keeps its distance to the band
 //! above it, except that a gap larger than [`GAP_ROWS`] of the paragraph's rows (the empty space
 //! above a footer, say) gives up its extra room first: a footer moves only once that is used up.
-//! The paragraph growing past the page's bottom edge is not handled: what reaches it is cut off.
+//! The paragraph growing past the page's bottom edge is not handled here: what reaches it is cut off
+//! until it moves to the next page ([`super::pull`]).
 //!
 //! Text below moves back up: a paragraph that loses rows, or all of its text, gives its room to
 //! what lies under it, which moves up by as much (see [`Move`]). What a box around the paragraph
@@ -735,7 +736,7 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
                     && b.rect[0] < r[2] + NEAR
                     && (l.text.trim() == text || (number(&l.text) && number(text)) || numbered(&l.text, their_page, text))
             };
-            b.rows.len() == 1 && others.iter().any(|(p, lines)| lines.iter().any(|l| same(*p, l)))
+            b.rows.len() == 1 && others.iter().any(|(p, lines)| lines.iter().any(|l| same(*p, l)) || (overflowed && drawn_in_pieces(lines, b, NEAR)))
         })
         .collect();
     // A header or footer put on the page as such is one, whether or not a page around has it.
@@ -767,6 +768,24 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
         out.insert(i);
     }
     out
+}
+
+/// Whether `lines` of another page show the one-row paragraph `b` in the same place, in several pieces
+/// (a name in small capitals, its first letter in another size).
+fn drawn_in_pieces(lines: &[super::TextLine], b: &super::TextBlock, near: f64) -> bool {
+    let r = b.rect;
+    let mut pieces: Vec<&super::TextLine> = lines
+        .iter()
+        .filter(|l| l.rect[1] >= r[1] - near && l.rect[3] <= r[3] + near && l.rect[0] >= r[0] - near && l.rect[2] <= r[2] + near)
+        .collect();
+    pieces.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+    let bare = |t: &mut dyn Iterator<Item = char>| t.filter(|c| !c.is_whitespace()).collect::<String>();
+    let low = pieces.iter().map(|l| l.rect[1]).fold(f64::INFINITY, f64::min);
+    let high = pieces.iter().map(|l| l.rect[3]).fold(f64::NEG_INFINITY, f64::max);
+    pieces.len() > 1
+        && (low - r[1]).abs() < near
+        && (high - r[3]).abs() < near
+        && bare(&mut pieces.iter().flat_map(|l| l.text.chars())) == bare(&mut b.editor_text.chars())
 }
 
 /// The paragraphs in `blocks` that a header, footer or Bates number put on `page` draws

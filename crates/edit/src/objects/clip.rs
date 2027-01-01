@@ -8,7 +8,9 @@
 //! shadings and paths (a path that clips is kept, without its paint). Each copied text-showing
 //! operator is placed by its own text matrix, which is where its glyphs start, so the text
 //! positioning between operators is left out. Marked content is left out too, but for what tells a
-//! text's underlines and superscripts: a paste is untagged and in no layer.
+//! text's underlines and superscripts: a paste is untagged and in no layer. Content that flows to
+//! another page also keeps its paragraphs' numbers and settings, and which rows a wrap began
+//! ([`FlowMarks`]).
 //!
 //! A paste draws that stream on top of the page through Ungroup's merge ([`ungroup_ops`]): the
 //! copy is read as Form artwork whose resources join the page's under names that don't clash,
@@ -90,7 +92,7 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     if targets.is_empty() {
         return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
     }
-    copy(doc, page, targets, &[], false)
+    copy(doc, page, targets, &[], None)
 }
 
 /// [`copy_objects`] with shapes the page's content paints besides: `paths` names each by the
@@ -105,11 +107,20 @@ pub(crate) fn copy_objects_with_paths(
     page: usize,
     targets: &[ObjectTarget],
     paths: &[(usize, [f64; 4])],
+    renumbered: &BTreeSet<u64>,
 ) -> Result<CopiedObjects, EditError> {
-    copy(doc, page, targets, paths, true)
+    copy(doc, page, targets, paths, Some(renumbered))
 }
 
-fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, [f64; 4])], spans: bool) -> Result<CopiedObjects, EditError> {
+/// With `flow` the content flows to another page: see [`copy_objects_with_paths`].
+fn copy(
+    doc: &Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    paths: &[(usize, [f64; 4])],
+    flow: Option<&BTreeSet<u64>>,
+) -> Result<CopiedObjects, EditError> {
+    let spans = flow.is_some();
     if (targets.is_empty() && paths.is_empty()) || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
     }
@@ -159,7 +170,11 @@ fn copy(doc: &Document, page: usize, targets: &[ObjectTarget], paths: &[(usize, 
         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
     let crop = p.crop(doc);
     let text_area = within.filter(|_| spans).map(|within| TextArea { within, page: crop[3] - crop[1] });
-    let drawn = if keep.is_empty() && !shapes.is_empty() { Vec::new() } else { replay(&ops, &keep, &shows, spans, text_area)? };
+    let drawn = if keep.is_empty() && !shapes.is_empty() {
+        Vec::new()
+    } else {
+        replay(&ops, &keep, &shows, flow.map(|renumbered| FlowMarks::new(&ops, renumbered)), text_area)?
+    };
     let view = p.view_matrix(doc);
     let first = keep.first().and_then(|i| ops.get(*i)).map(|op| pieces.pieces_of(op).0);
     let shapes = shapes
@@ -188,15 +203,19 @@ fn paints(op: &Op) -> bool {
 /// an `/ActualText` span with an inline property list is kept around the copied text it holds; the
 /// marks of underlines and superscripts ([`crate::text::marks_rule`]) always are.
 ///
+/// `flow` is there for content flowing to another page: then the marks of its paragraphs are kept too
+/// ([`FlowMarks`]).
+///
 /// With `text_area`, for content flowing to another page, the page's text area is left out
 /// ([`TextArea`]).
-fn replay(
-    ops: &[Op],
+fn replay<'a>(
+    ops: &'a [Op],
     keep: &BTreeSet<usize>,
     shows: &HashMap<usize, (Matrix, i64)>,
-    spans: bool,
+    mut flow: Option<FlowMarks<'a>>,
     text_area: Option<TextArea>,
 ) -> Result<Vec<Op>, EditError> {
+    let spans = flow.is_some();
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
     let mut out = Vec::new();
     let (mut depth, mut in_text) = (0usize, false);
@@ -278,8 +297,10 @@ fn replay(
                         }
                     }
                 }
+                let marks = flow.as_mut().map(|f| f.before_text(kept)).unwrap_or_default();
                 match shows.get(&i) {
                     Some((tm, _)) if kept => {
+                        out.extend(marks);
                         open_spans(&mut marked, &mut out, &|span| !crate::text::marks_rule(span));
                         out.push(Op::new("Tm", tm.0.map(Object::Real).to_vec()));
                         out.push(if op.is("TJ") { op.clone() } else { Op::new("Tj", op.operands.last().cloned().into_iter().collect()) });
@@ -300,6 +321,9 @@ fn replay(
                 }
             }
             b"BDC" | b"BMC" => {
+                if let Some(flow) = flow.as_mut() {
+                    flow.read(op);
+                }
                 let actual_text = spans
                     && op.is("BDC")
                     && op.operands.len() == 2
@@ -327,6 +351,61 @@ fn replay(
     }
     out.extend(std::iter::repeat_with(|| Op::new("Q", Vec::new())).take(depth));
     Ok(out)
+}
+
+/// The empty markers Dokuman writes before a paragraph's rows, for content flowing to another page:
+/// its paragraphs' numbers with their settings (`/PCPara`), and which rows a wrap or a typed line end
+/// began (`/PCSoft`, `/PCHard`). Each stands before the next text shown, and goes along with it.
+struct FlowMarks<'a> {
+    /// The number markers of the page that say settings, by number: a paragraph says them once, and
+    /// the part of one that moves on needs them too.
+    settings: HashMap<u64, &'a Op>,
+    /// The numbers left behind: what carries one becomes a paragraph of its own.
+    renumbered: &'a BTreeSet<u64>,
+    /// The numbers the copy has given the settings of.
+    said: BTreeSet<u64>,
+    /// The markers read since the last text.
+    waiting: Vec<&'a Op>,
+}
+
+impl<'a> FlowMarks<'a> {
+    fn new(ops: &'a [Op], renumbered: &'a BTreeSet<u64>) -> Self {
+        let mut settings = HashMap::new();
+        for op in ops {
+            if let Some((id, true)) = crate::text::paragraph_mark(op) {
+                settings.entry(id).or_insert(op);
+            }
+        }
+        Self { settings, renumbered, said: BTreeSet::new(), waiting: Vec::new() }
+    }
+
+    fn read(&mut self, op: &'a Op) {
+        if matches!(op.name(0), Some(b"PCPara" | b"PCSoft" | b"PCHard")) {
+            self.waiting.push(op);
+        }
+    }
+
+    /// The markers to write before the text shown next, which the copy has when `kept`.
+    fn before_text(&mut self, kept: bool) -> Vec<Op> {
+        let waiting = std::mem::take(&mut self.waiting);
+        if !kept {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        // A page without numbers stays as its text reads.
+        if !waiting.iter().any(|op| crate::text::paragraph_mark(op).is_some()) {
+            return out;
+        }
+        for op in waiting {
+            let op = match crate::text::paragraph_mark(op) {
+                Some((id, _)) if self.renumbered.contains(&id) => continue,
+                Some((id, _)) if self.said.insert(id) => self.settings.get(&id).copied().unwrap_or(op),
+                _ => op,
+            };
+            out.extend([op.clone(), Op::new("EMC", Vec::new())]);
+        }
+        out
+    }
 }
 
 /// A page's text area, as a clip that content flowing to another page (pulled back or pushed on)

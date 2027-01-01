@@ -9,6 +9,8 @@ mod mark_transactions;
 
 #[path = "boxes_tests.rs"]
 mod boxes;
+#[path = "flow_tests.rs"]
+mod flow_tests;
 #[path = "headings_tests.rs"]
 mod headings;
 #[path = "highlight_tests.rs"]

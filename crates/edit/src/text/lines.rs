@@ -494,13 +494,13 @@ fn remembered_lines(doc: &Document, page: usize, invisible_apart: bool) -> Resul
     Ok(lines)
 }
 
-/// How many pages' lines [`neighbour_lines`] keeps on each thread.
+/// How many pages' lines (and shapes) [`neighbour_lines`] keeps on each thread.
 const NEIGHBOUR_PAGES: usize = 12;
 
-/// A page's lines, with what they were read from: the document they came from and each object
+/// What was read from a page (its lines, its shapes), with what it was read from: the document they came from and each object
 /// that makes the page's text (its dictionary, its content, its resources and fonts) as the
 /// document changed it, or `None` where it did not.
-type NeighbourLines = (pdfcraft_cos::SourceIdentity, usize, Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)>, Vec<TextLine>);
+type Beside<T> = (pdfcraft_cos::SourceIdentity, usize, Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)>, T);
 
 thread_local! {
     /// The lines of pages beside the one being edited, read for what they say about it (see
@@ -508,7 +508,9 @@ thread_local! {
     /// every paragraph of a batch of deletions (Select All, then Delete) took more than a minute
     /// over a book of a hundred pages: a change anywhere else in the document made
     /// [`remembered_lines`] read the same pages again.
-    static NEIGHBOURS: std::cell::RefCell<Vec<NeighbourLines>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NEIGHBOURS: std::cell::RefCell<Vec<Beside<Vec<TextLine>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Their shapes and pictures: text that flows over several pages asks for them at every step.
+    static NEIGHBOUR_SHAPES: std::cell::RefCell<Vec<Beside<Vec<[f64; 4]>>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The objects whose state decides `page`'s lines, as the document has them now.
@@ -540,10 +542,25 @@ fn page_sources(doc: &Document, page: &pdfcraft_model::Page) -> Vec<(pdfcraft_co
 /// [`text_lines`] of a page beside the one an edit is on: kept while that page's own objects
 /// stay as they are, whatever else in the document changes.
 pub(crate) fn neighbour_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
+    kept_beside(doc, page, &NEIGHBOURS, || text_lines(doc, page))
+}
+
+/// The boxes of the shapes and pictures of a page beside the one an edit is on, kept as
+/// [`neighbour_lines`] are.
+pub(super) fn neighbour_shapes(doc: &Document, page: usize, read: impl FnOnce() -> Vec<[f64; 4]>) -> Result<Vec<[f64; 4]>, EditError> {
+    kept_beside(doc, page, &NEIGHBOUR_SHAPES, || Ok(read()))
+}
+
+fn kept_beside<T: Clone>(
+    doc: &Document,
+    page: usize,
+    store: &'static std::thread::LocalKey<std::cell::RefCell<Vec<Beside<T>>>>,
+    read: impl FnOnce() -> Result<T, EditError>,
+) -> Result<T, EditError> {
     let dict = page_dict(doc, page)?;
     let sources = page_sources(doc, &dict);
     let source = doc.source_identity();
-    let same = |held: &NeighbourLines| {
+    let same = |held: &Beside<T>| {
         held.0 == source
             && held.1 == page
             && held.2.len() == sources.len()
@@ -556,20 +573,20 @@ pub(crate) fn neighbour_lines(doc: &Document, page: usize) -> Result<Vec<TextLin
                     }
             })
     };
-    let found = NEIGHBOURS.with(|n| n.borrow().iter().find(|held| same(held)).map(|held| held.3.clone()));
-    if let Some(lines) = found {
-        return Ok(lines);
+    let found = store.with(|n| n.borrow().iter().find(|held| same(held)).map(|held| held.3.clone()));
+    if let Some(found) = found {
+        return Ok(found);
     }
-    let lines = text_lines(doc, page)?;
-    NEIGHBOURS.with(|n| {
+    let made = read()?;
+    store.with(|n| {
         let mut n = n.borrow_mut();
         n.retain(|held| !(held.0 == source && held.1 == page));
         if n.len() >= NEIGHBOUR_PAGES {
             n.remove(0);
         }
-        n.push((source, page, sources, lines.clone()));
+        n.push((source, page, sources, made.clone()));
     });
-    Ok(lines)
+    Ok(made)
 }
 
 /// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the

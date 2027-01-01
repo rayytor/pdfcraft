@@ -53,6 +53,11 @@ pub(crate) fn read(op: &Op) -> Option<Label> {
     label_id(op).map(|id| Label { id, settings: settings::read(op) })
 }
 
+/// The number a `/PCPara` marker `op` gives, and whether it says settings too.
+pub(crate) fn paragraph_mark(op: &Op) -> Option<(u64, bool)> {
+    read(op).map(|label| (label.id, label.settings.is_some()))
+}
+
 /// The number `op` gives, when it opens a `/PCPara` marker.
 fn label_id(op: &Op) -> Option<u64> {
     if op.name(0) != Some(LABEL) {
@@ -216,6 +221,11 @@ pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<
     let contents = rewritten_contents(doc, &streams, new_data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
+}
+
+/// Whether any paragraph of `page` has a number.
+pub(crate) fn any_numbered(doc: &Document, page: usize) -> bool {
+    text_lines(doc, page).is_ok_and(|lines| lines.iter().any(|l| l.para.is_some()))
 }
 
 /// Whether every run of text on `page` carries a paragraph's number.

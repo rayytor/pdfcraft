@@ -77,10 +77,11 @@ pub(crate) use margins::{alignment_column, break_room, column, side_margins};
 pub use margins::{page_margins, set_page_margins};
 mod pull;
 pub use pull::{
-    first_band_start, page_ends_short, page_lowest, page_overflows, page_overflows_from, pull_from_next_page, pull_from_next_page_until,
-    push_to_next_page, push_to_next_page_from,
+    Onward, first_band_start, page_ends_short, page_lowest, page_overflows, page_overflows_from, pull_from_next_page, pull_from_next_page_until,
+    push_onward, push_to_next_page, push_to_next_page_from,
 };
 mod push;
+pub(crate) use ids::paragraph_mark;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
 mod settings;
@@ -157,6 +158,7 @@ use interp::{Origin, Paint, union};
 #[cfg(test)]
 pub(crate) use lines::dropped_advances_within;
 pub(crate) use lines::neighbour_lines;
+use lines::neighbour_shapes;
 pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, show_side_effects, splice,

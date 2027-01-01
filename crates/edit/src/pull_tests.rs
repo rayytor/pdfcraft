@@ -5,7 +5,7 @@
 use super::*;
 
 /// Pages of 600 × 800 with the given content, each with its page number at (300, 40).
-fn book(bodies: &[&str]) -> Document {
+pub(super) fn book(bodies: &[&str]) -> Document {
     let widths = vec!["500"; 91].join(" ");
     let count = bodies.len();
     let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 3 + i)).collect();
@@ -40,12 +40,12 @@ fn book(bodies: &[&str]) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
-fn line(y: f64, text: &str) -> String {
+pub(super) fn line(y: f64, text: &str) -> String {
     format!("BT /T1 10 Tf 1 0 0 1 72 {y} Tm ({text}) Tj ET")
 }
 
 /// The text rows of a page with their baselines, top down, without the page number.
-fn rows(doc: &Document, page: usize) -> Vec<(String, f64)> {
+pub(super) fn rows(doc: &Document, page: usize) -> Vec<(String, f64)> {
     let mut rows: Vec<(String, f64)> = text::text_lines(doc, page)
         .unwrap()
         .into_iter()
@@ -256,7 +256,7 @@ fn a_panel_that_overflows_takes_all_its_texts_along() {
 }
 
 /// Whether `page` draws anything dark in the user-space box `r` (pages 600 × 800 at scale 1).
-fn inks(doc: &Document, page: usize, r: [f64; 4]) -> bool {
+pub(super) fn inks(doc: &Document, page: usize, r: [f64; 4]) -> bool {
     let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
     let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
     let shown =
@@ -283,7 +283,7 @@ fn what_overflows_a_page_clipped_to_its_text_area_shows_on_the_next() {
 }
 
 /// A column of `count` rows from y = 700 down, 12 apart, at `x`; each row says which it is.
-fn column(x: u32, name: &str, count: usize) -> String {
+pub(super) fn column(x: u32, name: &str, count: usize) -> String {
     let mut out = format!("BT /T1 10 Tf 12 TL {x} 700 Td ");
     for i in 0..count {
         out.push_str(&format!("({name} r{i:02}) Tj T* "));

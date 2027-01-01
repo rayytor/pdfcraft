@@ -11,6 +11,10 @@ use super::{EditError, page_dict};
 /// The name the data is kept under in `/PieceInfo`.
 const OWNER: &[u8] = b"Dokuman";
 const KEY: &[u8] = b"Margins";
+/// How low the page's content went before text was pushed on from it ([`page_foot`]).
+const FOOT: &[u8] = b"Foot";
+/// How far under the thing above it each paragraph stood that moved on from the page ([`kept_gap`]).
+const GAPS: &[u8] = b"Gaps";
 
 /// The margins of `page` in points, from its own edges: top, right, bottom, left. `None` when the
 /// page says none, or what it says is no margin of a page of its size.
@@ -18,9 +22,75 @@ pub fn page_margins(doc: &Document, page: usize) -> Option<[f64; 4]> {
     margins_of(doc, &pdfcraft_model::page(doc, page)?)
 }
 
-fn margins_of(doc: &Document, page: &pdfcraft_model::Page) -> Option<[f64; 4]> {
+/// What the program keeps with a page whose dictionary is `page`.
+fn private(doc: &Document, page: &Dict) -> Option<Dict> {
     let inner = |d: &Dict, key: &[u8]| d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned());
-    let private = inner(&inner(&inner(&page.dict, b"PieceInfo")?, OWNER)?, b"Private")?;
+    inner(&inner(&inner(page, b"PieceInfo")?, OWNER)?, b"Private")
+}
+
+/// How low (points above its lower edge) the content of `page` went before text overflowed it and moved on
+/// to the next page: what comes back may go as low. The pages around may end higher, and the page
+/// itself does once its text is shorter.
+pub(super) fn page_foot(doc: &Document, page: usize) -> Option<f64> {
+    private(doc, &pdfcraft_model::page(doc, page)?.dict)?.get(FOOT)?.as_f64().filter(|v| v.is_finite())
+}
+
+/// Keeps `foot` as [`page_foot`] of `page`, unless the page went lower before.
+pub(super) fn keep_page_foot(doc: &mut Document, page: usize, foot: f64) -> Result<(), EditError> {
+    if !foot.is_finite() || page_foot(doc, page).is_some_and(|known| known <= foot) {
+        return Ok(());
+    }
+    keep(doc, page, FOOT, Object::Real(foot))
+}
+
+/// How far paragraph number `id` stood under what was above it on `page` before it moved on to the next
+/// page: as far it stands when it comes back.
+pub(super) fn kept_gap(doc: &Document, page: usize, id: u64) -> Option<f64> {
+    gaps(doc, page).into_iter().find(|(known, _)| *known == id).map(|(_, gap)| gap)
+}
+
+/// Keeps `gap` as [`kept_gap`] of paragraph number `id` with `page`.
+pub(super) fn keep_gap(doc: &mut Document, page: usize, id: u64, gap: f64) -> Result<(), EditError> {
+    /// So many paragraphs are remembered, the latest ones.
+    const MOST: usize = 32;
+    let Ok(number) = i64::try_from(id) else { return Ok(()) };
+    let mut all: Vec<(u64, f64)> = gaps(doc, page).into_iter().filter(|(known, _)| *known != id).collect();
+    all.drain(..all.len().saturating_sub(MOST - 1));
+    let mut list: Vec<Object> =
+        all.into_iter().filter_map(|(id, gap)| Some([Object::Int(i64::try_from(id).ok()?), Object::Real(gap)])).flatten().collect();
+    list.extend([Object::Int(number), Object::Real(gap)]);
+    keep(doc, page, GAPS, Object::Array(list))
+}
+
+fn gaps(doc: &Document, page: usize) -> Vec<(u64, f64)> {
+    let list = pdfcraft_model::page(doc, page).and_then(|p| private(doc, &p.dict)).and_then(|d| d.get(GAPS).cloned());
+    let Some(Object::Array(list)) = list else { return Vec::new() };
+    let (pairs, _) = list.as_chunks::<2>();
+    pairs.iter().filter_map(|[id, gap]| Some((u64::try_from(id.as_int()?).ok()?, gap.as_f64().filter(|gap| gap.is_finite())?))).collect()
+}
+
+/// Keeps `value` under `key` with `page`. Nothing that is drawn changes.
+fn keep(doc: &mut Document, page: usize, key: &[u8], value: Object) -> Result<(), EditError> {
+    let target = page_dict(doc, page)?;
+    let mut info = target.dict.get(b"PieceInfo").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let stamp = Object::String(pdfcraft_cos::PdfString::literal(pdf_date(now).into_bytes()));
+    let mut private = private(doc, &target.dict).unwrap_or_default();
+    private.set(key.to_vec(), value);
+    let mut own = Dict::new();
+    own.set(b"LastModified".to_vec(), stamp.clone());
+    own.set(b"Private".to_vec(), Object::Dict(private));
+    info.set(OWNER.to_vec(), Object::Dict(own));
+    doc.update_dict(target.obj, |d| {
+        d.set(b"PieceInfo".to_vec(), Object::Dict(info));
+        // §14.5: a page with `/PieceInfo` says when it last changed.
+        d.set(b"LastModified".to_vec(), stamp);
+    })?;
+    Ok(())
+}
+
+fn margins_of(doc: &Document, page: &pdfcraft_model::Page) -> Option<[f64; 4]> {
+    let private = private(doc, &page.dict)?;
     let list = private.get(KEY).map(|o| doc.resolve(o))?;
     let numbers: Vec<f64> = list.as_array()?.iter().filter_map(|v| doc.resolve(v).as_f64()).collect();
     let margins: [f64; 4] = numbers.try_into().ok()?;
@@ -112,21 +182,7 @@ pub fn set_page_margins(doc: &mut Document, pages: &[usize], margins: [f64; 4]) 
         if !fits(margins, (x1 - x0).abs(), (y1 - y0).abs()) {
             return Err(EditError::Invalid("the margins leave no room on the page".into()));
         }
-        let target = page_dict(&work, page)?;
-        let mut info = target.dict.get(b"PieceInfo").map(|o| work.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let stamp = Object::String(pdfcraft_cos::PdfString::literal(pdf_date(now).into_bytes()));
-        let mut private = Dict::new();
-        private.set(KEY.to_vec(), Object::Array(margins.iter().map(|m| Object::Real(*m)).collect()));
-        let mut own = Dict::new();
-        own.set(b"LastModified".to_vec(), stamp.clone());
-        own.set(b"Private".to_vec(), Object::Dict(private));
-        info.set(OWNER.to_vec(), Object::Dict(own));
-        work.update_dict(target.obj, |d| {
-            d.set(b"PieceInfo".to_vec(), Object::Dict(info));
-            // §14.5: a page with `/PieceInfo` says when it last changed.
-            d.set(b"LastModified".to_vec(), stamp);
-        })?;
+        keep(&mut work, page, KEY, Object::Array(margins.iter().map(|m| Object::Real(*m)).collect()))?;
     }
     *doc = work;
     Ok(())
