@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Document, Object};
 
-use super::push::{GAP_ROWS, MIN_GROWTH, furniture, page_paths, translate_paths};
+use super::push::{GAP_ROWS, MIN_GROWTH, furniture, page_paths};
 use super::{EditError, content_streams, joined, page_blocks, page_dict, text_lines, translate_shows};
 
 /// The space left between a picture and the text moved below it, as a share of that text's row.
@@ -378,16 +378,11 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
             Item::Picture(i) => picture_moves.entry(shift.to_bits()).or_default().push(*i),
         }
     }
-    if !path_moves.is_empty() {
-        let paths = page_paths(doc, page)?;
-        super::push::leave_text_clips(doc, page, &paths, &mut path_moves, &text_moves)?;
-    }
-    translate_shows(doc, page, &text_moves)?;
-    // Moving text changes no path or picture, nor their order, so their indexes still hold.
-    if !path_moves.is_empty() {
-        let paths = page_paths(doc, page)?;
-        translate_paths(doc, page, &paths, &path_moves)?;
-    }
+    let moved = picture_moves.iter().flat_map(|(shift, indexes)| indexes.iter().map(|i| (*i, f64::from_bits(*shift)))).collect();
+    let paths = page_paths(doc, page)?;
+    let with_clips = super::push::move_drawings(doc, page, &paths, path_moves, &text_moves, &moved)?;
+    // Moving the drawings changed no operator's index, and moving text changes no picture's.
+    translate_shows(doc, page, &text_moves, with_clips)?;
     for (shift, indexes) in picture_moves {
         crate::images::translate_images(doc, page, &indexes, [0.0, -f64::from_bits(shift)])?;
     }

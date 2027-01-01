@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_cos::Document;
 
-use super::push::{PagePath, furniture_where, page_paths, translate_paths};
+use super::push::{PagePath, furniture_where, move_drawings, page_paths};
 use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines};
 use crate::images::{ImageChange, change_image, translate_images};
 use crate::objects::{ObjectKind, ObjectTarget, copy_objects_with_paths, paste_objects};
@@ -341,17 +341,16 @@ fn bands(things: &[(Thing, [f64; 4])]) -> Vec<(Vec<usize>, f64, f64)> {
 /// index, but texts a moved panel no longer lies behind would group otherwise), then pictures.
 fn translate(doc: &mut Document, page: usize, body: &Body, things: &[Thing], clips: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     let paragraphs: Vec<usize> = things.iter().filter_map(|t| if let Thing::Paragraph(i) = t { Some(*i) } else { None }).collect();
-    let mut moves: BTreeMap<usize, f64> = things
+    let moves: BTreeMap<usize, f64> = things
         .iter()
         .filter_map(|t| if let Thing::Path(i) = t { Some(*i) } else { None })
         .chain(clips.iter().copied())
         .map(|i| (i, -offset[1]))
         .collect();
     let texts = super::rewrite::paragraph_ops(doc, page, &paragraphs, true)?.into_iter().map(|op| (op, offset)).collect();
-    super::push::leave_text_clips(doc, page, &body.paths, &mut moves, &texts)?;
-    translate_paths(doc, page, &body.paths, &moves)?;
-    super::rewrite::translate_shows(doc, page, &texts)?;
     let pictures: Vec<usize> = things.iter().filter_map(|t| if let Thing::Picture(i) = t { Some(*i) } else { None }).collect();
+    let with_clips = move_drawings(doc, page, &body.paths, moves, &texts, &pictures.iter().map(|i| (*i, -offset[1])).collect())?;
+    super::rewrite::translate_shows(doc, page, &texts, with_clips)?;
     if !pictures.is_empty() {
         translate_images(doc, page, &pictures, offset)?;
     }

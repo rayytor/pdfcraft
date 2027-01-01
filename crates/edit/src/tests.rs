@@ -32,6 +32,8 @@ mod para_ids_tests;
 mod paragraph_grouping;
 #[path = "pull_tests.rs"]
 mod pull;
+#[path = "shared_clips_tests.rs"]
+mod shared_clips;
 #[path = "small_capitals_tests.rs"]
 mod small_capitals_tests;
 #[path = "space_indent_tests.rs"]

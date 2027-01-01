@@ -44,7 +44,7 @@ const ROW_KEPT_REACH: f64 = 4.0;
 /// A row whose baseline is lower than another's by more than this part of a row's size is under it.
 const ROW_UNDER: f64 = 0.5;
 /// At most this many drawn paths are looked at on one page.
-const MAX_PATHS: usize = 20_000;
+pub(super) const MAX_PATHS: usize = 20_000;
 
 /// [`rewrite_block`] with [`BlockStyle::push_below`]: rewrites paragraph `block` and moves what
 /// lies under it down by as much as it grew. One edit: on a refusal nothing changes.
@@ -572,19 +572,19 @@ pub(super) fn move_below(
     }
 
     // Drawn paths first: their operator indexes are from the page as it is now.
-    let mut moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
+    let moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
     let mut texts: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
     for (t, s) in &shifts {
         if let Thing::Paragraph(i) = t {
             texts.extend(super::rewrite::paragraph_ops(doc, page, &[*i], true)?.into_iter().map(|op| (op, [0.0, -s])));
         }
     }
-    leave_text_clips(doc, page, &paths, &mut moves, &texts)?;
-    translate_paths(doc, page, &paths, &moves)?;
+    let moved: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Picture(i) = t { Some((*i, *s)) } else { None }).collect();
+    let with_clips = move_drawings(doc, page, &paths, moves, &texts, &moved)?;
     // The paragraphs by the operators read before anything moved (moving the drawings changed no
     // operator's index): looked up again, texts a moved panel no longer lies behind, or half of
     // them moved, would group otherwise and not be found.
-    super::rewrite::translate_shows(doc, page, &texts)?;
+    super::rewrite::translate_shows(doc, page, &texts, with_clips)?;
     let mut pictures: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (t, s) in &shifts {
         if let Thing::Picture(i) = t {
@@ -944,26 +944,35 @@ pub(super) fn transformations(ops: &[Op]) -> Vec<Matrix> {
     ctms
 }
 
-/// Takes out of `moves` (paths to move, as [`translate_paths`] takes them) the clips that go with
-/// the text `texts` moves (its operators, with how far each goes).
-pub(super) fn leave_text_clips(
-    doc: &Document,
+/// Moves the drawings `moves` of `page` (index into `paths` → points down), ahead of the text
+/// `texts` (its operators, with how far each goes) and the `pictures` (index → points down) that
+/// move with them, and makes the page's clips follow what they show ([`super::clips`]). No
+/// operator's index changes. Gives whether the text is to take the clips of its own along
+/// ([`super::rewrite::translate_shows`]), which they then were not moved for.
+pub(super) fn move_drawings(
+    doc: &mut Document,
     page: usize,
     paths: &[PagePath],
-    moves: &mut BTreeMap<usize, f64>,
+    mut moves: BTreeMap<usize, f64>,
     texts: &BTreeMap<usize, [f64; 2]>,
-) -> Result<(), EditError> {
-    if moves.keys().any(|i| paths.get(*i).is_some_and(|p| p.clips && !p.painted)) {
-        let clips = super::rewrite::clips_moving_with(doc, page, texts)?;
-        moves.retain(|i, _| !paths.get(*i).is_some_and(|p| p.ops.iter().any(|op| clips.contains(op))));
-    }
-    Ok(())
+    pictures: &BTreeMap<usize, f64>,
+) -> Result<bool, EditError> {
+    let clips = super::clips::follow(doc, page, paths, &mut moves, texts, pictures)?;
+    translate_paths(doc, page, paths, &moves, clips.as_ref().unwrap_or(&BTreeMap::new()))?;
+    Ok(clips.is_none())
 }
 
 /// Moves paths `moves` (index into `paths` → points down) by rewriting their coordinates, in the
-/// space each was drawn in, so a stroke's width and a clip stay as they were.
-pub(super) fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath], moves: &BTreeMap<usize, f64>) -> Result<(), EditError> {
-    if moves.is_empty() {
+/// space each was drawn in, so a stroke's width and a clip stay as they were. `boxes` are
+/// rectangles to draw anew: a `re` operator, and its box in user space.
+fn translate_paths(
+    doc: &mut Document,
+    page: usize,
+    paths: &[PagePath],
+    moves: &BTreeMap<usize, f64>,
+    boxes: &BTreeMap<usize, [f64; 4]>,
+) -> Result<(), EditError> {
+    if moves.is_empty() && boxes.is_empty() {
         return Ok(());
     }
     let p = page_dict(doc, page)?;
@@ -1003,6 +1012,11 @@ pub(super) fn translate_paths(doc: &mut Document, page: usize, paths: &[PagePath
             }
             patches.insert(*index, vec![Op::new(name, moved.into_iter().map(Object::Real).collect())]);
         }
+    }
+    for (index, rect) in boxes {
+        let operands = ctms.get(*index).and_then(|ctm| super::clips::box_operands(*rect, ctm));
+        let operands = operands.ok_or_else(|| EditError::Invalid("a clip below the edit has no area".into()))?;
+        patches.insert(*index, vec![Op::new("re", operands)]);
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
     let contents = rewritten_contents(doc, &streams, data)?;

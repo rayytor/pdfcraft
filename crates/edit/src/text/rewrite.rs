@@ -2678,13 +2678,12 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
         return Ok(());
     }
     let selected = paragraph_ops(doc, page, indexes, true)?;
-    translate_shows(doc, page, &selected.into_iter().map(|op| (op, offset)).collect())
+    translate_shows(doc, page, &selected.into_iter().map(|op| (op, offset)).collect(), true)
 }
 
-/// The rectangles (`re`) of the clips that go with the text `moves` moves, being its alone
-/// ([`own_clip_scopes`]): whoever moves the page's drawings too leaves these out, or they would
-/// be moved twice.
-pub(super) fn clips_moving_with(
+/// The rectangles (`re`) of the clips that hold nothing but text that `moves` moves
+/// ([`own_clip_scopes`]).
+pub(super) fn clips_of_text(
     doc: &Document,
     page: usize,
     moves: &std::collections::BTreeMap<usize, [f64; 2]>,
@@ -2803,7 +2802,14 @@ fn own_clip_scopes(ops: &[Op], moves: &std::collections::BTreeMap<usize, [f64; 2
 /// [`translate_blocks`] for single operators: each of `moves` (an operator's index among the
 /// page's streams parsed joined, and how far it moves in user space) is moved on its own, so rows
 /// of one paragraph can move apart (Dokuman: text making room for a picture, `text/wrap.rs`).
-pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::collections::BTreeMap<usize, [f64; 2]>) -> Result<(), EditError> {
+/// `with_clips`: text alone in a clip of its own takes the clip along. Not where the page's
+/// drawings move too, whose clips have been moved then ([`super::clips`]).
+pub(crate) fn translate_shows(
+    doc: &mut Document,
+    page: usize,
+    moves: &std::collections::BTreeMap<usize, [f64; 2]>,
+    with_clips: bool,
+) -> Result<(), EditError> {
     if moves.is_empty() {
         return Ok(());
     }
@@ -2822,7 +2828,8 @@ pub(crate) fn translate_shows(doc: &mut Document, page: usize, moves: &std::coll
     // the scope's `q` moves both, where moving the glyphs alone would leave them clipped out.
     let hidden = first_op_after_damage(&streams, &pieces, &ops);
     let mut in_moved_clip = std::collections::BTreeSet::new();
-    for ClipScope { q, end, ctm, offset } in own_clip_scopes(&ops, moves, hidden) {
+    let scopes = if with_clips { own_clip_scopes(&ops, moves, hidden) } else { Vec::new() };
+    for ClipScope { q, end, ctm, offset } in scopes {
         let inverse = Matrix([ctm.0[0], ctm.0[1], ctm.0[2], ctm.0[3], 0.0, 0.0]).invert();
         let Some([a, b, c, d, _, _]) = inverse.map(|m| m.0) else { continue };
         let (dx, dy) = (a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]);

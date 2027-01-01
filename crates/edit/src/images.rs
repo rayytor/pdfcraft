@@ -2264,6 +2264,35 @@ fn masked_scope(doc: &Document, ops: &[Op], target: usize, states: &Dict) -> Opt
     None
 }
 
+/// The operators within whose reach [`translate_images`] moves the clips along with the pictures
+/// `indexes`: whoever moves the page's drawings too leaves the clips among them out, or they
+/// would be moved twice.
+pub(crate) fn clips_moving_with(doc: &Document, page: usize, indexes: &[usize]) -> Result<std::collections::BTreeSet<usize>, EditError> {
+    let mut out = std::collections::BTreeSet::new();
+    if indexes.is_empty() {
+        return Ok(out);
+    }
+    let images = page_images(doc, page)?;
+    let p = page_of(doc, page)?;
+    let all = content_streams(doc, &p.dict)?;
+    let pieces = joined(&all);
+    let ops = pieces.parse().ops;
+    let hidden = crate::text::first_op_after_damage(&all, &pieces, &ops);
+    let states = p.dict.get(b"Resources").and_then(|r| doc.dict(r)).and_then(|r| r.get(b"ExtGState").and_then(|g| doc.dict(g))).unwrap_or_default();
+    for image in indexes.iter().filter_map(|i| images.get(*i)) {
+        if image.has_editor_crop() {
+            if let Some((start, end, _)) = image_scopes(&ops, image.op, "moved", hidden)?.transform_scope(image.op) {
+                out.extend(start..=end);
+            }
+        } else if let Some((start, end)) = masked_scope(doc, &ops, image.op, &states) {
+            out.extend(start..=end);
+        } else if let Some((at, _)) = exclusive_clip(&ops, image.op) {
+            out.insert(at);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     if indexes.is_empty() {
         return Ok(());
