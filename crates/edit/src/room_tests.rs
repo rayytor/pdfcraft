@@ -58,7 +58,7 @@ fn a_row_with_a_highlight_behind_it_grows_past_it() {
 /// its first. They break between words all the same.
 #[test]
 fn a_row_that_begins_left_of_the_first_breaks_between_words() {
-    let body = |y: f64| line(y, &"many words of body text ".repeat(4).trim_end().to_owned());
+    let body = |y: f64| line(y, "many words of body text ".repeat(4).trim_end());
     let heading = "BT /T1 10 Tf 1 0 0 1 150 700 Tm (A heading) Tj ET";
     let doc = book(&[&format!("{heading} {} {} {}", body(660.0), body(648.0), body(636.0))]);
     let words = "A heading of any of the words that go on and on over its own row to be set on three or four rows in all before it ends at last \

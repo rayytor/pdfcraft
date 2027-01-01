@@ -530,10 +530,13 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
         Ok(()) => {
             let now = super::text_blocks(&work, page)?;
             let block = key.and_then(|k| k.find(&now, block)).unwrap_or(block);
-            // What the edit writes is this paragraph's, where nothing else on the page is without a number.
+            // What the edit writes is this paragraph's: the runs without a number that had one before, or are new.
             let parted = style.paragraphs && text.is_some_and(|t| t.contains(['\n', '\u{2029}']));
-            let edited = now.get(block).and_then(|b| Some(super::settings::Edited { id: b.id?, settings: b.settings, size: b.size, style, parted }));
-            (block, edited.filter(|_| super::ids::all_numbered(&work, page)))
+            let edited = now.get(block).and_then(|b| {
+                let unnumbered = super::ids::unnumbered(&work, page);
+                Some(super::settings::Edited { id: b.id?, settings: b.settings, size: b.size, style, parted, unnumbered })
+            });
+            (block, edited)
         }
         Err(_) => {
             work = doc.clone();
@@ -2179,14 +2182,13 @@ pub(crate) fn rewrite_block_from(
     let recorded = b.settings.filter(|_| b.rows.len() == 1).map(|known| [known.rest, known.right]);
     let beside = || neighbour_edges(&blocks, block).map(|edges| page_dict(doc, page).map_or(edges, |p| to_mirrored_margin(edges, p.crop(doc))));
     // Nor past the text on its line, or the side of its cell: a column that goes on past those is not its own.
-    let room = super::room::row_room(doc, page, &lines, &blocks, block);
-    let within = |edges: Option<[f64; 2]>| {
-        let Some(room) = room else { return edges };
-        let own = edges.filter(|[_, right]| recorded.is_some() || *right <= room + 1.0);
+    let within = || {
+        let edges = beside();
+        let Some(room) = super::room::row_room(doc, page, &lines, &blocks, block) else { return edges };
         let margin = page_dict(doc, page).map_or(room, |p| p.crop(doc)[2] - super::side_margins(doc, &p)[1]);
-        Some(own.map_or([b.rect[0], room.min(margin)], |[left, right]| [left, right.min(room)]))
+        edges.filter(|[_, right]| *right <= room + 1.0).or(Some([b.rect[0], room.min(margin)]))
     };
-    let style = match within(recorded.or_else(beside)).filter(|_| {
+    let style = match recorded.or_else(within).filter(|_| {
         style.width.is_none()
             && style.offset.is_none()
             && style.indent.is_none()

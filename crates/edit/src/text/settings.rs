@@ -177,6 +177,8 @@ pub(crate) struct Edited<'a> {
     pub settings: Option<ParagraphSettings>,
     pub size: f64,
     pub style: &'a BlockStyle,
+    /// The runs of its page that had no number before the edit.
+    pub unnumbered: std::collections::HashSet<super::ids::Run>,
 }
 
 /// The settings paragraph `at` of `blocks` has after `edited`: those it had, but for what the edit

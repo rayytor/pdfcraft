@@ -124,8 +124,8 @@ fn label(id: u64, settings: Option<&ParagraphSettings>) -> [Op; 2] {
 /// those it has, or without any those read off its rows now. Writes nothing when every row already
 /// says what it should.
 ///
-/// `adopt` is the paragraph an edit has just rewritten, on a page where every run
-/// had a number before it: the runs without one are then the ones the edit wrote, and are rows of
+/// `adopt` is the paragraph an edit has just rewritten, and the runs of the page that had no
+/// number before it: the others without one are then the ones the edit wrote, and are rows of
 /// that paragraph (or of one a line end parted from it), whichever other paragraph they stand
 /// closest to. Guessed, a short last row joined the paragraph under it.
 ///
@@ -134,10 +134,13 @@ fn label(id: u64, settings: Option<&ParagraphSettings>) -> [Op; 2] {
 pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<'_>>) -> Result<(), EditError> {
     let mut lines = text_lines(doc, page)?;
     let blocks = match adopt {
-        Some(Edited { id, parted, .. }) => {
+        Some(Edited { id, parted, unnumbered, .. }) => {
             // Without a line end in its text that makes paragraphs the edited one is still one: nothing is guessed.
             let lent = if *parted { id | ADOPTED } else { *id };
-            lines.iter_mut().filter(|l| l.para.is_none()).for_each(|l| l.para = Some(lent));
+            lines
+                .iter_mut()
+                .filter(|l| l.para.is_none() && (unnumbered.is_empty() || !unnumbered.contains(&Run::of(l))))
+                .for_each(|l| l.para = Some(lent));
             super::group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page))
         }
         None => super::page_blocks(doc, page, &lines),
@@ -201,8 +204,10 @@ pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<
             let own: BTreeSet<usize> = line.ops.iter().copied().filter(shows).collect();
             // The first operator of the run stands for all of it. A run with other text drawn among
             // its own (the links put in the gaps a line leaves for them) comes apart when it
-            // moves: each operator of it says the number.
-            let whole = own.iter().zip(own.iter().skip(1)).all(|(a, b)| before.get(b) == Some(a));
+            // moves: each operator of it says the number. So does one with a letter of another font in it
+            // (an accented symbol, which is no text of the run): its rest stood without a number then.
+            let fonts = |a: usize, b: usize| ops.get(a..b).unwrap_or_default().iter().any(|o| o.is("Tf"));
+            let whole = own.iter().zip(own.iter().skip(1)).all(|(a, b)| before.get(b) == Some(a) && !fonts(*a, *b));
             for op in own.iter().copied().take(if whole { 1 } else { own.len() }).filter(|op| !shared.contains(op)) {
                 // Two runs of one line may come from one operator.
                 want.entry(op).or_insert_with(|| (id, set.take()));
@@ -230,9 +235,34 @@ pub(crate) fn any_numbered(doc: &Document, page: usize) -> bool {
     text_lines(doc, page).is_ok_and(|lines| lines.iter().any(|l| l.para.is_some()))
 }
 
-/// Whether every run of text on `page` carries a paragraph's number.
-pub(crate) fn all_numbered(doc: &Document, page: usize) -> bool {
-    text_lines(doc, page).is_ok_and(|lines| lines.iter().all(|l| l.para.is_some()))
+/// A run of text as it is found again after an edit moved it up or down the page: what it shows and where along
+/// its line.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Run {
+    text: String,
+    font: String,
+    size: i64,
+    left: i64,
+    /// Whether it stands in a paragraph a rewrite marked.
+    marked: bool,
+}
+
+impl Run {
+    fn of(line: &super::TextLine) -> Run {
+        let tenths = |v: f64| (v * 10.0).round() as i64;
+        Run {
+            text: line.text.clone(),
+            font: line.base_font.clone(),
+            size: tenths(line.size),
+            left: tenths(line.rect[0]),
+            marked: line.scope.is_some(),
+        }
+    }
+}
+
+/// The runs of `page` no number could be written for: their operator also shows text of another paragraph.
+pub(crate) fn unnumbered(doc: &Document, page: usize) -> HashSet<Run> {
+    text_lines(doc, page).map(|lines| lines.iter().filter(|l| l.para.is_none()).map(Run::of).collect()).unwrap_or_default()
 }
 
 /// The paragraph of `blocks` numbered `id`, when exactly one is.

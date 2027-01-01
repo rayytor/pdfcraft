@@ -90,6 +90,33 @@ fn rows_of_different_numbers_are_different_paragraphs_however_close() {
     assert_eq!(ids(&text_page(numbered)), vec![Some(7), Some(8)]);
 }
 
+/// One operator that shows text of two paragraphs can carry no number. What an edit elsewhere on the page writes
+/// is still its own paragraph's (it was guessed again, on such a page, and joined the one under it).
+#[test]
+fn a_run_without_a_number_leaves_the_others_theirs() {
+    let close = "BT /F1 11 Tf 72 700 Td /PCPara <</ID 7>> BDC EMC (The first row of a paragraph that reaches the margin here) Tj 0 -13 Td \
+                 /PCPara <</ID 8>> BDC EMC (and the row of another one under it.) Tj ET \
+                 BT /F1 11 Tf 72 500 Td [(Right label) 30000 (Left label)] TJ ET";
+    let mut doc = text_page(close);
+    assert_eq!(texts(&doc).len(), 4, "{:?}", texts(&doc));
+    for text in ["The first row was typed again in this paragraph that reaches it", "Typed once more with a row that is about as wide as it"] {
+        text::rewrite_block(&mut doc, 0, 0, Some(text), &with_ids()).unwrap();
+        assert_eq!(texts(&doc)[..2], [text, "and the row of another one under it."]);
+        assert_eq!(ids(&doc), vec![Some(7), Some(8), None, None]);
+    }
+}
+
+/// A run with a letter of another font in it says its number again after that letter: where the letter is one that reads
+/// as no text, the rest of the row stood without a number once the page was written anew.
+#[test]
+fn a_row_says_its_number_again_after_a_letter_of_another_font() {
+    let mut doc = text_page("BT /F1 11 Tf 72 700 Td (by a vector ) Tj /F1 11 Tf (of length) Tj ( and more) Tj ET");
+    assert_eq!(texts(&doc), ["by a vector of length and more"]);
+    text::ids::label_page(&mut doc, 0, None).unwrap();
+    assert_eq!(streams(&doc, 0).join("\n").matches("/PCPara").count(), 3);
+    assert_eq!(texts(&doc), ["by a vector of length and more"]);
+}
+
 #[test]
 fn a_line_end_typed_in_a_numbered_paragraph_makes_a_paragraph_with_a_new_number() {
     let mut doc = text_page(PAGE);

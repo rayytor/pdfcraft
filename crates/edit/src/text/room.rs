@@ -96,13 +96,13 @@ pub(crate) fn row_room(doc: &Document, page: usize, lines: &[TextLine], blocks: 
         .filter(|(i, l)| !this.lines.contains(i) && l.upright() && l.origin.state.render_mode != 3 && !l.text.trim().is_empty())
         .map(|(_, l)| l.rect)
         .filter(|r| r[0] >= right - near && r[1].max(bottom) < r[3].min(top) - (r[3] - r[1]).min(top - bottom) * 0.4)
-        .map(|r| r[0] - size * 0.5);
+        .map(|r| r[0] - size * 0.25);
     let sides = sides(doc, page).unwrap_or_default();
     // What is painted right behind the row, no larger than it, is its own (a highlight).
     let own = |s: &Side| (s.of[0] - left).abs() <= near && (s.of[1] - right).abs() <= near && s.to - s.from <= (top - bottom) * 1.5;
     let beside = || sides.iter().filter(|s| s.from <= low && s.to >= high && !own(s));
     let inset = beside().map(|s| left - s.x).filter(|gap| *gap >= -near).reduce(f64::min).unwrap_or(near);
-    let drawn = beside().filter(|s| s.x >= right - near).map(|s| s.x - inset.clamp(size * 0.1, size * 0.5));
+    let drawn = beside().filter(|s| s.x >= right - near).map(|s| s.x - inset.clamp(size * 0.1, size * 0.25));
     text.chain(drawn).reduce(f64::min).map(|edge| edge.max(right))
 }
 
