@@ -22,7 +22,9 @@ mod styled;
 
 pub(crate) use flow::margin as flow_margin;
 pub(crate) use grouping::justified_edge;
-pub(super) use grouping::{alignment_frame, beside_edge, group_blocks_around, group_reading_blocks, is_centred, row_limits, row_rect};
+pub(super) use grouping::{
+    alignment_frame, beside_edge, group_blocks_around, group_reading_blocks, is_centred, row_limits, row_rect, row_visible_left, tab_hang,
+};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use styled::rewrite_styled_block;
 pub(crate) use styled::{GapStretch, LOOSE_GAP_STRETCH, drawn_word_gap, gap_widening, main_line, source_leading};

@@ -538,6 +538,19 @@ impl Document {
         crate::guard(|| pdfcraft_edit::block_alignment(&editor.cos, page, block)).ok()?.ok()?
     }
 
+    /// How paragraph `block` of `page` (0-based) is laid out when its text changes: its alignment, its
+    /// edges and its row step. `None` where that is not known (turned or right-to-left text, a scan's).
+    pub fn paragraph_settings(&self, page: usize, block: usize) -> Option<pdfcraft_edit::ParagraphSettings> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_edit::paragraph_settings(&editor.cos, page, block)).ok()?.ok()?
+    }
+
+    /// The baseline, left and right end of each row of paragraph `block` of `page` (0-based), in user space.
+    pub fn paragraph_rows(&self, page: usize, block: usize) -> Vec<[f64; 3]> {
+        let Some(editor) = self.editor.as_ref() else { return Vec::new() };
+        crate::guard(|| pdfcraft_edit::paragraph_rows(&editor.cos, page, block)).ok().and_then(Result::ok).unwrap_or_default()
+    }
+
     /// How far paragraph `block` of `page` has been indented since its formatting was first changed
     /// (points; 0 where that is not known): what the next indent of centred text, or text set to
     /// the right, counted from the column's margins, goes on from.

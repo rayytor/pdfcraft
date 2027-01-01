@@ -83,7 +83,10 @@ pub use pull::{
 mod push;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
+mod settings;
 pub(crate) use rewrite::line_end_added;
+pub(crate) use settings::in_place as settings_in_place;
+pub use settings::{ParagraphSettings, paragraph_rows, paragraph_settings};
 mod unflow;
 mod wrap;
 pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, straighten_text, wrap_around_added};
@@ -251,6 +254,8 @@ pub struct TextLine {
     /// The number of the paragraph this line opens a row of, when the page says (`/PCPara`, see
     /// `text/ids.rs`).
     para: Option<u64>,
+    /// The settings that paragraph has, when the page says them (`text/settings.rs`).
+    settings: Option<ParagraphSettings>,
     /// How many empty rows a rewrite wrote after this line (`/PCBlank` markers): rows Dokuman
     /// typed on purpose, which the paragraph's text ends with when it is read back. Never
     /// guessed from the gap to the next paragraph.
@@ -382,6 +387,7 @@ mod tests {
     fn block(text: &str, rect: [f64; 4]) -> TextBlock {
         TextBlock {
             id: None,
+            settings: None,
             blank_hang: false,
             blank_gap: 0.0,
             text: text.into(),

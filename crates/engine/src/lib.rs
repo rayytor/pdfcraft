@@ -116,8 +116,8 @@ pub use pdfcraft_forms::{
 
 pub use pdfcraft_a11y as a11y;
 pub use pdfcraft_edit::{
-    Backdrop, BlockKey, BlockStyle, FontSubstitute, NextBody, PageImage, RangeStyle, SubstituteKind, TextBlock, TextLine, TextRenderMode, TextScript,
-    block_overlapping, first_undrawable,
+    Backdrop, BlockKey, BlockStyle, FontSubstitute, NextBody, PageImage, ParagraphSettings, RangeStyle, SubstituteKind, TextBlock, TextLine,
+    TextRenderMode, TextScript, block_overlapping, first_undrawable,
 };
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;

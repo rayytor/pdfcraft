@@ -30,6 +30,8 @@ mod page_furniture;
 // PdfCraft's, and two of our own at the end.
 #[path = "para_ids_tests.rs"]
 mod para_ids_tests;
+#[path = "para_settings_tests.rs"]
+mod para_settings_tests;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
 #[path = "pull_tests.rs"]

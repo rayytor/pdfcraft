@@ -73,7 +73,7 @@ pub(crate) fn row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
 
 /// Where a row's letters start: its leftmost line's [`TextLine::visible_left`], past the spaces
 /// an indent was drawn with.
-pub(super) fn row_visible_left(row: &[usize], lines: &[TextLine]) -> Option<f64> {
+pub(crate) fn row_visible_left(row: &[usize], lines: &[TextLine]) -> Option<f64> {
     row.iter().filter_map(|i| lines.get(*i)).map(TextLine::visible_left).reduce(f64::min)
 }
 
@@ -183,7 +183,12 @@ pub(crate) fn alignment_frame(
 /// page instead — a lone row sitting on the page's own centre, and not on the edge the rest of the
 /// text uses nor on one any other row starts at, is a centred title. A full-width left-aligned line
 /// still lines up with such an edge, so it is not mistaken for one.
+///
+/// A paragraph that carries its settings is what they say.
 pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64, size: f64) -> bool {
+    if let Some(known) = block.settings {
+        return known.align == crate::added::Align::Center;
+    }
     let centre = (block.rect[0] + block.rect[2]) / 2.0;
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
     // Another row of the page starting where this one does is an edge text is set on (the labels
@@ -232,8 +237,12 @@ const LONE_ROW_SPREAD: f64 = 0.1;
 /// paragraph is not justified. It is when every row a wrap ends (not the last, nor one before a
 /// kept line break) reaches one right edge, and its word gaps show the stretch: they differ from
 /// row to row, or a row is set with word spacing (`Tw`). Ragged rows ending together by chance
-/// have the gaps of the font's own space. The edge is the median of those rows' ends.
+/// have the gaps of the font's own space. The edge is the median of those rows' ends. A paragraph
+/// that carries its settings has the edge they say.
 pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    if let Some(known) = block.settings {
+        return (known.align == crate::added::Align::Justify).then_some(known.right);
+    }
     if block.rows.len() < 2 || block.invisible || block.rotation.abs() > 0.01 {
         return None;
     }
@@ -898,6 +907,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         if !joins {
             blocks.push(TextBlock {
                 id: None,
+                settings: None,
                 blank_hang: false,
                 blank_gap: 0.0,
                 text: String::new(),
@@ -919,6 +929,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         }
         let Some(block) = blocks.last_mut() else { continue };
         block.id = block.id.or(row_id);
+        block.settings = block.settings.or_else(|| row.iter().filter_map(|i| lines.get(*i)).find_map(|l| l.settings));
         let mut row_text = String::new();
         if !block.rows.is_empty() {
             block.editor_text.push('\n');
@@ -962,6 +973,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         block.rows.push(row.clone());
     }
     for block in &mut blocks {
+        block.settings = block.settings.and_then(|settings| crate::text::settings_in_place(settings, block, lines));
         (block.reflow_text, block.reflow_origin) = reflow_text(block, lines, &[]);
     }
     for block in blocks.iter_mut().filter(|block| block.invisible && block.lines.len() > 1) {

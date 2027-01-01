@@ -8,13 +8,13 @@ use pdfcraft_cos::Document;
 use super::*;
 use crate::added::Align;
 
-const LEFT: f64 = 72.0;
-const EDGE: f64 = 372.0;
+pub(super) const LEFT: f64 = 72.0;
+pub(super) const EDGE: f64 = 372.0;
 /// Every glyph is half an em wide: 5 points at 10 Tf.
 const GLYPH: f64 = 5.0;
 
 /// A page of `rows`, each a (start, text, stretched to `EDGE`), 12 points apart from 700 down.
-fn page(rows: &[(f64, &str, bool)]) -> Document {
+pub(super) fn page(rows: &[(f64, &str, bool)]) -> Document {
     let mut content = String::from("BT /F1 10 Tf\n");
     for (index, (left, text, stretched)) in rows.iter().enumerate() {
         let spaces = text.matches(' ').count() as f64;
@@ -46,7 +46,7 @@ fn page(rows: &[(f64, &str, bool)]) -> Document {
 }
 
 /// Two justified paragraphs with an indented first row, one under the other.
-fn justified() -> Document {
+pub(super) fn justified() -> Document {
     page(&[
         (LEFT + 24.0, "The quick brown fox jumps over a lazy dog and then", true),
         (LEFT, "the whole of the family goes home for a warm dinner that", true),
@@ -58,7 +58,7 @@ fn justified() -> Document {
 }
 
 /// Each row of paragraph `block`: where it starts and ends, and its text.
-fn rows(doc: &Document, block: usize) -> Vec<(f64, f64, String)> {
+pub(super) fn rows(doc: &Document, block: usize) -> Vec<(f64, f64, String)> {
     let lines = text::text_lines(doc, 0).unwrap();
     let blocks = text::text_blocks(doc, 0).unwrap();
     let row = |row: &Vec<usize>| {
@@ -83,7 +83,7 @@ fn align(doc: &mut Document, align: Align) {
     set(doc, text::BlockStyle { align: Some(align), ..Default::default() });
 }
 
-fn near(a: &[(f64, f64, String)], b: &[(f64, f64, String)]) -> bool {
+pub(super) fn near(a: &[(f64, f64, String)], b: &[(f64, f64, String)]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 1.0 && a.2 == b.2)
 }
 

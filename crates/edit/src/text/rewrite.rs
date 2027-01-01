@@ -531,7 +531,8 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
             let now = super::text_blocks(&work, page)?;
             let block = key.and_then(|k| k.find(&now, block)).unwrap_or(block);
             // What the edit writes is this paragraph's, where nothing else on the page is without a number.
-            (block, now.get(block).and_then(|b| b.id).filter(|_| super::ids::all_numbered(&work, page)))
+            let edited = now.get(block).and_then(|b| Some(super::settings::Edited { id: b.id?, settings: b.settings, size: b.size, style }));
+            (block, edited.filter(|_| super::ids::all_numbered(&work, page)))
         }
         Err(_) => {
             work = doc.clone();
@@ -541,7 +542,7 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
     let plain = BlockStyle { ids: false, ..style.clone() };
     let edit = rewrite_block_checked(&mut work, page, block, text, &plain)?;
     let mut labelled = work.clone();
-    if super::ids::label_page(&mut labelled, page, adopt).is_ok() {
+    if super::ids::label_page(&mut labelled, page, adopt.as_ref()).is_ok() {
         work = labelled;
     }
     *doc = work;
@@ -679,6 +680,15 @@ fn right_column(doc: &Document, page: usize, b: &TextBlock, lines: &[TextLine], 
         || !matches!(style.align, None | Some(crate::added::Align::Right));
     if asked || !text.is_some_and(|t| t != b.editor_text && t != b.reflow_text && !crate::bidi::rtl_base(t)) {
         return None;
+    }
+    right_aligned_between(doc, page, b, lines)
+}
+
+/// The edges block `b` is set right-aligned between: the left margin and where its rows end. `None`
+/// where it does not read as right-aligned ([`right_anchored`], or the settings it carries).
+pub(super) fn right_aligned_between(doc: &Document, page: usize, b: &TextBlock, lines: &[TextLine]) -> Option<[f64; 2]> {
+    if let Some(known) = b.settings {
+        return (known.align == crate::added::Align::Right).then_some([known.first, known.right]);
     }
     let found = pdfcraft_model::page(doc, page)?;
     let (crop, sides) = (found.crop(doc), super::side_margins(doc, &found));
@@ -1020,6 +1030,8 @@ struct ParaGeometry {
     sides: [f64; 2],
     /// The margins the paragraph is laid out between, where the page says them ([`super::column`]).
     column: Option<[f64; 2]>,
+    /// The settings it carries.
+    known: Option<super::ParagraphSettings>,
     upright: bool,
     /// The text-to-user scale.
     k: f64,
@@ -1046,6 +1058,10 @@ impl ParaGeometry {
             // Turned text: the page's margins are along another axis. A single line grows (below).
             None if !self.upright => (self.frame[2] - self.frame[0]).max(self.size * self.k),
             None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + self.sides[0])),
+            None if let Some(known) = self.known => match self.centred {
+                true => own.max(known.right - known.first),
+                false => own.max(known.right - (left + self.dx)),
+            },
             // A centred line is not stretched to the margin: its own box is the frame it is centred in.
             None if self.single_line && !self.centred => own.max(self.crop[2] - self.sides[1] - (left + self.dx)),
             // Its box ends with its widest row: typed on, it has the room up to the page's margin.
@@ -1235,6 +1251,9 @@ fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &
     if let Some((upper, lower)) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower))) {
         return (upper.frame_origin().1 - lower.frame_origin().1) / scale.k * scale.size / scale.old_size;
     }
+    if let Some(known) = block.settings {
+        return known.step / scale.k * scale.size / scale.old_size;
+    }
     if scale.leading > 0.0 { scale.leading } else { scale.size * 1.2 }
 }
 
@@ -1363,12 +1382,14 @@ impl LineWriter<'_> {
     /// before #4199: word spacing would reach the spaces before its first word and after its
     /// last, so they are left out. Nothing to stretch over, or a paragraph drawn at `0 Tz`, isn't
     /// justified. A line a wrap ends (`wraps`: the next word did not fit in it) fills the width
-    /// however wide its gaps come to be, as in a word processor.
-    fn stretch(&self, index: usize, body: &str, (last, wraps): (bool, bool), justify: bool) -> f64 {
+    /// however wide its gaps come to be, as in a word processor. The rows a wrap starts (`soft`) start
+    /// `soft_shift` away from the first and end at the same edge.
+    fn stretch(&self, index: usize, body: &str, (last, wraps): (bool, bool), justify: bool, soft: bool) -> f64 {
         let interior = body.matches(' ').count();
         if justify && !last && interior > 0 && self.scale.abs() > 1e-6 {
             let most = self.gap_stretch.filter(|_| !wraps).map_or(f64::INFINITY, |g| g.most(index, body) * self.size.abs());
-            Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
+            let room = if soft && index > 0 { self.width - self.soft_shift } else { self.width };
+            Some((room - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
                 .filter(|tw| tw.is_finite())
                 .map_or(0.0, |tw| gap_widening(tw, most, self.size.abs(), self.gap_stretch.map_or(LOOSE_GAP_STRETCH, GapStretch::loose)))
         } else {
@@ -1408,7 +1429,7 @@ impl LineWriter<'_> {
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
         let interior = body.matches(' ').count();
-        let justify_tw = self.stretch(index, body, ends, line_align == Some(crate::added::Align::Justify));
+        let justify_tw = self.stretch(index, body, ends, line_align == Some(crate::added::Align::Justify), soft);
         let tw = if justify_tw > 0.0 { justify_tw } else { self.base_word_spacing };
         let (shown, visible) = self.shown(line, body, justify_tw);
         let dx = if justify_tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
@@ -1829,7 +1850,7 @@ fn limited_indent(doc: &Document, page: usize, blocks: &[TextBlock], at: usize, 
 /// column's widest row (Dokuman: a report's heading ended 11 pt right of the text under it;
 /// with a letter deleted and typed again, its last word went down a row). A column of several
 /// beside each other is far narrower than that room and keeps its edges.
-fn to_mirrored_margin(edges: [f64; 2], crop: [f64; 4]) -> [f64; 2] {
+pub(super) fn to_mirrored_margin(edges: [f64; 2], crop: [f64; 4]) -> [f64; 2] {
     let [left, right] = edges;
     let mirror = crop[2] - (left - crop[0]);
     if left > crop[0] && mirror > right && right - left >= 0.9 * (mirror - left) { [left, mirror] } else { edges }
@@ -1885,7 +1906,7 @@ fn kept_column(
             .filter(|(_, b)| b.rect[0] <= this.rect[0] + 1.5 && this.rect[0] - b.rect[0] <= (b.rect[2] - b.rect[0]) / 2.0)
             .map(|(_, b)| justified_edge(b, lines).unwrap_or(b.rect[2]))
             .filter(|right| right - this.rect[2] <= (this.rect[2] - this.rect[0]) * 0.1)
-            .fold(this.rect[2], f64::max)
+            .fold(this.settings.map_or(this.rect[2], |known| known.right.max(this.rect[2])), f64::max)
     });
     let justify = asked == Some(Align::Justify);
     Some(super::InColumn { right, justified: justify || (asked.is_none() && stretched.is_some()), asked: justify })
@@ -1953,7 +1974,7 @@ fn column_edges(blocks: &[TextBlock], at: usize) -> Option<[f64; 2]> {
 /// The width a numbered listing (paragraph `at`: rows that open with 1, 2, 3 ...) has to type on in:
 /// from its left edge to the right edge of the nearest paragraph of several rows that holds it
 /// (the caption under a figure), where there is one.
-fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
+pub(super) fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
     let this = blocks.get(at)?;
     if this.rows.len() < 3 || this.rotation.abs() >= 0.01 || this.invisible {
         return None;
@@ -2151,9 +2172,12 @@ pub(crate) fn rewrite_block_from(
         }
         None => style,
     };
-    // A paragraph of one row has the column of the paragraphs beside it, where there are some.
+    // A paragraph of one row has the edges its settings say, or the column of the paragraphs beside
+    // it, where there are some.
     let edged;
-    let style = match neighbour_edges(&blocks, block).filter(|_| {
+    let recorded = b.settings.filter(|_| b.rows.len() == 1).map(|known| [known.rest, known.right]);
+    let beside = || neighbour_edges(&blocks, block).map(|edges| page_dict(doc, page).map_or(edges, |p| to_mirrored_margin(edges, p.crop(doc))));
+    let style = match recorded.or_else(beside).filter(|_| {
         style.width.is_none()
             && style.offset.is_none()
             && style.indent.is_none()
@@ -2162,7 +2186,6 @@ pub(crate) fn rewrite_block_from(
             && text.is_some_and(|t| t != b.editor_text && t != b.reflow_text)
     }) {
         Some(edges) => {
-            let edges = page_dict(doc, page).map_or(edges, |p| to_mirrored_margin(edges, p.crop(doc)));
             edged = BlockStyle { neighbour_edges: Some(edges), ..style.clone() };
             &edged
         }
@@ -2217,7 +2240,10 @@ pub(crate) fn rewrite_block_from(
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style, !edges.is_empty() || flowing)?;
+    // A justified paragraph cut to one row is laid out as one of several rows is: only the styled path
+    // squeezes a row's gaps to keep its last word in it.
+    let stays_justified = b.rows.len() == 1 && !turned && b.settings.is_some_and(|known| known.align == crate::added::Align::Justify);
+    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style, !edges.is_empty() || flowing || stays_justified)?;
     if flowing && !dispatch.use_styled_path {
         return Err(EditError::Invalid("this paragraph's text (turned, right-to-left or in another font) can't flow around a picture".into()));
     }
@@ -2298,13 +2324,16 @@ pub(crate) fn rewrite_block_from(
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let effective_indent = style.indent.map_or(0.0, |ind| ind.max(crop[0].max(0.0) - (b.rect[0] + dx)));
-    let move_dx = dx + effective_indent;
+    // Centred text that carries its settings is centred in the space they give it, wider than its rows.
+    let to_frame = b.settings.filter(|_| centred).map_or(0.0, |known| (known.first - b.rect[0]).min(0.0));
+    let move_dx = dx + effective_indent + to_frame;
     let geometry = ParaGeometry {
         rect: b.rect,
         frame,
         crop,
         sides: super::side_margins(doc, &p),
         column: super::column(doc, &p, b.rect, b.rows.len()),
+        known: b.settings,
         upright,
         k,
         size,
@@ -2336,7 +2365,9 @@ pub(crate) fn rewrite_block_from(
     let edges = style.neighbour_edges.filter(|_| upright && !centred && !anchored_right && !rtl && b.rows.len() == 1);
     let own = if style.indent.is_some() { size * k } else { b.rect[2] - b.rect[0] };
     let width = edges.map_or(width, |[_, right]| (right - (b.rect[0] + move_dx)).max(own));
-    let soft_shift = edges.map_or(0.0, |[left, _]| -(b.rect[0] - left).max(0.0));
+    // Its settings may hang the next rows; the edge of a paragraph beside it is never farther in.
+    let hang = if b.settings.is_some() { f64::INFINITY } else { 0.0 };
+    let soft_shift = edges.map_or(0.0, |[left, _]| (left - b.rect[0]).min(hang));
     let align = if centred {
         Some(crate::added::Align::Center)
     } else {

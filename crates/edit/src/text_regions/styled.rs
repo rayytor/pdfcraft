@@ -842,7 +842,7 @@ fn keep_flow_justification(block: &TextBlock, lines: &[TextLine], styled: &mut [
     }
     let size = block.size.max(1.0);
     let rows: Vec<Vec<usize>> = block.rows.iter().filter(|row| row_rect(row, lines).is_some_and(|r| r[2] >= block.rect[2] - size)).cloned().collect();
-    let reaching = TextBlock { rows, ..block.clone() };
+    let reaching = TextBlock { rows, settings: None, ..block.clone() };
     keep_justification(&reaching, lines, styled)
 }
 
@@ -1336,7 +1336,12 @@ fn paragraph_geometry(
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
-    let natural = if block.invisible || block.rows.len() == 1 {
+    let known = block.settings.filter(|_| style.in_column.is_none());
+    let natural = if let Some(known) = known.filter(|_| centred) {
+        (known.right - known.first).max(block.rect[2] - block.rect[0])
+    } else if let Some(known) = known.filter(|_| style.neighbour_edges.is_none()) {
+        (known.right - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+    } else if block.invisible || block.rows.len() == 1 {
         // A row among the paragraphs beside it goes to the right edge of their column.
         let edge = match style.neighbour_edges.filter(|_| !centred) {
             Some([_, right]) => right,
@@ -3007,8 +3012,12 @@ fn hang_widths(chars: &[StyledChar], measure: &impl Fn(&[StyledChar]) -> Result<
     chars.split(|c| c.0 == '\n').map(|line| marker_chars(line).map(|n| measure(line.get(..n).unwrap_or_default())).transpose()).collect()
 }
 
-/// Whether the source's rows hang already: one after the first starts further in than the first.
+/// Whether the source's rows hang already: one after the first starts further in than the first, or
+/// the paragraph's settings say so.
 fn hangs_already(block: &TextBlock, lines: &[TextLine]) -> bool {
+    if block.settings.is_some_and(|known| known.rest > known.first + 1.0) {
+        return true;
+    }
     let starts: Vec<f64> = block.rows.iter().filter_map(|row| row_visible_left(row, lines)).collect();
     starts.split_first().is_some_and(|(first, rest)| rest.iter().any(|s| *s > first + 1.0))
 }
@@ -3741,8 +3750,12 @@ fn row_leads(rows: usize, step: impl Fn(usize) -> f64, anew: impl Fn(usize) -> b
 /// How far apart the paragraph's rows are: the last step between two of them. A lone row's next one
 /// is the leading its text was set with below it, where the page says one a paragraph can have
 /// (`TL`; a move on to the next paragraph sets it too, to more), else 1.2 times the size of
-/// its words, not of a larger bullet they stand after.
+/// its words, not of a larger bullet they stand after. A paragraph that carries its settings has
+/// the step they say.
 pub(crate) fn source_leading(block: &TextBlock, lines: &[TextLine], first: &TextLine) -> f64 {
+    if let Some(known) = block.settings {
+        return known.step;
+    }
     block
         .rows
         .windows(2)
@@ -4304,7 +4317,10 @@ pub(crate) fn rewrite_styled_block(
     // room up to that only; the others, and rows the source didn't have, the paragraph's width.
     let beside = kept_beside(beside, &indents, around);
     // A one-row paragraph among others: its next rows start at the left edge of their column.
-    let column_left = style.neighbour_edges.filter(|_| block.rows.len() == 1 && style.indent.is_none()).map(|[left, _]| left.min(block.rect[0]));
+    let column_left = style
+        .neighbour_edges
+        .filter(|_| block.rows.len() == 1 && style.indent.is_none())
+        .map(|[left, _]| if block.settings.is_some() { left } else { left.min(block.rect[0]) });
     let indent_of = |row: usize| {
         let own = indents.get(row).or_else(|| indents.last().filter(|_| indents.len() >= 2)).copied();
         match (own, column_left) {

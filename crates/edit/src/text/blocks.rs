@@ -1,7 +1,7 @@
 use super::interp::{Carry, interpret};
 use super::lines::{content_streams, joined, page_dict, reading_lines, rewritten_contents, show_side_effects, splice, text_lines};
 use super::rewrite::{LineEdit, coincident_ops, rewrite_block};
-use super::{Document, EditError, HashMap, Object, Op, TextLine, page_blocks, regions};
+use super::{Document, EditError, HashMap, Object, Op, ParagraphSettings, TextLine, page_blocks, regions};
 
 /// An editable text region: adjacent runs on visual rows, followed by aligned rows.
 /// A region may contain several source fonts, sizes, colours and weights.
@@ -48,6 +48,9 @@ pub struct TextBlock {
     /// The paragraph's number, when its rows carry one (`/PCPara`, see `text/ids.rs`): it stays
     /// the same paragraph's through edits, a save and a reopening.
     pub id: Option<u64>,
+    /// Its settings (alignment, edges, row step), when its rows carry them beside the number: as
+    /// they were read off the page when it was numbered, or asked for since (`text/settings.rs`).
+    pub settings: Option<ParagraphSettings>,
 }
 
 impl BlockStyle {
@@ -503,7 +506,8 @@ pub fn text_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, EditEr
 
 /// How the page sets paragraph `block` of `page` (0-based): `Center`, `Justify` or, for right-to-left
 /// text, `Right`; `None` for left-aligned text and for what is not told apart. It is what a
-/// rewrite keeps by itself when no alignment is asked for, so an editor can show it.
+/// rewrite keeps by itself when no alignment is asked for, so an editor can show it. A paragraph
+/// that carries its settings ([`TextBlock::settings`]) is set as they say, `Right` too.
 pub fn block_alignment(doc: &Document, page: usize, block: usize) -> Result<Option<crate::added::Align>, EditError> {
     use crate::added::Align;
     let lines = text_lines(doc, page)?;
@@ -511,6 +515,9 @@ pub fn block_alignment(doc: &Document, page: usize, block: usize) -> Result<Opti
     let Some(b) = blocks.get(block) else { return Ok(None) };
     if b.invisible || b.rotation.abs() > 0.01 {
         return Ok(None);
+    }
+    if let Some(known) = b.settings {
+        return Ok(Some(known.align).filter(|a| *a != Align::Left));
     }
     if crate::bidi::rtl_base(&b.editor_text) {
         return Ok(Some(Align::Right));

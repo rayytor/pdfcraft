@@ -653,6 +653,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
             l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
             l.para = l.para.or(s.para);
+            l.settings = l.settings.or(s.settings);
             l.blank_after = l.blank_after.saturating_add(s.blank_after);
             l.blank_hang |= s.blank_hang;
             l.blank_gap = l.blank_gap.max(s.blank_gap);
@@ -693,6 +694,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
                 para: s.para,
+                settings: s.settings,
                 blank_after: s.blank_after,
                 blank_hang: s.blank_hang,
                 blank_gap: s.blank_gap,
@@ -857,6 +859,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
             para: s.para,
+            settings: s.settings,
             blank_after: s.blank_after,
             blank_hang: s.blank_hang,
             blank_gap: s.blank_gap,

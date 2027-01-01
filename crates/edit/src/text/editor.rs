@@ -112,8 +112,12 @@ fn row_step(mut rows: Vec<(f64, f64)>) -> f64 {
     if step.is_finite() { step } else { rows.last().map_or(0.0, |r| r.1) }
 }
 
-/// [`row_step`] of paragraph `source` among the page's `lines`, if it has a row with letters.
+/// [`row_step`] of paragraph `source` among the page's `lines`, if it has a row with letters; of a
+/// lone row, the one its settings say.
 pub(crate) fn source_row_step(lines: &[TextLine], source: &TextBlock) -> Option<f64> {
+    if let Some(known) = source.settings.filter(|_| source.rows.len() == 1) {
+        return Some(known.step);
+    }
     let rows: Vec<(f64, f64)> = source
         .lines
         .iter()
