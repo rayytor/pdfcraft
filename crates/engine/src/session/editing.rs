@@ -1109,9 +1109,23 @@ pub(super) fn text_stays_on(
         use pdfcraft_edit::text::{page_lowest, page_overflows_from};
         guard(|| page_lowest(prev, page).and_then(|lowest| page_overflows_from(next, page, lowest)).ok()).ok().flatten() == Some(true)
     };
-    for page in pages.into_iter().filter(|page| !kept.contains(page) && (cut(*page) || overflows(*page))) {
-        if let Some(why) = guard(|| cant_go_on(prev, next, page, &mut followed)).ok().flatten() {
+    for page in pages {
+        if !kept.contains(&page)
+            && (cut(page) || overflows(page))
+            && let Some(why) = guard(|| cant_go_on(prev, next, page, &mut followed)).ok().flatten()
+        {
             return Err(EditError::Invalid(format!("there is no room left on this page, and its text can't go on to the next page because {why}")));
+        }
+        // Once what overflows has moved on, on the pages it moved to as well: until then it may stand over
+        // the page's number (as it does on the page after the last one tried).
+        let steps = || followed.iter().filter(|step| step.page >= page);
+        let (settled, last) = (steps().last().map_or(next, |step| &step.after), page + steps().count().min(PAGES_TRIED - 1));
+        let over = |doc: &pdfcraft_cos::Document| {
+            let on = |p: usize| guard(|| pdfcraft_edit::text::runs_over_others(doc, p).ok()).ok().flatten().unwrap_or(0);
+            (page..=last).map(on).sum::<usize>()
+        };
+        if over(settled) > over(prev) {
+            return Err(EditError::Invalid("there is no room left here: the text would run over the text beside it".into()));
         }
     }
     Ok(followed)

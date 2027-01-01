@@ -2178,7 +2178,15 @@ pub(crate) fn rewrite_block_from(
     let edged;
     let recorded = b.settings.filter(|_| b.rows.len() == 1).map(|known| [known.rest, known.right]);
     let beside = || neighbour_edges(&blocks, block).map(|edges| page_dict(doc, page).map_or(edges, |p| to_mirrored_margin(edges, p.crop(doc))));
-    let style = match recorded.or_else(beside).filter(|_| {
+    // Nor past the text on its line, or the side of its cell: a column that goes on past those is not its own.
+    let room = super::room::row_room(doc, page, &lines, &blocks, block);
+    let within = |edges: Option<[f64; 2]>| {
+        let Some(room) = room else { return edges };
+        let own = edges.filter(|[_, right]| recorded.is_some() || *right <= room + 1.0);
+        let margin = page_dict(doc, page).map_or(room, |p| p.crop(doc)[2] - super::side_margins(doc, &p)[1]);
+        Some(own.map_or([b.rect[0], room.min(margin)], |[left, right]| [left, right.min(room)]))
+    };
+    let style = match within(recorded.or_else(beside)).filter(|_| {
         style.width.is_none()
             && style.offset.is_none()
             && style.indent.is_none()

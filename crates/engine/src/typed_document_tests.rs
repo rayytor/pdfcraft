@@ -395,3 +395,31 @@ fn the_moves_after_an_edit_take_the_steps_the_edit_was_checked_with() {
     assert!(first.len() > 10 && second.len() > 10);
     assert_eq!((0, 0, first, second), typed(false));
 }
+
+/// Text that can't wrap before what stands beside it is not typed over that: the edit is refused, in words.
+#[test]
+fn text_is_never_typed_over_the_text_beside_it() {
+    let (mut s, id) = new_document("Left");
+    let left = s.get(id).unwrap().text_blocks(0)[0].rect;
+    let beside = Edit::CreateTextBlock {
+        page: 0,
+        rect: [left[2] + 60.0, left[1], left[2] + 160.0, left[3]],
+        text: "Right".into(),
+        style: BlockStyle::default(),
+    };
+    s.apply(id, beside).unwrap();
+    s.keep_text_on(id, Vec::new());
+    let edit = |block: usize, text: &str| Edit::EditTextBlock {
+        page: 0,
+        block,
+        text: text.into(),
+        style: BlockStyle { push_below: true, ids: true, ..Default::default() },
+    };
+    let at = s.get(id).unwrap().text_blocks(0).iter().position(|b| b.text.starts_with("Left")).unwrap();
+    let said = s.apply(id, edit(at, &"Left".repeat(12))).unwrap_err().to_string();
+    assert!(said.contains("the text would run over the text beside it"), "{said}");
+    // Words wrap before it.
+    s.apply(id, edit(at, "Left and some words that have room under each other")).unwrap();
+    let lines = s.get(id).unwrap().text_lines(0).to_vec();
+    assert!(lines.iter().filter(|l| !l.text.contains("Right")).all(|l| l.rect[2] <= left[2] + 60.0), "{lines:?}");
+}

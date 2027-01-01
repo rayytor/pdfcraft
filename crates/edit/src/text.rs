@@ -84,6 +84,8 @@ mod push;
 pub(crate) use ids::paragraph_mark;
 pub use push::{PageDrawing, delete_drawing, page_drawings, page_furniture};
 mod rewrite;
+mod room;
+pub use room::runs_over_others;
 mod settings;
 pub(crate) use rewrite::line_end_added;
 pub(crate) use settings::in_place as settings_in_place;

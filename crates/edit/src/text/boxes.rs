@@ -409,6 +409,11 @@ fn crossings(page: &Page, p: &PagePath, cut: f64, row: f64) -> Option<([f64; 4],
     (ok && !lines.is_empty()).then_some((low, lines))
 }
 
+/// For each of `paths`, which `ops` draw, the box of what its clips leave of it.
+pub(super) fn shown(ops: &[Op], paths: &[PagePath]) -> Vec<[f64; 4]> {
+    visible(&Page { ops, ctms: &[], paths, crop: [0.0; 4], own: &|_| true }).0
+}
+
 /// For each path of `page`, the box of what its clips leave of it; and the clipping paths that give
 /// a fill larger than they are its shape.
 fn visible(page: &Page) -> (Vec<[f64; 4]>, BTreeSet<usize>) {

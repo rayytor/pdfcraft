@@ -95,7 +95,8 @@ pub(crate) fn guess(doc: &Document, page: usize, lines: &[TextLine], blocks: &[T
     let step = usual_step(this, lines).unwrap_or_else(|| source_leading(this, lines, first_line));
     let [left, _, own_right, _] = this.rect;
     let one_row = this.rows.len() == 1;
-    let margin = crop[2] - side_margins(doc, &found)[1];
+    let room = super::room::row_room(doc, page, lines, blocks, at).unwrap_or(f64::INFINITY);
+    let margin = (crop[2] - side_margins(doc, &found)[1]).min(room);
     if let Some([from, to]) = right_aligned_between(doc, page, this, lines) {
         return Some(ParagraphSettings { align: Align::Right, first: from, rest: from, right: to, step });
     }
@@ -108,7 +109,7 @@ pub(crate) fn guess(doc: &Document, page: usize, lines: &[TextLine], blocks: &[T
     let start = |row: Option<&Vec<usize>>| row.and_then(|row| row_visible_left(row, lines)).unwrap_or(left);
     let first = start(this.rows.first());
     let wrapped = this.wrapped_rows().iter().rposition(|w| *w).and_then(|row| this.rows.get(row));
-    let beside = neighbour_edges(blocks, at).map(|edges| to_mirrored_margin(edges, crop));
+    let beside = neighbour_edges(blocks, at).map(|edges| to_mirrored_margin(edges, crop)).filter(|[_, edge]| *edge <= room + 1.0);
     let rest = match (wrapped, beside) {
         (Some(row), _) => tab_hang(this, lines).map_or_else(|| start(Some(row)), |hang| left + hang),
         (None, Some([edge, _])) if one_row => edge.min(first),
@@ -120,7 +121,7 @@ pub(crate) fn guess(doc: &Document, page: usize, lines: &[TextLine], blocks: &[T
     let right = if let Some(width) = listing_width(blocks, at) {
         left + width
     } else if let Some([_, edge]) = super::column(doc, &found, this.rect, this.rows.len()) {
-        edge.max(own_right)
+        edge.min(room).max(own_right)
     } else if let Some([_, edge]) = beside {
         edge.max(own_right)
     } else if one_row {

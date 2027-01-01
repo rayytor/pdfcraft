@@ -33,6 +33,8 @@ mod make_room;
 mod nightly_fixes;
 #[path = "page_furniture_tests.rs"]
 mod page_furniture;
+#[path = "room_tests.rs"]
+mod room_tests;
 // PdfCraft's, and two of our own at the end.
 #[path = "para_ids_tests.rs"]
 mod para_ids_tests;
