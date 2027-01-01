@@ -195,21 +195,55 @@ fn flow_of(doc: &Document, page: usize) -> Flow {
     doc.text_blocks(page).iter().enumerate().map(|(i, b)| (letters(&b.text), b.rect[1], fixed.contains(&i))).collect()
 }
 
+/// A page's runs of text from the top row down and along each row: the letters of each and the paragraph it is of.
+///
+/// The paragraphs of a page come one after the other, so a bold word that stands in a paragraph's row but is listed
+/// as one of its own, or a table's columns, come elsewhere in the list when what is around them parts over
+/// two pages, though every row reads as it did. Text that reads the same either way is in order.
+fn rows_of(doc: &Document, page: usize) -> Vec<(String, Option<usize>)> {
+    let (lines, blocks) = (doc.text_lines(page), doc.text_blocks(page));
+    let mut runs: Vec<(usize, f64, f64)> = lines.iter().enumerate().map(|(i, l)| (i, l.baseline()[1], l.rect[0])).collect();
+    runs.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Runs less than half a letter's height apart stand in one row.
+    let mut row = f64::INFINITY;
+    for run in &mut runs {
+        if row - run.1 > lines[run.0].size * 0.5 {
+            row = run.1;
+        }
+        run.1 = row;
+    }
+    runs.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.total_cmp(&b.2)));
+    runs.iter().map(|(i, ..)| (letters(&lines[*i].text), blocks.iter().position(|b| b.lines.contains(i)))).collect()
+}
+
+/// The letters of `rows` without those of the header and footer.
+fn body_rows(rows: &[(String, Option<usize>)], a: &Flow, b: &Flow) -> String {
+    let fixed = fixed_of(a, b);
+    rows.iter().filter(|(_, block)| !block.is_some_and(|b| fixed.get(b) == Some(&true))).map(|(text, _)| text.as_str()).collect()
+}
+
 /// The letters of the pages `a` in reading order, and those of their headers and footers. What either
 /// reading of a page (`a` and `b`) takes for a header or footer is one in both.
 fn body_of(a: &[Flow], b: &[Flow]) -> (String, String) {
     let (mut body, mut rest) = (String::new(), String::new());
     for (a, b) in a.iter().zip(b) {
-        // A header of several rows: only its outer ones are known as such, and none of it moves.
-        let highest = a.iter().map(|(_, y, _)| *y).fold(0.0, f64::max);
-        let top = highest - 40.0;
-        for (text, y, _) in a {
-            let fixed = a.iter().chain(b).any(|(t, at, fixed)| *fixed && t == text && (at - y).abs() < 1.0)
-                || (*y > top && text.len() < 40 && b.iter().any(|(t, at, _)| t == text && (at - y).abs() < 1.0));
+        for ((text, ..), fixed) in a.iter().zip(fixed_of(a, b)) {
             if fixed { &mut rest } else { &mut body }.push_str(text);
         }
     }
     (body, rest)
+}
+
+/// Which paragraphs of the page `a` are its header or footer, in either reading of it.
+fn fixed_of(a: &Flow, b: &Flow) -> Vec<bool> {
+    // A header of several rows: only its outer ones are known as such, and none of it moves.
+    let highest = a.iter().map(|(_, y, _)| *y).fold(0.0, f64::max);
+    let top = highest - 40.0;
+    let fixed = |(text, y, _): &(String, f64, bool)| {
+        a.iter().chain(b).any(|(t, at, fixed)| *fixed && t == text && (at - y).abs() < 1.0)
+            || (*y > top && text.len() < 40 && b.iter().any(|(t, at, _)| t == text && (at - y).abs() < 1.0))
+    };
+    a.iter().map(fixed).collect()
 }
 
 fn tally(text: &str) -> BTreeMap<char, i64> {
@@ -353,6 +387,9 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
     // Read before anything changes, a few pages on: the text may run through them.
     let reach = (page + FOLLOWED + 1).min(count);
     let before: Vec<Flow> = (page..reach).map(|p| flow_of(doc, p)).collect();
+    let mut rows_before: Vec<Vec<(String, Option<usize>)>> = (page..reach).map(|p| rows_of(doc, p)).collect();
+    let typed_at = rows_before[0].iter().rposition(|(_, of)| *of == Some(block)).map_or(0, |at| at + 1);
+    rows_before[0].insert(typed_at, (letters(&added), Some(block)));
     let wrong: Vec<(usize, usize)> = (page..reach).map(|p| misplaced(doc, p)).collect();
     let was: Vec<Vec<(String, [f64; 4])>> = (page..reach).map(|p| places(doc, p)).collect();
 
@@ -411,6 +448,11 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
     let mut typed = then.clone();
     typed[0][block].0.push_str(&letters(&added));
     let (expected, fixed_text) = body_of(&typed, &now);
+    let by_rows = || {
+        let was: String = rows_before.iter().zip(then.iter().zip(&now)).map(|(rows, (then, now))| body_rows(rows, then, now)).collect();
+        let is: String = now.iter().zip(&then).enumerate().map(|(i, (now, then))| body_rows(&rows_of(doc, page + i), now, then)).collect();
+        (is, was)
+    };
     let (is, want) = (tally(&format!("{body}{rest}")), tally(&format!("{expected}{fixed_text}")));
     let missing: i64 = want.iter().map(|(c, n)| (n - is.get(c).unwrap_or(&0)).max(0)).sum();
     let extra: i64 = is.iter().map(|(c, n)| (n - want.get(c).unwrap_or(&0)).max(0)).sum();
@@ -429,7 +471,7 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
         format!("typed over text beside it on its page ({tail})")
     } else if now.1 > old.1 {
         format!("LOST: over other text ({tail})")
-    } else if body != expected && moved {
+    } else if body != expected && moved && by_rows().0 != by_rows().1 {
         format!("all there, in another order ({tail})")
     } else {
         format!("good ({tail})")
@@ -444,8 +486,9 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
         now.1
     );
 
-    if body != expected {
-        // Where the order first differs.
+    if grown.contains("another order") {
+        // Where the order of the rows first differs.
+        let (body, expected) = by_rows();
         let same = body.chars().zip(expected.chars()).take_while(|(a, b)| a == b).count();
         let part = |t: &str| t.chars().skip(same.saturating_sub(8)).take(40).collect::<String>();
         note.push_str(&format!("; reads {:?}, not {:?}", part(&body), part(&expected)));
