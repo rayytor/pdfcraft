@@ -26,6 +26,7 @@
 //!
 //! With `PARAGRAPHS=1` in the environment the line ends the edit adds end paragraphs, as a line end
 //! typed in Dokuman does (`paragraphs` and `list_item`).
+//! With `IDS=1` the page's paragraphs are numbered and keep their settings (`ids`), as in Dokuman.
 //! `--typed` types the change one character at a time as Dokuman does on each key press: undo
 //! the previous draft, apply the next. Without it the final text is applied once.
 //! `edit` also prints the paragraph's box and the draft's measured box (`text_edit_layout`, which
@@ -146,6 +147,7 @@ fn run() -> Result<(), String> {
             let paragraphs = std::env::var_os("PARAGRAPHS").is_some();
             let style = |draft: &str| BlockStyle {
                 push_below: true,
+                ids: std::env::var_os("IDS").is_some(),
                 paragraphs,
                 list_item: paragraphs,
                 ranges: if draft == target { ranges.clone() } else { Vec::new() },
