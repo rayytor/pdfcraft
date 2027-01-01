@@ -2697,7 +2697,7 @@ pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], edit
 /// starts its glyphs: the text matrix there, and its rendering mode (`Tr`).
 pub(crate) fn show_starts(doc: &Document, ops: &[Op], resources: &Dict) -> Result<HashMap<usize, (Matrix, i64)>, EditError> {
     let shown = interpret(doc, ops, resources, &mut HashMap::new(), &mut Carry::new(), None, None)?;
-    Ok(shown.into_iter().map(|s| (s.op, (s.tm, s.state.render_mode))).collect())
+    Ok(shown.into_iter().map(|s| (s.op, (s.starts.unwrap_or(s.tm), s.state.render_mode))).collect())
 }
 
 /// Translate paragraphs together without re-encoding glyphs, changing fonts or reflowing.

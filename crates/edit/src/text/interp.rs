@@ -565,6 +565,8 @@ pub(super) struct Shown {
     pub(super) op: usize,
     /// One of the parts a `TJ` that jumps back along its line was split into ([`jump_parts`]).
     pub(super) jumped: bool,
+    /// Where the operator starts, when it is read in parts ([`jump_parts`]) and this is one of them.
+    pub(super) starts: Option<Matrix>,
     pub(super) extra_ops: Vec<usize>,
     /// Encoded glyphs, not bytes or Unicode characters (a ligature can represent several).
     pub(super) glyph_count: usize,
@@ -1517,6 +1519,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     out.push(Shown {
         op: i,
         jumped: false,
+        starts: None,
         extra_ops: Vec::new(),
         glyph_count,
         // Vertical text: the TJ adjustment that undoes the run is n = -1000 y / size; the
@@ -1907,7 +1910,7 @@ pub(super) fn interpret(
                 let forward = state.carry.in_parts.contains(&i);
                 match jump_parts(op, forward).filter(|_| state.ts.vertical.is_none()) {
                     Some(parts) => {
-                        let first = state.out.len();
+                        let (first, starts) = (state.out.len(), *state.tm);
                         for (part, n) in &parts {
                             if let Some(n) = n {
                                 let dx = -n / 1000.0 * state.ts.size * state.ts.scale;
@@ -1915,7 +1918,7 @@ pub(super) fn interpret(
                             }
                             show_text(part, i, &mut state)?;
                         }
-                        state.out[first..].iter_mut().for_each(|s| s.jumped = !forward);
+                        state.out[first..].iter_mut().for_each(|s| (s.jumped, s.starts) = (!forward, Some(starts)));
                     }
                     None => show_text(op, i, &mut state)?,
                 }
