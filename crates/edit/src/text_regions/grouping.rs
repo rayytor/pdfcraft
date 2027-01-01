@@ -1,3 +1,4 @@
+use super::reading::{self, Joint, Part};
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
 /// Whether both are marked as one paragraph, by the file or by a rewrite: then neither a panel
@@ -17,7 +18,7 @@ fn on_one_panel(a: &TextLine, b: &TextLine) -> bool {
 }
 
 /// [`same_plane`] whatever panels the two stand on.
-fn same_layer(a: &TextLine, b: &TextLine) -> bool {
+pub(super) fn same_layer(a: &TextLine, b: &TextLine) -> bool {
     a.scope == b.scope && a.paint.joins(a.rect, &b.paint, b.rect) && same_turn(a, b)
 }
 
@@ -320,7 +321,7 @@ pub(crate) fn justified_edge(block: &TextBlock, lines: &[TextLine]) -> Option<f6
 /// row's first word would have fitted after it: something beside the row may be why it ended
 /// (see [`row_limits`]).
 pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f64; 4]>) -> Vec<TextBlock> {
-    let mut blocks = group_layout(lines, true);
+    let mut blocks = group_in_reading_order(lines);
     let boxes = std::cell::OnceCell::new();
     for block in &mut blocks {
         if block.rows.len() > 1 && block.rotation.abs() < 0.01 && block.reflow_text.contains('\n') {
@@ -334,6 +335,30 @@ pub(crate) fn group_blocks_around(lines: &[TextLine], drawn: &dyn Fn() -> Vec<[f
         end_with_blank_rows(block, lines);
     }
     blocks
+}
+
+/// The paragraphs of a page as a reader comes to them, whatever order it draws its text in
+/// ([`reading`]). A page drawn in reading order is grouped as its runs come.
+fn group_in_reading_order(lines: &[TextLine]) -> Vec<TextBlock> {
+    let drawn: Vec<usize> = (0..lines.len()).collect();
+    let mut rows = rows_of(lines, &drawn, &[], true);
+    if let Some((order, follows)) = reading::seated(&rows, lines) {
+        rows = rows_of(lines, &order, &follows, true);
+    }
+    let blocks = blocks_of(lines, &rows, &|_| Joint::Ask, true);
+    let Some(ordered) = reading::ordered(&blocks, lines) else { return blocks };
+    let mut blocks: Vec<Option<TextBlock>> = blocks.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(blocks.len());
+    for part in ordered {
+        match part {
+            Part::Whole(at) => out.extend(blocks.get_mut(at).and_then(Option::take)),
+            Part::Rows(rows) => {
+                let (rows, joints): (Vec<Vec<usize>>, Vec<Joint>) = rows.into_iter().unzip();
+                out.extend(blocks_of(lines, &rows, &|row| joints.get(row).copied().unwrap_or(Joint::Ask), true));
+            }
+        }
+    }
+    out
 }
 
 /// The empty rows a rewrite wrote after the paragraph's last row (`/PCBlank`, [`TextLine::blank_after`])
@@ -485,7 +510,7 @@ pub(super) fn across(line: &TextLine) -> f64 {
 }
 
 /// Invisible text (rendering mode 3), as in an OCR layer over a scanned image.
-fn invisible(line: &TextLine) -> bool {
+pub(super) fn invisible(line: &TextLine) -> bool {
     line.origin.state.render_mode == 3
 }
 
@@ -619,10 +644,18 @@ fn same_marks(a: &TextLine, b: &TextLine) -> bool {
 }
 
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
+    let order: Vec<usize> = (0..lines.len()).collect();
+    blocks_of(lines, &rows_of(lines, &order, &[], mixed), &|_| Joint::Ask, mixed)
+}
+
+/// The rows the runs of `lines` make, taken in `order`. Those of `follows` stand in the line of the
+/// run before them in that order, though they were not drawn after it ([`reading::seated`]).
+fn rows_of(lines: &[TextLine], order: &[usize], follows: &[usize], mixed: bool) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     // For each row, its last line that is no mark over a letter: what comes next follows that.
     let mut bases: Vec<usize> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for &i in order {
+        let Some(line) = lines.get(i) else { continue };
         let before = bases.last().and_then(|i| lines.get(*i));
         if mixed
             && before.is_some_and(|base| rides_over(base, line))
@@ -638,7 +671,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
+            // Once the page is numbered, a paragraph that has come to stand beside another is its own.
+            let numbered_apart = mixed && prev.para.is_some() && line.para.is_some() && prev.para != line.para;
             scanned
+                && !numbered_apart
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // A superscript or subscript run (a footnote marker, say) sits on the same visual
@@ -675,6 +711,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     // page, each run of a row is a text object of its own.
                     || (line.para.is_some() && prev.para == line.para)
                     || marked
+                    || follows.contains(&i)
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || !same_marks(prev, line)
@@ -694,6 +731,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             bases.push(i);
         }
     }
+    rows
+}
+
+/// The paragraphs `rows` make, one after the other; `joint` says what is known of each row (by
+/// its place in `rows`) and the one before it.
+fn blocks_of(lines: &[TextLine], rows: &[Vec<usize>], joint: &dyn Fn(usize) -> Joint, mixed: bool) -> Vec<TextBlock> {
     let mut blocks: Vec<TextBlock> = Vec::new();
     for row_at in 0..rows.len() {
         let Some(row) = rows.get(row_at) else { continue };
@@ -702,6 +745,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         // The paragraph the row says it is of (`/PCPara`): the number one of its runs carries.
         let row_id = row.iter().filter_map(|i| lines.get(*i)).find_map(|l| l.para);
         let joins = blocks.last().is_some_and(|block| {
+            match joint(row_at) {
+                Joint::Ask => {}
+                Joint::Same => return true,
+                Joint::Apart => return false,
+            }
             // Numbered paragraphs are told apart by their numbers, not by where their rows have
             // come to stand: the same number goes on, another one starts a paragraph. Not across
             // two marked paragraphs: a line end typed in a numbered paragraph parts it in two,
@@ -861,7 +909,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let row_lines = |r: &[usize]| r.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty()).collect::<Vec<_>>();
             let (above, here) = (row_lines(prev_row), row_lines(row));
             let disjoint = !above.is_empty() && !here.is_empty() && above.iter().all(|a| here.iter().all(|h| !same_style(a, h)));
-            let stronger = prev.size > first.size * 1.05 || (above.iter().all(|a| a.bold) && !here.iter().any(|h| h.bold));
+            // A bold word further on in the row (the `MUST` of a standard) makes it no heading.
+            let stronger = prev.size > first.size * 1.05 || (above.iter().all(|a| a.bold) && !here.first().is_some_and(|h| h.bold));
             // The step is measured to the next row whatever paragraph that row is marked as: a
             // rewrite marks the paragraph under a lone row as one of its own, and the heading
             // over that lone row then read as one paragraph with it (Dokuman: "Host:" over the
@@ -1283,7 +1332,7 @@ fn indented_opening(pr: [f64; 4], prev_row: &[usize], frame: [f64; 4], first: &T
 /// How wide the first word of a row is drawn: from its leftmost word box to the end of the boxes
 /// that touch it. A word drawn in pieces (a letter from another subset of the font, as InDesign
 /// writes Turkish `ş` or `ı`) is several word boxes with no gap between them.
-fn first_word_width<'a>(lines: impl Iterator<Item = &'a TextLine>, size: f64) -> Option<f64> {
+pub(super) fn first_word_width<'a>(lines: impl Iterator<Item = &'a TextLine>, size: f64) -> Option<f64> {
     let mut boxes: Vec<[f64; 4]> = lines.flat_map(|l| l.ink.iter().copied()).collect();
     boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let first = *boxes.first()?;

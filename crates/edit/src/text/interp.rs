@@ -2,6 +2,7 @@ use super::blocks::TextScript;
 use super::fallback::{LetterWidths, is_type3_fallback, letter_widths};
 use super::rewrite::vertical_advance;
 use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use std::collections::HashSet;
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -836,6 +837,9 @@ pub(super) struct Carry {
     /// Where the content being read stands in the page's drawing order: the `Do` operators from the
     /// page down to it.
     pub(super) at: Vec<usize>,
+    /// The `TJ` operators to read in parts, split at every jump forward: other operators draw the
+    /// text that stands in those gaps ([`filled_jumps`]).
+    pub(super) in_parts: HashSet<usize>,
 }
 
 /// The most glyph text one page's extraction produces, in bytes. A ToUnicode destination is
@@ -879,6 +883,7 @@ impl Carry {
             scopes: std::sync::Arc::default(),
             containers: Rc::default(),
             at: Vec::new(),
+            in_parts: HashSet::new(),
         }
     }
 }
@@ -1102,54 +1107,169 @@ fn reading_order(out: &mut [Shown]) {
     }
 }
 
-/// Puts a run drawn later than the row it stands in (a link's words, drawn after the paragraph,
-/// or after the page's other text, in their own colour) where it reads: between the two runs of
+/// Puts a run drawn apart from the row it stands in (a link's words, drawn after the paragraph, or
+/// before or after the page's other text, in their own colour) where it reads: between the two runs of
 /// that row that leave a gap for it, one after the other in the stream, the first ending where
 /// it starts, with the runs right after it that stand in that gap too. Several runs in one gap go
 /// in one by one. Runs of spaces only don't count: a page
 /// that draws a row's spaces first and its words after them reads right as it is.
 fn fill_line_gaps(out: &mut Vec<Shown>) {
     let mut spans: Vec<_> = out.iter().map(|s| (s.span(), s.size.abs().max(1.0), s.state.vertical.is_none())).collect();
+    // Where runs start, by their height on the page in steps of [`BAND`]: most gaps have nothing that
+    // starts in them, and are passed over without a look at every run.
+    const BAND: f64 = 4.0;
+    let band = |across: f64| (across / BAND).floor() as i64;
+    let mut starts: HashMap<i64, Vec<f64>> = HashMap::new();
+    for ((_, start, _, across), ..) in &spans {
+        starts.entry(band(*across)).or_default().push(*start);
+    }
+    starts.values_mut().for_each(|s| s.sort_by(f64::total_cmp));
+    let starts_near = |across: f64, size: f64, x: f64, slack: f64| {
+        (band(across - size * 0.3)..=band(across + size * 0.3))
+            .filter_map(|b| starts.get(&b))
+            .any(|s| s.get(s.partition_point(|v| *v < x - slack)).is_some_and(|v| *v <= x + slack))
+    };
+    // Each run is moved once at most.
+    let mut seated = vec![false; out.len()];
     let mut j = 0;
     while j + 1 < out.len() {
         let ((dir, _, a_stop, across), size, upright) = spans[j];
         let ((b_dir, b_start, _, b_across), _, b_upright) = spans[j + 1];
         let same_line = |d: (f64, f64), a: f64| (d.0 - dir.0).abs() < 1e-3 && (d.1 - dir.1).abs() < 1e-3 && (a - across).abs() < size * 0.3;
         let words = |s: &Shown| !s.text.trim().is_empty();
-        let gap = upright && b_upright && same_line(b_dir, b_across) && b_start - a_stop > size && words(&out[j]) && words(&out[j + 1]);
-        let filler = gap
+        // The notes of a score (signs of a font's own) are no line of text with a gap in it.
+        let read = |s: &Shown| s.text.chars().any(|c| !c.is_whitespace() && !('\u{e000}'..='\u{f8ff}').contains(&c));
+        let gap = upright && b_upright && same_line(b_dir, b_across) && b_start - a_stop > size * LEAST_GAP && read(&out[j]) && read(&out[j + 1]);
+        let slack = gap_slack(b_start - a_stop, size);
+        let filler = (gap && starts_near(across, size, a_stop, slack))
             .then(|| {
-                spans.iter().zip(out.iter()).skip(j + 2).position(|(((d, start, stop, a), s, up), run)| {
-                    *up && words(run)
+                // What is drawn later first: text drawn before the line stays there when it can.
+                let mut order = (j + 2..out.len()).chain(0..j);
+                order.find(|i| {
+                    let (((d, start, stop, a), s, up), run) = (&spans[*i], &out[*i]);
+                    !seated[*i]
+                        && *up
+                        && words(run)
+                        // Another numbered paragraph's text, pushed onto this line, stays its own.
+                        && run.para.zip(out[j].para).is_none_or(|(a, b)| a == b)
                         && same_line(*d, *a)
                         && (*s / size - 1.0).abs() < 0.5
-                        && (start - a_stop).abs() <= size * 0.5
+                        && (start - a_stop).abs() <= slack
                         && stop > start
-                        && *stop <= b_start + size * 0.5
+                        && *stop <= b_start + slack
                 })
             })
-            .flatten()
-            .map(|at| at + j + 2);
+            .flatten();
         if let Some(r) = filler {
             // With the runs drawn right after it that stand in the gap too (the `]` of a `[` whose
             // reference is the link): the link then goes in the gap they leave in turn.
             let mut end = r + 1;
             while end < out.len()
+                && end != j
+                && !seated[end]
                 && words(&out[end])
                 && spans[end].2
                 && same_line(spans[end].0.0, spans[end].0.3)
-                && spans[end].0.1 >= a_stop - size * 0.5
-                && spans[end].0.2 <= b_start + size * 0.5
+                && spans[end].0.1 >= a_stop - slack
+                && spans[end].0.2 <= b_start + slack
             {
                 end += 1;
             }
             let runs: Vec<Shown> = out.drain(r..end).collect();
-            out.splice(j + 1..j + 1, runs);
             let moved: Vec<_> = spans.drain(r..end).collect();
+            seated.drain(r..end);
+            // Taken from before the line, they move it up.
+            if r < j {
+                j -= end - r;
+            }
+            seated.splice(j + 1..j + 1, std::iter::repeat_n(true, runs.len()));
+            out.splice(j + 1..j + 1, runs);
             spans.splice(j + 1..j + 1, moved);
         }
         j += 1;
     }
+}
+
+/// Takes numbered text out of a marked paragraph (`/P`) that a rewrite wrote around the text of
+/// several. It marks a paragraph from its first run to its last, and the page may draw others
+/// between the two (the last a link, drawn after the page's text): by the region they would all
+/// be one paragraph with it, and each in two with its own runs outside the region. There the
+/// numbers alone say what is one paragraph.
+pub(super) fn leave_mixed_regions(shown: &mut [Shown], ops: &[Op]) {
+    // As a rewrite opens one: a file's own region says what belongs together.
+    let written = |scope: usize| ops.get(scope).is_some_and(|op| op.is("BMC") && op.name(0) == Some(b"P"));
+    // Each region's numbers, one entry for every stretch of text with the same one.
+    let mut stretches: Vec<(usize, usize, u64)> =
+        shown.iter().filter_map(|s| Some((s.scope.filter(|scope| written(*scope))?, s.op, s.para?))).collect();
+    stretches.sort_unstable();
+    stretches.dedup_by_key(|(scope, _, id)| (*scope, *id));
+    let outside: HashSet<u64> = shown.iter().filter(|s| s.scope.is_none()).filter_map(|s| s.para).collect();
+    let several: HashSet<usize> = stretches.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[0].0).collect();
+    // A number that comes back in a region, or whose paragraph is partly outside it.
+    let mut seen: HashSet<(usize, u64)> = HashSet::new();
+    let mixed: HashSet<usize> = stretches
+        .iter()
+        .filter(|(scope, _, id)| !seen.insert((*scope, *id)) || (several.contains(scope) && outside.contains(id)))
+        .map(|(scope, ..)| *scope)
+        .collect();
+    // A number stands before the first operator of its run: what the same text object shows after it
+    // goes with it. The text a rewrite has just written has no number yet, and its region says what
+    // it is.
+    let objects: HashSet<usize> = shown.iter().filter(|s| s.para.is_some()).map(|s| s.bt_op).collect();
+    for s in shown {
+        if s.scope.is_some_and(|scope| mixed.contains(&scope)) && objects.contains(&s.bt_op) {
+            s.scope = None;
+        }
+    }
+}
+
+/// The `TJ` operators of `shown` that jump forward over a gap in which text of another operator
+/// stands: a link's words, which the page draws after the line around them. Read as one run, such a
+/// line has the gap in its middle and the link is no part of it.
+pub(super) fn filled_jumps(shown: &[Shown], ops: &[Op]) -> HashSet<usize> {
+    let jumps = |op: usize| {
+        ops.get(op).filter(|o| o.is("TJ")).and_then(|o| o.operands.last()?.as_array()).is_some_and(|items| items.iter().any(jumps_forward))
+    };
+    let flat = |s: &Shown| {
+        let (dir, ..) = s.span();
+        s.state.vertical.is_none() && s.state.render_mode != 3 && (dir.0 - 1.0).abs() < 1e-3
+    };
+    let mut out = HashSet::new();
+    for run in shown.iter().filter(|s| !s.jumped && flat(s) && jumps(s.op)) {
+        let size = run.size.abs().max(1.0);
+        let mut gaps = run.ink.windows(2).map(|w| (w[0][2], w[1][0])).filter(|(from, to)| to - from > size * LEAST_GAP);
+        let filled = |(from, to): (f64, f64)| {
+            let slack = gap_slack(to - from, size);
+            shown.iter().any(|s| {
+                s.op != run.op
+                    && flat(s)
+                    && (s.baseline - run.baseline).abs() < size * 0.3
+                    && (s.size / size - 1.0).abs() < 0.5
+                    && !s.text.trim().is_empty()
+                    // A word of it: the operator may itself go on past the gap, over one of its own.
+                    && s.ink.iter().any(|w| (w[0] - from).abs() <= slack && w[2] <= to + slack)
+            })
+        };
+        if gaps.any(filled) {
+            out.insert(run.op);
+        }
+    }
+    out
+}
+
+/// Whether a `TJ` item takes the pen forward over a gap that text may stand in ([`LEAST_GAP`]).
+fn jumps_forward(item: &Object) -> bool {
+    item.as_f64().is_some_and(|n| n < -1000.0 * LEAST_GAP)
+}
+
+/// The narrowest gap in a line, in its size, that text drawn by another operator is looked for in:
+/// a comma and its space (the one after a name that is a link), more than a word space.
+const LEAST_GAP: f64 = 0.4;
+
+/// How far the text that stands in a gap as wide as `gap` may start from the gap's start or end
+/// past its end.
+fn gap_slack(gap: f64, size: f64) -> f64 {
+    (size * 0.5).min(gap * 0.5)
 }
 
 /// A TJ number this large (thousandths of an em) is a jump, not kerning or a word gap.
@@ -1157,19 +1277,23 @@ const JUMP: f64 = 500.0;
 
 /// The parts of a `TJ` that takes the pen back by a jump (a number above [`JUMP`]: the text
 /// that goes into the gap is drawn by another operator), split at every jump, each with the
-/// number that came before it (the first has none). `None` for a `TJ` that does not jump back.
-fn jump_parts(op: &Op) -> Option<Vec<(Op, Option<f64>)>> {
+/// number that came before it (the first has none). `None` for a `TJ` that does not jump back,
+/// unless it is to be read in parts (`forward`, see [`filled_jumps`]): then it is split where it
+/// jumps forward.
+fn jump_parts(op: &Op, forward: bool) -> Option<Vec<(Op, Option<f64>)>> {
     if !op.is("TJ") {
         return None;
     }
     let pieces = op.operands.last().and_then(Object::as_array)?;
-    if !pieces.iter().any(|p| p.as_f64().is_some_and(|n| n > JUMP)) {
+    let back = pieces.iter().any(|p| p.as_f64().is_some_and(|n| n > JUMP));
+    if !back && !forward {
         return None;
     }
+    let jumps = |p: &Object, n: f64| if back { n.abs() > JUMP } else { jumps_forward(p) };
     let mut parts: Vec<(Vec<Object>, Option<f64>)> = vec![(Vec::new(), None)];
     for p in pieces {
         match p.as_f64() {
-            Some(n) if n.abs() > JUMP => parts.push((Vec::new(), Some(n))),
+            Some(n) if jumps(p, n) => parts.push((Vec::new(), Some(n))),
             _ => parts.last_mut()?.0.push(p.clone()),
         }
     }
@@ -1780,7 +1904,8 @@ pub(super) fn interpret(
                 };
                 // A TJ that jumps back along its line (a link's text drawn by another operator
                 // goes between its words) shows its parts one by one, each where it stands.
-                match jump_parts(op).filter(|_| state.ts.vertical.is_none()) {
+                let forward = state.carry.in_parts.contains(&i);
+                match jump_parts(op, forward).filter(|_| state.ts.vertical.is_none()) {
                     Some(parts) => {
                         let first = state.out.len();
                         for (part, n) in &parts {
@@ -1790,7 +1915,7 @@ pub(super) fn interpret(
                             }
                             show_text(part, i, &mut state)?;
                         }
-                        state.out[first..].iter_mut().for_each(|s| s.jumped = true);
+                        state.out[first..].iter_mut().for_each(|s| s.jumped = !forward);
                     }
                     None => show_text(op, i, &mut state)?,
                 }

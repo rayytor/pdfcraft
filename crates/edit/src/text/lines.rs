@@ -594,7 +594,22 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
-    let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
+    let (scopes, containers) = (carry.scopes.clone(), carry.containers.clone());
+    let mut shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
+    // Reading one operator in parts can show that another has text in its gaps: two that draw
+    // every other word of a line.
+    let mut in_parts = std::collections::HashSet::new();
+    for _ in 0..3 {
+        let filled = super::interp::filled_jumps(&shown, &ops);
+        let before = in_parts.len();
+        in_parts.extend(filled);
+        if in_parts.len() == before {
+            break;
+        }
+        let mut again = Carry { scopes: scopes.clone(), containers: containers.clone(), in_parts: in_parts.clone(), ..Carry::new() };
+        shown = interpret(doc, &ops, &res, &mut cache, &mut again, None, actual_text.then_some(&properties))?;
+    }
+    super::interp::leave_mixed_regions(&mut shown, &ops);
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     for mut s in shown {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
@@ -1096,6 +1111,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             scopes: std::sync::Arc::default(),
             containers: outer.containers.clone(),
             at: [outer.at.as_slice(), &[i]].concat(),
+            in_parts: Default::default(),
         };
         let stream = w.next_stream;
         w.next_stream = w.next_stream.saturating_add(1);

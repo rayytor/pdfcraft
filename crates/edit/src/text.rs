@@ -134,7 +134,7 @@ mod structure;
 use blocks::wrap;
 pub use blocks::{
     BlockKey, BlockStyle, InColumn, JoinedBody, NextBody, RangeStyle, ReadingBlocks, RunSources, TextBlock, TextRenderMode, TextScript, Unflow,
-    block_alignment, block_overlapping, clear_block, reading_blocks, reading_blocks_checked, replace_block, text_blocks,
+    block_alignment, block_overlapping, clear_block, last_drawn_block, reading_blocks, reading_blocks_checked, replace_block, text_blocks,
 };
 use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};

@@ -17,6 +17,8 @@ mod grouping;
 mod marker_gap;
 #[path = "text_regions/ocr_words.rs"]
 mod ocr_words;
+#[path = "text_regions/reading.rs"]
+mod reading;
 #[path = "text_regions/styled.rs"]
 mod styled;
 

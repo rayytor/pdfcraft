@@ -12,7 +12,7 @@
 //! A number is the page object's number and a count within the page, so text that moves on to
 //! another page keeps a number no paragraph there has.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfcraft_content::Op;
 use pdfcraft_cos::{Dict, Document, Object};
@@ -25,6 +25,15 @@ const LABEL: &[u8] = b"PCPara";
 
 /// The count within a page takes this many bits of a number.
 const COUNT_BITS: u32 = 20;
+
+/// Set in a count that also says where its paragraph is read on the page: the lower count comes first
+/// ([`read_before`]). The ones without it (pages numbered before this was there, or one where no
+/// count is free between two) say nothing of the order.
+const ORDERED: u64 = 1 << (COUNT_BITS - 1);
+
+/// Most counts left free between two paragraphs when a page gets its numbers, for those typed
+/// between them later.
+const SPREAD: u64 = 4096;
 
 /// Set in the number of a run that carries none yet and is taken for its paragraph's
 /// ([`label_page`]'s `adopt`): such a run joins no paragraph of another number, and whether it
@@ -51,6 +60,43 @@ fn label_id(op: &Op) -> Option<u64> {
     }
     let id = op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"ID")).and_then(Object::as_int)?;
     u64::try_from(id).ok()
+}
+
+/// Whether the paragraph numbered `a` comes before the one numbered `b` in the order their page is
+/// read in, where the numbers say it.
+pub(crate) fn read_before(a: u64, b: u64) -> Option<bool> {
+    let (a, b) = (a & !ADOPTED, b & !ADOPTED);
+    (a >> COUNT_BITS == b >> COUNT_BITS && a & b & ORDERED != 0 && a != b).then_some(a < b)
+}
+
+/// The counts of `blocks`' new numbers, by block: between those of the paragraphs listed around
+/// each, all over the range on a page that has none. None for a block that has a number, or where
+/// no count is free.
+fn places(ids: &[Option<u64>], base: u64) -> Vec<Option<u64>> {
+    let mask = ORDERED - 1;
+    let count = |id: &Option<u64>| id.filter(|id| id & !(mask | ORDERED) == base && id & ORDERED != 0).map(|id| id & mask);
+    let mut out = vec![None; ids.len()];
+    let mut at = 0;
+    while at < ids.len() {
+        if ids.get(at).is_some_and(Option::is_some) {
+            at += 1;
+            continue;
+        }
+        // Every new one up to the next that has a number.
+        let run = ids.iter().skip(at).take_while(|id| id.is_none()).count();
+        let low = ids.iter().take(at).filter_map(count).next_back().unwrap_or(0);
+        let high = ids.iter().skip(at + run).find_map(count);
+        // Among others most of the room stays behind them: paragraphs are typed one after the other.
+        let room = high.unwrap_or(mask).saturating_sub(low);
+        let parts = (run as u64).saturating_add(1);
+        let step = if high.is_some() { (room / 16).min(room / parts).max(1) } else { (room / parts).min(SPREAD) };
+        for (k, slot) in out.iter_mut().skip(at).take(run).enumerate() {
+            let place = low.saturating_add(step.saturating_mul(k as u64 + 1));
+            *slot = (step > 0 && place > low && place < high.unwrap_or(mask)).then_some(place | ORDERED);
+        }
+        at += run;
+    }
+    out
 }
 
 fn is_label(ops: &[Op], at: usize) -> bool {
@@ -106,11 +152,19 @@ pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<
         }
     }
 
+    // For each text-showing operator, the one before it.
+    let order: Vec<usize> = (0..ops.len()).filter(shows).collect();
+    let before: HashMap<usize, usize> = order.iter().copied().zip(order.iter().copied().skip(1)).map(|(a, b)| (b, a)).collect();
+
     let base = u64::from(p.obj.num) << COUNT_BITS;
     let mask = (1u64 << COUNT_BITS) - 1;
-    let mut next = lines.iter().filter_map(|l| l.para).filter(|id| id & !mask == base).map(|id| id & mask).max().map_or(0, |n| n.saturating_add(1));
+    let plain = |id: &u64| id & !mask == base && id & ORDERED == 0;
+    let mut next = lines.iter().filter_map(|l| l.para).filter(plain).map(|id| id & mask).max().map_or(0, |n| n.saturating_add(1));
     let mut taken: HashSet<u64> = HashSet::new();
-    // For the first text-showing operator of each run of a row: its paragraph's number.
+    let mut kept: HashSet<u64> = HashSet::new();
+    let has: Vec<Option<u64>> = blocks.iter().map(|b| b.id.map(|id| id & !ADOPTED).filter(|id| kept.insert(*id))).collect();
+    let places = places(&has, base);
+    // For the text-showing operators that start a run of a row: their paragraph's number.
     let mut want: BTreeMap<usize, (u64, Option<ParagraphSettings>)> = BTreeMap::new();
     let mut parts = 0;
     for (at, block) in blocks.iter().enumerate() {
@@ -125,15 +179,26 @@ pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<
         let id = match block.id.map(|id| id & !ADOPTED) {
             Some(id) if taken.insert(id) => id,
             _ => {
-                let id = base | (next & mask);
-                next = next.saturating_add(1);
+                let id = match places.get(at).copied().flatten() {
+                    Some(place) => base | place,
+                    None => {
+                        next = next.saturating_add(1);
+                        base | ((next - 1) & (ORDERED - 1))
+                    }
+                };
                 taken.insert(id);
                 id
             }
         };
         for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
-            if let Some(first) = line.ops.iter().copied().filter(shows).min().filter(|op| !shared.contains(op)) {
-                want.insert(first, (id, set.take()));
+            let own: BTreeSet<usize> = line.ops.iter().copied().filter(shows).collect();
+            // The first operator of the run stands for all of it. A run with other text drawn among
+            // its own (the links put in the gaps a line leaves for them) comes apart when it
+            // moves: each operator of it says the number.
+            let whole = own.iter().zip(own.iter().skip(1)).all(|(a, b)| before.get(b) == Some(a));
+            for op in own.iter().copied().take(if whole { 1 } else { own.len() }).filter(|op| !shared.contains(op)) {
+                // Two runs of one line may come from one operator.
+                want.entry(op).or_insert_with(|| (id, set.take()));
             }
         }
     }

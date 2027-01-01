@@ -1106,7 +1106,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::CreateTextBlock { page, rect, text, style } => {
             let edit = pdfcraft_edit::create_text_block(doc, *page, *rect, text, style)?;
-            let block = pdfcraft_edit::text_blocks(doc, *page)?.len().saturating_sub(1);
+            let block = pdfcraft_edit::text::last_drawn_block(&pdfcraft_edit::text_blocks(doc, *page)?).unwrap_or(0);
             cx.font_substitutes.extend(edit.fonts.into_iter().map(|substitute| crate::FontNotice { page: *page, block, substitute }));
         }
         Edit::JoinTextBlocks { page, blocks } => {

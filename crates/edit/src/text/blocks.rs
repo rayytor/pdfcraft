@@ -498,6 +498,12 @@ pub fn block_overlapping(blocks: &[TextBlock], rect: [f64; 4]) -> Option<usize> 
     blocks.iter().enumerate().map(|(i, b)| (i, area(b))).filter(|(_, a)| *a > 0.0).max_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(i, _)| i)
 }
 
+/// The paragraph in `blocks` that holds the run the page draws last: the one just added to it.
+/// `blocks` are in reading order, so it can be any of them.
+pub fn last_drawn_block(blocks: &[TextBlock]) -> Option<usize> {
+    blocks.iter().enumerate().max_by_key(|(_, b)| b.lines.iter().max().copied()).map(|(i, _)| i)
+}
+
 /// The paragraphs on a page (0-based).
 pub fn text_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, EditError> {
     let lines = text_lines(doc, page)?;

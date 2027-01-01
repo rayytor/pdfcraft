@@ -11,7 +11,7 @@ use pdfcraft_fonts::installed::FontClass;
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::{OutlineSegment, glyph_outline_by_char};
 
-use super::blocks::{BlockKey, BlockStyle, TextBlock, block_overlapping};
+use super::blocks::{BlockKey, BlockStyle, TextBlock, block_overlapping, last_drawn_block};
 use super::decor::{STRIKETHROUGH, UNDERLINE, mark_script};
 use super::fallback::{source_encodes, source_family, source_show, source_space, source_width};
 use super::lines::{
@@ -148,36 +148,35 @@ pub fn create_text_block(doc: &mut Document, page: usize, rect: [f64; 4], text: 
         return Ok(LineEdit::default());
     }
 
-    let before_count = super::text_blocks(&work, page)?.len();
-    let seed_ops = vec![
-        Op::new("q", vec![]),
-        Op::new("BMC", vec![Object::name("P")]),
-        Op::new("BT", vec![]),
-        Op::new("Tf", vec![Object::name(&seed_font_name), n(size)]),
-        Op::new("rg", color.map(n).to_vec()),
-        Op::new("Tm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x0), n(baseline)]),
-        Op::new("Tj", vec![Object::String(pdfcraft_cos::PdfString::literal(b"X".to_vec()))]),
-        Op::new("ET", vec![]),
-        Op::new("EMC", vec![]),
-        Op::new("Q", vec![]),
-    ];
-    let p = page_dict(&work, page)?;
-    append_editable_stream(&mut work, &p, serialize_ops(&seed_ops))?;
-
-    let after_blocks = super::text_blocks(&work, page)?;
-    let seed_rect = [x0 - 1.0, baseline - size, x0 + size + 1.0, baseline + size];
-    let seed_idx = if after_blocks.len() > before_count {
-        after_blocks
-            .iter()
-            .enumerate()
-            .skip(before_count)
-            .find(|(_, b)| b.text.trim() == "X")
-            .map(|(i, _)| i)
-            .or_else(|| block_overlapping(&after_blocks, seed_rect))
-            .unwrap_or(after_blocks.len() - 1)
-    } else {
-        block_overlapping(&after_blocks, seed_rect).ok_or_else(|| EditError::Invalid("the newly created text block could not be located".into()))?
+    // A letter stands where the text goes, and is rewritten into it. Text of the page that it happens
+    // to stand right after or under must not take it for its own, or the rewrite would replace that
+    // text: then it is drawn in a size that text has not.
+    let mut seeded = None;
+    for seed_size in [size, size * 0.4, size * 2.5] {
+        let mut trial = work.clone();
+        let seed_ops = vec![
+            Op::new("q", vec![]),
+            Op::new("BMC", vec![Object::name("P")]),
+            Op::new("BT", vec![]),
+            Op::new("Tf", vec![Object::name(&seed_font_name), n(seed_size)]),
+            Op::new("rg", color.map(n).to_vec()),
+            Op::new("Tm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x0), n(baseline)]),
+            Op::new("Tj", vec![Object::String(pdfcraft_cos::PdfString::literal(b"X".to_vec()))]),
+            Op::new("ET", vec![]),
+            Op::new("EMC", vec![]),
+            Op::new("Q", vec![]),
+        ];
+        let p = page_dict(&trial, page)?;
+        append_editable_stream(&mut trial, &p, serialize_ops(&seed_ops))?;
+        if let Some(at) = seed_block(&trial, page, x0, baseline)? {
+            seeded = Some((trial, at));
+            break;
+        }
+    }
+    let Some((seeded, seed_idx)) = seeded else {
+        return Err(EditError::Invalid("the newly created text block could not be located".into()));
     };
+    work = seeded;
 
     let mut effective = style.clone();
     effective.width = style.width.or(Some(box_width));
@@ -190,7 +189,7 @@ pub fn create_text_block(doc: &mut Document, page: usize, rect: [f64; 4], text: 
         && deg.abs() > 1e-6
     {
         let laid = super::text_blocks(&work, page)?;
-        let new_rect = laid.get(seed_idx).or_else(|| laid.last()).map_or(rect, |b| b.rect);
+        let new_rect = last_drawn_block(&laid).and_then(|i| laid.get(i)).map_or(rect, |b| b.rect);
         let (cx, cy) = ((new_rect[0] + new_rect[2]) / 2.0, (new_rect[1] + new_rect[3]) / 2.0);
         let (s, c) = deg.to_radians().sin_cos();
         let u = Matrix([1.0, 0.0, 0.0, 1.0, -cx, -cy]).then(&Matrix([c, s, -s, c, 0.0, 0.0])).then(&Matrix([1.0, 0.0, 0.0, 1.0, cx, cy]));
@@ -201,6 +200,20 @@ pub fn create_text_block(doc: &mut Document, page: usize, rect: [f64; 4], text: 
 
     *doc = work;
     Ok(edit)
+}
+
+/// The block that is the seed letter at `x`, `baseline` and nothing else, the last one drawn there.
+fn seed_block(doc: &Document, page: usize, x: f64, baseline: f64) -> Result<Option<usize>, EditError> {
+    let lines = super::text_lines(doc, page)?;
+    let here = |i: &usize| {
+        lines.get(*i).is_some_and(|l| {
+            let origin = l.baseline();
+            l.text.trim() == "X" && (origin[0] - x).abs() < 0.5 && (origin[1] - baseline).abs() < 0.5
+        })
+    };
+    let blocks = super::text_blocks(doc, page)?;
+    let alone = blocks.iter().enumerate().filter(|(_, b)| b.text.trim() == "X" && b.lines.iter().any(here));
+    Ok(alone.max_by_key(|(_, b)| b.lines.iter().max().copied()).map(|(i, _)| i))
 }
 
 /// Merge two or more text blocks on `page` (sorted in reading order, joined with spaces/newlines)

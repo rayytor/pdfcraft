@@ -36,6 +36,8 @@ mod para_settings_tests;
 mod paragraph_grouping;
 #[path = "pull_tests.rs"]
 mod pull;
+#[path = "reading_order_tests.rs"]
+mod reading_order_tests;
 #[path = "shared_clips_tests.rs"]
 mod shared_clips;
 #[path = "small_capitals_tests.rs"]
