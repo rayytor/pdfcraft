@@ -175,6 +175,34 @@ fn a_ground_as_large_as_the_page_holds_back_nothing() {
     assert!(rise(2) > 5.0 && (rise(1) - rise(2)).abs() < 0.1, "{now:?} {before:?}");
 }
 
+/// The label of an entry in a list of references goes up with the entry, far as it is from the label above.
+#[test]
+fn the_label_in_the_margin_moves_with_its_entry() {
+    let tops = [(700.0, 1), (640.0, 2), (580.0, 3)];
+    let row = |x: f64, y: f64, text: &str| format!("BT /F1 10 Tf 1 0 0 1 {x} {y} Tm ({text}) Tj ET ");
+    // The labels are drawn first, each in a clip of its own, as a browser draws the cells of a table.
+    // The entry that is made shorter has none.
+    let labels: String =
+        tops[1..].iter().map(|(y, n)| format!("q 90 {} 50 60 re W n {} Q ", y - 50.0, row(96.0, *y, &format!("[REFS{n}]")))).collect();
+    let entries = tops.iter().flat_map(|(y, n)| (0..4).map(move |i| (y - 12.0 * i as f64, n, i)));
+    let entries: String = entries.map(|(y, n, i)| row(146.0, y, &format!("Entry {n} has a row {i} that is as long as any"))).collect();
+    let mut doc = text_page(&format!("{labels} {entries}"));
+    let first = text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("Entry 1")).unwrap();
+    let was = text_blocks(&doc, 0).unwrap()[first].reflow_text.clone();
+    set_text(&mut doc, 0, first, was[..was.rfind("Entry 1").unwrap()].trim_end());
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let at = |text: &str| lines.iter().find(|l| l.text.starts_with(text)).unwrap().rect[1];
+    assert!(at("Entry 3") > 585.0, "{}", at("Entry 3"));
+    for n in 2..4 {
+        assert!(
+            (at(&format!("[REFS{n}]")) - at(&format!("Entry {n}"))).abs() < 0.5,
+            "{n}: {} {}",
+            at(&format!("[REFS{n}]")),
+            at(&format!("Entry {n}"))
+        );
+    }
+}
+
 /// Text that went over two pages comes back from the second only once the first has given up its part. It stands as
 /// far under what was above it as it did: the page it came over remembers how far that was.
 #[test]

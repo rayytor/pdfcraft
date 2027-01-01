@@ -913,6 +913,8 @@ fn band_rises(things: &mut [(Thing, [f64; 4])], bottom: f64, lost: Option<f64>, 
 fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64, in_box: bool) -> Vec<(Thing, [f64; 4])> {
     // Boxes this close (points) touch: a table's rules meet edge to edge.
     const TOUCH: f64 = 1.0;
+    // How wide the label of an entry in a list can be, in rows.
+    const LABEL_ROWS: f64 = 6.0;
     // A small mark level with a thing that moves, less than a row from it, is that thing's
     // number or bullet: it moves with it. A lesson book's numbers stand a little apart from the
     // blank to fill in after them, and stayed behind while their items moved up.
@@ -921,6 +923,12 @@ fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64, i
         let gap = (b[0] - a[2]).max(a[0] - b[2]);
         b[2] - b[0] <= row * 2.0 && b[3] - b[1] <= row * 1.5 && a[1] < b[3] && b[1] < a[3] && gap < row
     };
+    // Nor is the label of an entry left behind when its text moves ("[RFC7540]" in the margin of a list of
+    // references): narrow, right before it, and the first rows of both start at one height.
+    let label_of = |a: [f64; 4], b: [f64; 4]| {
+        let gap = a[0] - b[2];
+        gap > -TOUCH && gap < row && b[2] - b[0] <= row * LABEL_ROWS && (a[3] - b[3]).abs() < row * 0.25
+    };
     // What lies right under a thing that moves, no farther than `reach` below it, moves with it: a
     // narrow paragraph grown above a row that spans the page's width also carries what stands
     // under that row's right part.
@@ -928,7 +936,10 @@ fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64, i
         let under = |upper: [f64; 4], lower: [f64; 4]| {
             lower[0] < upper[2] && lower[2] > upper[0] && lower[3] <= upper[1] + TOUCH && upper[1] - lower[3] <= reach
         };
-        (a[0] <= b[2] + TOUCH && b[0] <= a[2] + TOUCH && a[1] <= b[3] + TOUCH && b[1] <= a[3] + TOUCH) || under(a, b) || mark_beside(a, b)
+        (a[0] <= b[2] + TOUCH && b[0] <= a[2] + TOUCH && a[1] <= b[3] + TOUCH && b[1] <= a[3] + TOUCH)
+            || under(a, b)
+            || mark_beside(a, b)
+            || label_of(a, b)
     };
     let mut taken: Vec<bool> = found.iter().map(|(_, r)| r[0] < right && r[2] > left).collect();
     let mut queue: Vec<usize> = (0..found.len()).filter(|i| taken[*i]).collect();
