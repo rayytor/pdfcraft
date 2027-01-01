@@ -349,7 +349,8 @@ fn translate(doc: &mut Document, page: usize, body: &Body, things: &[Thing], cli
         .collect();
     let texts = super::rewrite::paragraph_ops(doc, page, &paragraphs, true)?.into_iter().map(|op| (op, offset)).collect();
     let pictures: Vec<usize> = things.iter().filter_map(|t| if let Thing::Picture(i) = t { Some(*i) } else { None }).collect();
-    let with_clips = move_drawings(doc, page, &body.paths, moves, &texts, &pictures.iter().map(|i| (*i, -offset[1])).collect())?;
+    let with_clips =
+        move_drawings(doc, page, &body.paths, moves, &texts, &pictures.iter().map(|i| (*i, -offset[1])).collect(), super::boxes::Bends::default())?;
     super::rewrite::translate_shows(doc, page, &texts, with_clips)?;
     if !pictures.is_empty() {
         translate_images(doc, page, &pictures, offset)?;

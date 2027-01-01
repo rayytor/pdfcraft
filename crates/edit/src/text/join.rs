@@ -81,7 +81,12 @@ pub fn rewrite_joined(
     let Some(moved) = now.iter().enumerate().filter(|(i, _)| found.contains(i)).map(|(_, b)| b).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])) else {
         return Ok(None);
     };
-    let shape = Shape { rect: moved.rect, row: ((moved.rect[3] - moved.rect[1]) / moved.rows.len().max(1) as f64).max(1.0), baseline: None };
+    let shape = Shape {
+        rect: moved.rect,
+        row: ((moved.rect[3] - moved.rect[1]) / moved.rows.len().max(1) as f64).max(1.0),
+        baseline: None,
+        text: Some(moved.rect),
+    };
     let gone_end = old_end + (moved.rect[1] - last.rect[1]);
     delete_blocks(&mut work, page, &found)?;
 
@@ -252,7 +257,7 @@ fn join_as_body(
     let (Some(old_end), Some(row)) = (lowest_row(doc, page, last)?, Some((last.rect[3] - last.rect[1]) / last.rows.len().max(1) as f64)) else {
         return Err(refused("it is no longer there"));
     };
-    let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end) };
+    let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end), text: Some(last.rect) };
     let written = |doc: &Document, blocks: &[TextBlock]| {
         write_over(doc, page, before, blocks, gone, kept, text, style)?.ok_or_else(|| refused("its text could not be found again"))
     };
@@ -364,7 +369,7 @@ fn join_in_place(
     let Some((mut work, edit, joined)) = write_over(doc, page, before, before, gone, kept, text, style).unwrap_or(None) else { return Ok(None) };
     let (Some(old_end), Some(new_end)) = (lowest_row(doc, page, last)?, lowest_row_of(&work, page, first, &joined)?) else { return Ok(None) };
     let row = (last.rect[3] - last.rect[1]) / last.rows.len().max(1) as f64;
-    let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end) };
+    let shape = Shape { rect: last.rect, row: row.max(1.0), baseline: Some(old_end), text: Some(last.rect) };
     let lift = new_end - old_end;
     if lift > 0.01 {
         let now = text_blocks(&work, page)?;

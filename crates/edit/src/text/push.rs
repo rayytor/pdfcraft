@@ -13,6 +13,10 @@
 //! what lies under it, which moves up by as much (see [`Move`]). What a box around the paragraph
 //! holds moves; the box itself and what lies under the box stay, and so does everything after a
 //! gap wider than [`GAP_ROWS`] rows.
+//!
+//! A box around a paragraph that grows (a panel, a frame, a table's cell) grows with it: its lower
+//! edge moves as a thing under the paragraph does, and what lies under the box moves after it
+//! ([`super::boxes`], which says which boxes). It does not shrink when the paragraph does.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -21,6 +25,7 @@ use pdfcraft_cos::{Document, Object};
 
 use crate::MarkKind;
 
+use super::boxes::{Bends, Candidates, Edited, Other, Page};
 use super::fallback::drop_unused_fallback_fonts;
 
 use super::{
@@ -118,7 +123,7 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     // The baseline of its lowest row, an empty one it ends with too.
     let baseline =
         row_baselines(&super::text_lines(doc, page)?, &source).map(|[_, last]| last - super::editor::end_rows(&source.editor_text) * end_step);
-    let shape = Shape { rect, row: row.max(1.0), baseline };
+    let shape = Shape { rect, row: row.max(1.0), baseline, text: Some(source.rect) };
     // Only empty rows at its end typed or taken away: the paragraph stays as it is (rewritten,
     // rows its source spaced unevenly would come out evenly spaced), and what lies under it moves
     // by those rows.
@@ -322,7 +327,7 @@ fn typed_above(
         rect[1] -= ends as f64 * step;
         let baseline = row_baselines(&lines, &upper).map(|[_, last]| last - ends as f64 * step);
         let change = if rows > ends { Move::Down((rows - ends) as f64 * step) } else { Move::Up((ends - rows) as f64 * step) };
-        move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0), baseline }, change)?;
+        move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0), baseline, text: Some(upper.rect) }, change)?;
         let now = text_blocks(&work, page)?;
         let moved = super::ids::find(&now, upper.id)
             .or_else(|| BlockKey::of(&upper).find(&now, at))
@@ -367,6 +372,9 @@ pub(super) struct Shape {
     pub(super) row: f64,
     /// The baseline of its lowest row, where it is known ([`rows_under`]).
     pub(super) baseline: Option<f64>,
+    /// The box of its text alone: `rect` may be wider, or take in the empty rows under it. `None`
+    /// where the boxes around it are to stay as they are.
+    pub(super) text: Option<[f64; 4]>,
 }
 
 /// The baselines of the first and the last row of `block` (user space, upright text).
@@ -396,13 +404,15 @@ pub(super) enum Move {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Thing {
+pub(super) enum Thing {
     /// A paragraph, by its index in the page's paragraphs as read before anything moved.
     Paragraph(usize),
     /// A picture or grouped artwork, by its index in [`crate::page_images`].
     Picture(usize),
     /// A drawn path, by its index in [`page_paths`].
     Path(usize),
+    /// The lower edge of a path that is bent ([`super::boxes`]), by the path's index.
+    Low(usize),
 }
 
 /// Moves what lies under a paragraph (`shape`, as it was before its edit) down or up, as `change`
@@ -489,87 +499,157 @@ pub(super) fn move_below(
     if change == Move::Closed && row_mates(&all, shape, false).is_some() {
         return Ok(None);
     }
-    let (left, right) = row_mates(&all, shape, true).map_or((left, right), |[l, r]| (left.min(l), right.max(r)));
-    let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(t, r, _)| under(*r) || is_close(t)).map(|(t, r, _)| (*t, *r)).collect();
-    // Text that an earlier step pushed under the top of the page number (it overflows the page
-    // and waits to move on to the next) stays only while it is not right under the paragraph or
-    // what moves with it, a gap of at most two rows away: else it moves too. Kept where it was,
-    // what came down after it, one Enter at a time, was printed over it on the next page.
-    if matches!(change, Move::Down(_)) {
-        loop {
-            let hit = all.iter().find(|(t, r, _)| {
-                let hangs_under = |f: &[f64; 4]| f[0] < r[2] - 1.0 && r[0] < f[2] - 1.0 && f[1] - r[3] < row * GAP_ROWS && r[1] < f[3] - row * 0.25;
-                matches!(t, Thing::Paragraph(_))
-                    && r[3] <= bottom + row * 0.25
-                    && !found.iter().any(|(o, _)| o == t)
-                    && (hangs_under(&shape.rect) || found.iter().any(|(_, f)| hangs_under(f)))
-            });
-            match hit {
-                Some((t, r, _)) => found.push((*t, *r)),
-                None => break,
+    let (wide_left, wide_right) = row_mates(&all, shape, true).map_or((left, right), |[l, r]| (left.min(l), right.max(r)));
+
+    // The boxes around the paragraph, whose lower edges move too.
+    let cut = bottom + row * 0.25;
+    let crop = page_dict(doc, page)?.crop(doc);
+    let ctms = transformations(&ops);
+    let fixed_boxes: Vec<[f64; 4]> = fixed.iter().map(|i| blocks[*i].rect).collect();
+    let mut boxes = shape.text.filter(|_| matches!(change, Move::Down(_))).map(|text| {
+        let drawn = Page { ops: &ops, ctms: &ctms, paths: &paths, crop, own: &own };
+        Candidates::find(&drawn, text, row, cut, &fixed_boxes)
+    });
+    let drawings = || all.iter().filter(|(t, _, shown)| *shown && !matches!(t, Thing::Paragraph(_))).map(|(t, r, _)| Other { thing: *t, rect: *r });
+    if let Some(boxes) = &mut boxes {
+        boxes.leave_figures(&drawings().collect::<Vec<_>>());
+    }
+    let plan = |boxes: Option<&Candidates>| {
+        let lows: BTreeMap<usize, [f64; 4]> = boxes.map(|b| b.lows().collect()).unwrap_or_default();
+        // A title centred on the page that stands in a box belongs to the box's width.
+        let (mut left, mut right) = (wide_left, wide_right);
+        if let (Some(cell), Some(text)) = (boxes.filter(|_| !lows.is_empty()).and_then(|b| b.cell), shape.text) {
+            left = left.max(cell[0]).min(text[0]);
+            right = right.min(cell[2]).max(text[2]);
+        }
+        let mut found: Vec<(Thing, [f64; 4])> = all.iter().filter(|(t, r, _)| under(*r) || is_close(t)).map(|(t, r, _)| (*t, *r)).collect();
+        found.extend(lows.iter().map(|(i, r)| (Thing::Low(*i), *r)));
+        // Text that an earlier step pushed under the top of the page number (it overflows the page
+        // and waits to move on to the next) stays only while it is not right under the paragraph or
+        // what moves with it, a gap of at most two rows away: else it moves too. Kept where it was,
+        // what came down after it, one Enter at a time, was printed over it on the next page.
+        if matches!(change, Move::Down(_)) {
+            loop {
+                let hit = all.iter().find(|(t, r, _)| {
+                    let hangs_under =
+                        |f: &[f64; 4]| f[0] < r[2] - 1.0 && r[0] < f[2] - 1.0 && f[1] - r[3] < row * GAP_ROWS && r[1] < f[3] - row * 0.25;
+                    matches!(t, Thing::Paragraph(_))
+                        && r[3] <= bottom + row * 0.25
+                        && !found.iter().any(|(o, _)| o == t)
+                        && (hangs_under(&shape.rect) || found.iter().any(|(_, f)| hangs_under(f)))
+                });
+                match hit {
+                    Some((t, r, _)) => found.push((*t, *r)),
+                    None => break,
+                }
             }
         }
-    }
-    if !matches!(change, Move::Down(_)) {
-        // A box that holds the paragraph and reaches lower (a card behind the text) stays as it
-        // is, so what lies under that box stays too: moved up, it would run into the box.
-        let held = all
+        if !matches!(change, Move::Down(_)) {
+            // A box that holds the paragraph and reaches lower (a card behind the text) stays as it
+            // is, so what lies under that box stays too: moved up, it would run into the box.
+            let held = all
+                .iter()
+                .filter(|(t, r, shown)| *shown && !under(*r) && !is_close(t) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
+                .map(|(_, r, _)| r[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            // What reaches up into the box by half a row or more is in it, though it ends a little
+            // below the box's edge (a paragraph of the card that grew a row): it moves with the rest.
+            found.retain(|(_, r)| r[1] >= held - 1.0 || r[3] >= held + row * 0.5);
+        }
+        // Words drawn in a picture or panel beside the paragraph that stays (the letters "a" and "b" of
+        // a figure) stay with it.
+        let staying: Vec<[f64; 4]> = all
             .iter()
-            .filter(|(t, r, shown)| *shown && !under(*r) && !is_close(t) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
-            .map(|(_, r, _)| r[1])
-            .fold(f64::NEG_INFINITY, f64::max);
-        // What reaches up into the box by half a row or more is in it, though it ends a little
-        // below the box's edge (a paragraph of the card that grew a row): it moves with the rest.
-        found.retain(|(_, r)| r[1] >= held - 1.0 || r[3] >= held + row * 0.5);
-    }
-    // Words drawn in a picture or panel beside the paragraph that stays (the letters "a" and "b" of
-    // a figure) stay with it.
-    let staying: Vec<[f64; 4]> = all
-        .iter()
-        .filter(|(t, r, shown)| {
-            *shown && !matches!(t, Thing::Paragraph(_)) && !found.iter().any(|(o, _)| o == t) && (r[0] >= shape.rect[2] || r[2] <= shape.rect[0])
-        })
-        .map(|(_, r, _)| *r)
-        .collect();
-    found.retain(|(t, r)| {
-        let within = |p: &[f64; 4]| r[0] >= p[0] && r[2] <= p[2] && r[1] >= p[1] && r[3] <= p[3];
-        !matches!(t, Thing::Paragraph(_)) || !staying.iter().any(within)
-    });
-    let mut things = in_column(found, left, right, row * GAP_ROWS);
-    let shifts = match change {
-        Move::Down(grown) => band_shifts(&mut things, bottom, grown, row * GAP_ROWS),
-        Move::Up(lost) => band_rises(&mut things, bottom, Some(lost), top - bottom, row * GAP_ROWS),
-        Move::Closed => {
-            // The paragraph right under it in a tight list comes to stand on its first row.
-            let first_close = things.iter().max_by(|a, b| a.1[3].total_cmp(&b.1[3])).is_some_and(|(t, _)| is_close(t));
-            let lost = step_to_close.filter(|_| first_close).map(|step| (top - bottom - row).max(0.0) + step);
-            band_rises(&mut things, bottom, lost, top - bottom, row * GAP_ROWS)
-        }
-    };
-
-    // What moves up must not land on something that stays: a text as wide as the page under a row
-    // of items side by side, of which the paragraph was one, would cover the other items. Then
-    // nothing moves (an emptied paragraph's row stays open until the rest of it is deleted).
-    if !matches!(change, Move::Down(_)) {
-        // In a tight list the boxes of rows one above the other overlap by up to half of them.
-        let tight = things.iter().any(|(t, _)| is_close(t));
-        let slack = |a: [f64; 4], b: [f64; 4]| if tight { (a[3] - a[1]).min(b[3] - b[1]) * 0.5 } else { row * 0.25 };
-        let hits = |a: [f64; 4], b: [f64; 4]| {
-            let slack = slack(a, b);
-            a[0] < b[2] - 1.0 && b[0] < a[2] - 1.0 && a[1] < b[3] - slack && b[1] < a[3] - slack
-        };
-        let moving: BTreeSet<Thing> = shifts.iter().map(|(t, _)| *t).collect();
-        let blocked = shifts.iter().any(|(t, s)| {
-            let Some((_, r)) = things.iter().find(|(o, _)| o == t) else {
-                return false;
-            };
-            let risen = [r[0], r[1] - s, r[2], r[3] - s];
-            all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && hits(risen, *at) && !hits(*r, *at))
+            .filter(|(t, r, shown)| {
+                *shown && !matches!(t, Thing::Paragraph(_)) && !found.iter().any(|(o, _)| o == t) && (r[0] >= shape.rect[2] || r[2] <= shape.rect[0])
+            })
+            .map(|(_, r, _)| *r)
+            .collect();
+        found.retain(|(t, r)| {
+            let within = |p: &[f64; 4]| r[0] >= p[0] && r[2] <= p[2] && r[1] >= p[1] && r[3] <= p[3];
+            !matches!(t, Thing::Paragraph(_)) || !staying.iter().any(within)
         });
-        if blocked {
-            return Ok(if change == Move::Closed { None } else { Some(0.0) });
+        let mut things = in_column(found, left, right, row * GAP_ROWS, !lows.is_empty());
+        let shifts = match change {
+            Move::Down(grown) => band_shifts(&mut things, bottom, grown, row * GAP_ROWS),
+            Move::Up(lost) => band_rises(&mut things, bottom, Some(lost), top - bottom, row * GAP_ROWS),
+            Move::Closed => {
+                // The paragraph right under it in a tight list comes to stand on its first row.
+                let first_close = things.iter().max_by(|a, b| a.1[3].total_cmp(&b.1[3])).is_some_and(|(t, _)| is_close(t));
+                let lost = step_to_close.filter(|_| first_close).map(|step| (top - bottom - row).max(0.0) + step);
+                band_rises(&mut things, bottom, lost, top - bottom, row * GAP_ROWS)
+            }
+        };
+
+        // What moves up must not land on something that stays: a text as wide as the page under a row
+        // of items side by side, of which the paragraph was one, would cover the other items. Then
+        // nothing moves (an emptied paragraph's row stays open until the rest of it is deleted).
+        if !matches!(change, Move::Down(_)) {
+            // In a tight list the boxes of rows one above the other overlap by up to half of them.
+            let tight = things.iter().any(|(t, _)| is_close(t));
+            let slack = |a: [f64; 4], b: [f64; 4]| if tight { (a[3] - a[1]).min(b[3] - b[1]) * 0.5 } else { row * 0.25 };
+            let hits = |a: [f64; 4], b: [f64; 4]| {
+                let slack = slack(a, b);
+                a[0] < b[2] - 1.0 && b[0] < a[2] - 1.0 && a[1] < b[3] - slack && b[1] < a[3] - slack
+            };
+            let moving: BTreeSet<Thing> = shifts.iter().map(|(t, _)| *t).collect();
+            let blocked = shifts.iter().any(|(t, s)| {
+                let Some((_, r)) = things.iter().find(|(o, _)| o == t) else {
+                    return false;
+                };
+                let risen = [r[0], r[1] - s, r[2], r[3] - s];
+                all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && hits(risen, *at) && !hits(*r, *at))
+            });
+            if blocked {
+                return None;
+            }
         }
+        Some(shifts)
+    };
+    let mut planned = None;
+    while let Some(around) = boxes.as_mut().filter(|b| !b.is_empty()) {
+        let Some(shifts) = plan(Some(around)) else {
+            around.drop_all();
+            break;
+        };
+        let of = |low: bool| -> BTreeMap<usize, f64> {
+            let index = |t: &Thing| match t {
+                Thing::Low(i) if low => Some(*i),
+                Thing::Path(i) if !low => Some(*i),
+                _ => None,
+            };
+            shifts.iter().filter_map(|(t, s)| index(t).map(|i| (i, *s))).collect()
+        };
+        let (lows, moving) = (of(true), of(false));
+        // What turned out to belong to no box that moves is left out, and the rest told anew.
+        if around.keep_attached(&paths, &moving, &lows) {
+            continue;
+        }
+        let moves = |o: &Other| shifts.iter().any(|(t, _)| *t == o.thing);
+        let still: Vec<Other> = drawings().filter(|o| !moves(o)).collect();
+        if around.fits(crop, &lows, &still, &fixed_boxes) {
+            planned = Some((shifts, lows));
+        } else {
+            around.drop_all();
+        }
+        break;
     }
+    let (shifts, lows) = match planned {
+        Some(planned) => planned,
+        None => match plan(None) {
+            Some(shifts) => (shifts, BTreeMap::new()),
+            None => return Ok(if change == Move::Closed { None } else { Some(0.0) }),
+        },
+    };
+    // The clips the paragraph stands in make room for its new rows too.
+    let text = match (shape.text, change) {
+        (Some(text), Move::Down(grown)) => match skip {
+            Some(i) => Some(Edited { rect: text, ops: super::rewrite::paragraph_ops(doc, page, &[i], false)?, down: text[1] - bottom + grown, row }),
+            None => None,
+        },
+        _ => None,
+    };
+    let bends = Bends { cut, paths: lows, text };
 
     // Drawn paths first: their operator indexes are from the page as it is now.
     let moves: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Path(i) = t { Some((*i, *s)) } else { None }).collect();
@@ -580,7 +660,7 @@ pub(super) fn move_below(
         }
     }
     let moved: BTreeMap<usize, f64> = shifts.iter().filter_map(|(t, s)| if let Thing::Picture(i) = t { Some((*i, *s)) } else { None }).collect();
-    let with_clips = move_drawings(doc, page, &paths, moves, &texts, &moved)?;
+    let with_clips = move_drawings(doc, page, &paths, moves, &texts, &moved, bends)?;
     // The paragraphs by the operators read before anything moved (moving the drawings changed no
     // operator's index): looked up again, texts a moved panel no longer lies behind, or half of
     // them moved, would group otherwise and not be found.
@@ -778,7 +858,9 @@ fn band_rises(things: &mut [(Thing, [f64; 4])], bottom: f64, lost: Option<f64>, 
 /// Of `found` (things under the paragraph), those in its column: under its width, and what
 /// touches those at the same height, however far that reaches (a table's border and the rest of a
 /// row the paragraph is narrower than). Things beside the column that touch nothing in it stay.
-fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64) -> Vec<(Thing, [f64; 4])> {
+/// With `in_box` (a box around the paragraph grows), so does what stands between two rules that
+/// move: a number in the middle of a high row of a table, far from the rules over and under it.
+fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64, in_box: bool) -> Vec<(Thing, [f64; 4])> {
     // Boxes this close (points) touch: a table's rules meet edge to edge.
     const TOUCH: f64 = 1.0;
     // A small mark level with a thing that moves, less than a row from it, is that thing's
@@ -800,13 +882,32 @@ fn in_column(found: Vec<(Thing, [f64; 4])>, left: f64, right: f64, reach: f64) -
     };
     let mut taken: Vec<bool> = found.iter().map(|(_, r)| r[0] < right && r[2] > left).collect();
     let mut queue: Vec<usize> = (0..found.len()).filter(|i| taken[*i]).collect();
-    while let Some(i) = queue.pop() {
-        for j in 0..found.len() {
-            if !taken[j] && touch(found[i].1, found[j].1) {
-                taken[j] = true;
+    let flat = |(t, r): &(Thing, [f64; 4])| matches!(t, Thing::Path(_) | Thing::Low(_)) && r[3] - r[1] <= super::boxes::THIN;
+    loop {
+        while let Some(i) = queue.pop() {
+            for j in 0..found.len() {
+                if !taken[j] && touch(found[i].1, found[j].1) {
+                    taken[j] = true;
+                    queue.push(j);
+                }
+            }
+        }
+        if !in_box {
+            break;
+        }
+        let rules: Vec<[f64; 4]> = found.iter().zip(&taken).filter(|(f, taken)| **taken && flat(f)).map(|(f, _)| f.1).collect();
+        for (j, (_, r)) in found.iter().enumerate().filter(|(j, _)| !taken[*j]) {
+            let middle = (r[0] + r[2]) / 2.0;
+            let over_it = |rule: &&[f64; 4]| rule[0] <= middle && middle <= rule[2];
+            let mut level = rules.iter().filter(over_it);
+            if level.clone().any(|rule| rule[1] >= r[3] - TOUCH) && level.any(|rule| rule[3] <= r[1] + TOUCH) {
                 queue.push(j);
             }
         }
+        if queue.is_empty() {
+            break;
+        }
+        queue.iter().for_each(|j| taken[*j] = true);
     }
     found.into_iter().zip(taken).filter_map(|(t, keep)| keep.then_some(t)).collect()
 }
@@ -946,8 +1047,8 @@ pub(super) fn transformations(ops: &[Op]) -> Vec<Matrix> {
 
 /// Moves the drawings `moves` of `page` (index into `paths` → points down), ahead of the text
 /// `texts` (its operators, with how far each goes) and the `pictures` (index → points down) that
-/// move with them, and makes the page's clips follow what they show ([`super::clips`]). No
-/// operator's index changes. Gives whether the text is to take the clips of its own along
+/// move with them, `bends` the boxes around the edited paragraph, and makes the page's clips follow
+/// what they show ([`super::clips`]). No operator's index changes. Gives whether the text is to take the clips of its own along
 /// ([`super::rewrite::translate_shows`]), which they then were not moved for.
 pub(super) fn move_drawings(
     doc: &mut Document,
@@ -956,23 +1057,26 @@ pub(super) fn move_drawings(
     mut moves: BTreeMap<usize, f64>,
     texts: &BTreeMap<usize, [f64; 2]>,
     pictures: &BTreeMap<usize, f64>,
+    mut bends: Bends,
 ) -> Result<bool, EditError> {
-    let clips = super::clips::follow(doc, page, paths, &mut moves, texts, pictures)?;
-    translate_paths(doc, page, paths, &moves, clips.as_ref().unwrap_or(&BTreeMap::new()))?;
+    let clips = super::clips::follow(doc, page, paths, &mut moves, texts, pictures, &mut bends)?;
+    translate_paths(doc, page, paths, &moves, clips.as_ref().unwrap_or(&BTreeMap::new()), &bends)?;
     Ok(clips.is_none())
 }
 
 /// Moves paths `moves` (index into `paths` → points down) by rewriting their coordinates, in the
 /// space each was drawn in, so a stroke's width and a clip stay as they were. `boxes` are
-/// rectangles to draw anew: a `re` operator, and its box in user space.
+/// rectangles to draw anew: a `re` operator, and its box in user space. `bends` are the paths of
+/// which only the lower part moves.
 fn translate_paths(
     doc: &mut Document,
     page: usize,
     paths: &[PagePath],
     moves: &BTreeMap<usize, f64>,
     boxes: &BTreeMap<usize, [f64; 4]>,
+    bends: &Bends,
 ) -> Result<(), EditError> {
-    if moves.is_empty() && boxes.is_empty() {
+    if moves.is_empty() && boxes.is_empty() && bends.paths.is_empty() {
         return Ok(());
     }
     let p = page_dict(doc, page)?;
@@ -1011,6 +1115,14 @@ fn translate_paths(
                 return Err(EditError::Invalid("the move of a drawn line is too large".into()));
             }
             patches.insert(*index, vec![Op::new(name, moved.into_iter().map(Object::Real).collect())]);
+        }
+    }
+    for (path, down) in &bends.paths {
+        for index in paths.get(*path).map_or(&[][..], |p| &p.ops) {
+            let found = ops.get(*index).zip(ctms.get(*index));
+            let bent = found.and_then(|(op, ctm)| Some((std::str::from_utf8(&op.op).ok()?, super::boxes::bent_operands(op, ctm, bends.cut, *down)?)));
+            let (name, operands) = bent.ok_or_else(|| EditError::Invalid("a box around the edit has no area".into()))?;
+            patches.insert(*index, vec![Op::new(name, operands)]);
         }
     }
     for (index, rect) in boxes {
@@ -1056,7 +1168,12 @@ impl EmptiedRows {
             return Ok(Self(Vec::new()));
         }
         Ok(Self(
-            numbers.as_chunks::<5>().0.iter().map(|[a, b, c, d, row]| Shape { rect: [*a, *b, *c, *d], row: row.max(1.0), baseline: None }).collect(),
+            numbers
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .map(|[a, b, c, d, row]| Shape { rect: [*a, *b, *c, *d], row: row.max(1.0), baseline: None, text: None })
+                .collect(),
         ))
     }
 

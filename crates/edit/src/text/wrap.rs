@@ -380,7 +380,7 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
     }
     let moved = picture_moves.iter().flat_map(|(shift, indexes)| indexes.iter().map(|i| (*i, f64::from_bits(*shift)))).collect();
     let paths = page_paths(doc, page)?;
-    let with_clips = super::push::move_drawings(doc, page, &paths, path_moves, &text_moves, &moved)?;
+    let with_clips = super::push::move_drawings(doc, page, &paths, path_moves, &text_moves, &moved, super::boxes::Bends::default())?;
     // Moving the drawings changed no operator's index, and moving text changes no picture's.
     translate_shows(doc, page, &text_moves, with_clips)?;
     for (shift, indexes) in picture_moves {

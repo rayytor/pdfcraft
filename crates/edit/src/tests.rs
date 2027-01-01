@@ -7,6 +7,8 @@ use super::*;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 
+#[path = "boxes_tests.rs"]
+mod boxes;
 #[path = "headings_tests.rs"]
 mod headings;
 #[path = "highlight_tests.rs"]

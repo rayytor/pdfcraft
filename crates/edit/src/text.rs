@@ -48,6 +48,7 @@ pub use session::TextSession;
 mod author;
 pub use author::{convert_text_to_outlines, create_text_block, join_text_blocks, remove_kerning, split_text_block};
 mod blocks;
+mod boxes;
 mod clips;
 mod decor;
 pub(crate) use decor::{marks_rule, marks_script};
