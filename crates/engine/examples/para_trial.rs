@@ -23,7 +23,7 @@ fn main() {
     if ids {
         args.remove(0);
     }
-    let (mut trials, mut regrouped) = (0usize, 0usize);
+    let (mut trials, mut regrouped, mut unsplit) = (0usize, 0usize, 0usize);
     let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
     for path in &args {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -37,7 +37,9 @@ fn main() {
             continue;
         };
         let pages = session.get(id).map_or(0, |d| d.page_boxes().len());
-        for page in 0..pages {
+        // `PAGE=n` (from 1) tries that page only.
+        let only = std::env::var("PAGE").ok().and_then(|p| p.parse::<usize>().ok());
+        for page in (0..pages).filter(|p| only.is_none_or(|o| o == p + 1)) {
             let before: Vec<String> = session.get(id).map(|d| d.text_blocks(page).iter().map(|b| b.text.clone()).collect()).unwrap_or_default();
             let wordy: Vec<usize> = before.iter().enumerate().filter(|(_, t)| t.split_whitespace().count() >= 6).map(|(i, _)| i).collect();
             let step = wordy.len().div_ceil(4).max(1);
@@ -56,6 +58,25 @@ fn main() {
                             let after: Vec<String> =
                                 session.get(id).map(|d| d.text_blocks(page).iter().map(|b| b.text.clone()).collect()).unwrap_or_default();
                             // Every other paragraph is still there as it was, each as often.
+                            if std::env::var_os("DETAIL").is_some() {
+                                for t in before.iter().filter(|t| !after.contains(t)) {
+                                    println!("  was: {t:?}");
+                                }
+                                for t in after.iter().filter(|t| !before.contains(t)) {
+                                    println!("  now: {t:?}");
+                                }
+                            }
+                            // A line end typed in a paragraph makes one more.
+                            if paragraphs && after.len() != before.len() + 1 {
+                                unsplit += 1;
+                                println!(
+                                    "enter: {name} page {} paragraph {}: {} paragraphs, then {}",
+                                    page + 1,
+                                    block + 1,
+                                    before.len(),
+                                    after.len()
+                                );
+                            }
                             let mut left = after;
                             let lost: Vec<&String> = before
                                 .iter()
@@ -98,6 +119,7 @@ fn main() {
     }
     println!("trials: {trials}");
     println!("regrouped: {regrouped}");
+    println!("line ends that made no paragraph, or several: {unsplit}");
     println!("refused: {}", refusals.values().sum::<usize>());
     for (kind, n) in &refusals {
         println!("  {n} x {kind}");
