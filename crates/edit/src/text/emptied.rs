@@ -49,7 +49,7 @@ fn draws(op: &Op) -> bool {
 /// A marker a rewrite writes with nothing in it, that means something where it stands: a wrap, a
 /// kept break, an empty row.
 fn rewrite_marker(op: &Op) -> bool {
-    (op.is("BMC") || op.is("BDC")) && matches!(op.name(0), Some(b"PCSoft" | b"PCHard" | b"PCBlank"))
+    (op.is("BMC") || op.is("BDC")) && matches!(op.name(0), Some(b"PCSoft" | b"PCHard" | b"PCBlank" | b"PCPara"))
 }
 
 /// A marked-content sequence a document may point at from elsewhere (its structure tree, by
@@ -81,7 +81,7 @@ pub(crate) fn emptied(ops: &[Op], dropped: &HashSet<usize>, at: usize) -> HashSe
     let shows = |op: &Op| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
     // The markers of rows that are dropped.
     for (i, op) in ops.iter().enumerate() {
-        if !(op.is("BMC") || op.is("BDC")) || !matches!(op.name(0), Some(b"PCSoft" | b"PCHard")) {
+        if !(op.is("BMC") || op.is("BDC")) || !matches!(op.name(0), Some(b"PCSoft" | b"PCHard" | b"PCPara")) {
             continue;
         }
         if !ops.get(i + 1).is_some_and(|o| o.is("EMC")) {

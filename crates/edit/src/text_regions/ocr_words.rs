@@ -127,6 +127,7 @@ fn stretch(phrase: &TextBlock, lines: &[TextLine], indices: &[usize]) -> Result<
         spans.push((start..text.len(), *index));
     }
     Ok(TextBlock {
+        id: None,
         blank_hang: false,
         blank_gap: 0.0,
         reflow_text: text.clone(),

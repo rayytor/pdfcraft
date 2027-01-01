@@ -619,6 +619,8 @@ pub(super) struct Shown {
     /// `/PCSoft` with no `/N` (a file saved before this was tracked, or by another writer),
     /// matching the single space a rejoin always used before #2529.
     pub(super) soft_gap: usize,
+    /// The number of the paragraph this run opens a row of (`/PCPara`, see [`super::ids`]).
+    pub(super) para: Option<u64>,
     /// Empty rows a rewrite wrote after this run (`/PCBlank`).
     pub(super) blank_after: usize,
     /// One of those marked `/Hang 1`: see [`TextLine::blank_hang`].
@@ -1036,6 +1038,7 @@ struct TextRunState<'a> {
     soft_break: bool,
     hard_break: bool,
     soft_gap: usize,
+    para: Option<u64>,
 }
 
 /// The code each character of `text` was drawn with, from those read with it: none when they
@@ -1435,6 +1438,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         soft_break: state.soft_break,
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,
+        para: state.para,
         blank_after: 0,
         blank_hang: false,
         blank_gap: 0.0,
@@ -1535,6 +1539,8 @@ pub(super) fn interpret(
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
     let mut hard_break = false;
+    // The paragraph number a `/PCPara` marker gives the text shown next.
+    let mut para: Option<u64> = None;
     // `/PCSoft`'s `/N` property: how many separator characters the wrap consumed. A `/PCSoft`
     // with no properties dict (a file saved before this was tracked, or by another writer) reads
     // as 1, the single space a rejoin always used before #2529.
@@ -1599,6 +1605,7 @@ pub(super) fn interpret(
             // No depth cap: every `EMC` pops, so a capped push would pair it with the enclosing
             // sequence (#3573). Both stacks stay bounded by the number of operators.
             b"BMC" | b"BDC" => {
+                para = super::ids::label_id(op).or(para);
                 if op.name(0) == Some(b"PCSoft") {
                     soft_break = true;
                     hard_break = false;
@@ -1766,6 +1773,7 @@ pub(super) fn interpret(
                     soft_break,
                     hard_break,
                     soft_gap,
+                    para,
                 };
                 // A TJ that jumps back along its line (a link's text drawn by another operator
                 // goes between its words) shows its parts one by one, each where it stands.
@@ -1789,6 +1797,7 @@ pub(super) fn interpret(
                     soft_break = false;
                     hard_break = false;
                     soft_gap = 1;
+                    para = None;
                 }
             }
             _ => {}

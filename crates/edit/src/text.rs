@@ -58,6 +58,7 @@ pub(crate) use emptied::emptied;
 mod fallback;
 mod formatting;
 pub mod forms;
+pub(crate) mod ids;
 mod interp;
 mod join;
 pub use join::rewrite_joined;
@@ -245,6 +246,9 @@ pub struct TextLine {
     /// Chinese/Japanese word split), from `/PCSoft`'s `/N`; 1 when the marker carried none
     /// (#2529). Meaningless otherwise.
     soft_gap: usize,
+    /// The number of the paragraph this line opens a row of, when the page says (`/PCPara`, see
+    /// `text/ids.rs`).
+    para: Option<u64>,
     /// How many empty rows a rewrite wrote after this line (`/PCBlank` markers): rows Dokuman
     /// typed on purpose, which the paragraph's text ends with when it is read back. Never
     /// guessed from the gap to the next paragraph.
@@ -375,6 +379,7 @@ mod tests {
 
     fn block(text: &str, rect: [f64; 4]) -> TextBlock {
         TextBlock {
+            id: None,
             blank_hang: false,
             blank_gap: 0.0,
             text: text.into(),

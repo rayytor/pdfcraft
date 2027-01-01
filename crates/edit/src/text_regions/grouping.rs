@@ -687,7 +687,17 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let Some(row) = rows.get(row_at) else { continue };
         let Some(first) = row.first().and_then(|i| lines.get(*i)) else { continue };
         let (Some(rect), Some(frame)) = (row_rect(row, lines), frame_row_rect(row, lines)) else { continue };
+        // The paragraph the row says it is of (`/PCPara`): the number one of its runs carries.
+        let row_id = row.iter().filter_map(|i| lines.get(*i)).find_map(|l| l.para);
         let joins = blocks.last().is_some_and(|block| {
+            // Numbered paragraphs are told apart by their numbers, not by where their rows have
+            // come to stand: the same number goes on, another one starts a paragraph. Not across
+            // two marked paragraphs: a line end typed in a numbered paragraph parts it in two,
+            // each in a `/P` of its own, before the second has a number of its own.
+            if let (Some(of_block), Some(of_row)) = (block.id, row_id) {
+                let last = block.lines.last().and_then(|i| lines.get(*i));
+                return of_block == of_row && last.is_none_or(|l| l.scope.is_none() || first.scope.is_none() || l.scope == first.scope);
+            }
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
             // after it.
@@ -871,6 +881,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         });
         if !joins {
             blocks.push(TextBlock {
+                id: None,
                 blank_hang: false,
                 blank_gap: 0.0,
                 text: String::new(),
@@ -891,6 +902,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             });
         }
         let Some(block) = blocks.last_mut() else { continue };
+        block.id = block.id.or(row_id);
         let mut row_text = String::new();
         if !block.rows.is_empty() {
             block.editor_text.push('\n');

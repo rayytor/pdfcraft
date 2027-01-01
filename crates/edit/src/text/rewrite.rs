@@ -518,6 +518,32 @@ fn trailing_breaks_as_line_ends(text: &str) -> String {
 
 /// Rewrite paragraph `block` with new text (or its own) and formatting, rewrapped to its width.
 pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
+    if !style.ids {
+        return rewrite_block_checked(doc, page, block, text, style);
+    }
+    // The page's paragraphs get their numbers first, so that none of the steps below can regroup
+    // them, and the rows this edit writes get theirs after it. A page whose content can't be
+    // written (a damaged stream) stays without, and is edited as before.
+    let mut work = doc.clone();
+    let key = super::text_blocks(&work, page)?.get(block).map(super::BlockKey::of);
+    let block = match super::ids::label_page(&mut work, page) {
+        Ok(()) => key.and_then(|k| k.find(&super::text_blocks(&work, page).ok()?, block)).unwrap_or(block),
+        Err(_) => {
+            work = doc.clone();
+            block
+        }
+    };
+    let plain = BlockStyle { ids: false, ..style.clone() };
+    let edit = rewrite_block_checked(&mut work, page, block, text, &plain)?;
+    let mut labelled = work.clone();
+    if super::ids::label_page(&mut labelled, page).is_ok() {
+        work = labelled;
+    }
+    *doc = work;
+    Ok(edit)
+}
+
+fn rewrite_block_checked(doc: &mut Document, page: usize, block: usize, text: Option<&str>, style: &BlockStyle) -> Result<LineEdit, EditError> {
     // A line break typed after the paragraph's last letter (U+2028, Shift+Enter) is an empty row
     // at its end, as a line end there is.
     let ended = text.map(trailing_breaks_as_line_ends);

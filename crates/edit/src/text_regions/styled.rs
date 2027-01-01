@@ -1267,7 +1267,8 @@ fn same_offsets(a: &str, b: &str) -> bool {
 }
 
 fn has_no_effective_style_change(block: &TextBlock, draft: &str, style: &BlockStyle) -> bool {
-    draft == block.editor_text && BlockStyle { push_below: false, paragraphs: false, list_item: false, ..style.clone() } == BlockStyle::default()
+    draft == block.editor_text
+        && BlockStyle { push_below: false, ids: false, paragraphs: false, list_item: false, ..style.clone() } == BlockStyle::default()
 }
 
 fn page_font_metrics(

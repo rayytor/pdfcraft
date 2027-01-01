@@ -313,7 +313,7 @@ impl ContentJob {
     fn prepare_ocr(&mut self, edit: Edit) -> Option<Edit> {
         Some(match edit {
             Edit::EditTextBlock { page, block, text, mut style } => {
-                let plain = pdfcraft_edit::BlockStyle { push_below: false, paragraphs: false, list_item: false, ..style.clone() }
+                let plain = pdfcraft_edit::BlockStyle { push_below: false, ids: false, paragraphs: false, list_item: false, ..style.clone() }
                     == pdfcraft_edit::BlockStyle::default();
                 if style.cover.is_none()
                     && page < self.pages.len()

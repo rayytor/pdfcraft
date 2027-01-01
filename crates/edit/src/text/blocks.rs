@@ -45,6 +45,9 @@ pub struct TextBlock {
     /// The height of the last empty row in points, when it is taller than a row of the paragraph:
     /// [`BlockStyle::blank_gap`]; 0 when it has none of its own.
     pub blank_gap: f64,
+    /// The paragraph's number, when its rows carry one (`/PCPara`, see `text/ids.rs`): it stays
+    /// the same paragraph's through edits, a save and a reopening.
+    pub id: Option<u64>,
 }
 
 impl BlockStyle {
@@ -832,6 +835,10 @@ pub struct BlockStyle {
     /// When the rewritten paragraph needs more height than it had, move what lies under it in
     /// its column down to make room (Dokuman; see `text/push.rs`). Not a change of formatting.
     pub push_below: bool,
+    /// Give the page's paragraphs numbers of their own before the edit, where they have none
+    /// (Dokuman; see `text/ids.rs`): from then on a paragraph is the rows that carry its number,
+    /// whatever their places come to be, and is found again by it. Not a change of formatting.
+    pub ids: bool,
     /// Each line of the text (up to a `\n`) is a paragraph of its own, as it was typed (Dokuman):
     /// it is written as one, and read back as one, so that it can be aligned or moved by itself
     /// from then on. Not a change of formatting. Without it the lines stay one paragraph.

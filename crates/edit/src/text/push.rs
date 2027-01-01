@@ -234,8 +234,9 @@ pub(crate) fn rewrite_pushing(doc: &mut Document, page: usize, block: usize, tex
     let mut work = doc.clone();
     move_below(&mut work, page, &blocks, Some(block), &shape, Move::Down(grown))?;
     // Moving paragraphs regroups the page, so the edited one is found again by its text and box.
-    let index = BlockKey::of(&source)
-        .find(&text_blocks(&work, page)?, block)
+    let now = text_blocks(&work, page)?;
+    let index = super::ids::find(&now, source.id)
+        .or_else(|| BlockKey::of(&source).find(&now, block))
         .ok_or_else(|| EditError::Invalid("the paragraph changed while the text below it moved".into()))?;
     // What went on below a picture keeps its distance when this paragraph grows past the picture.
     let pictures = if typed { super::wrap::added_picture_rects(&work, page, &style.flow_around)? } else { Vec::new() };
@@ -307,8 +308,8 @@ fn typed_above(
     let edit = if unchanged { LineEdit::default() } else { rewrite_pushing(&mut work, page, block, Some(rest), &rest_style)? };
     // The paragraph above is where it was: only what lies under it moved.
     let now = text_blocks(&work, page)?;
-    let at = BlockKey::of(&blocks[above])
-        .find(&now, above)
+    let at = super::ids::find(&now, blocks[above].id)
+        .or_else(|| BlockKey::of(&blocks[above]).find(&now, above))
         .ok_or_else(|| EditError::Invalid("the paragraph above changed while the text was written".into()))?;
     let upper = now[at].clone();
     let ends = super::editor::end_rows(&upper.editor_text) as usize;
@@ -323,8 +324,8 @@ fn typed_above(
         let change = if rows > ends { Move::Down((rows - ends) as f64 * step) } else { Move::Up((ends - rows) as f64 * step) };
         move_below(&mut work, page, &now, Some(at), &Shape { rect, row: row.max(1.0), baseline }, change)?;
         let now = text_blocks(&work, page)?;
-        let moved = BlockKey::of(&upper)
-            .find(&now, at)
+        let moved = super::ids::find(&now, upper.id)
+            .or_else(|| BlockKey::of(&upper).find(&now, at))
             .ok_or_else(|| EditError::Invalid("the paragraph above changed while the text below it moved".into()))?;
         super::rewrite::set_blank_rows(&mut work, page, &now[moved], rows, None, None)?;
     }
