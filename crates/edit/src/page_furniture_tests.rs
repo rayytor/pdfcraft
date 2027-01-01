@@ -263,20 +263,59 @@ fn a_page_number_in_an_ornament_with_letters_stays_when_the_paragraph_above_it_i
                 (kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt) Tj T* (uuuu vvvv wwww.) Tj ET";
     let mut doc = book_of([foot(1), format!("{} {body}", foot(2)), foot(3)]);
     let before = text::text_blocks(&doc, 1).unwrap();
-    assert_eq!(text::page_furniture(&doc, 1).unwrap(), [0, 1, 2, 3, 4], "{:?}", before.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+    assert_eq!(text::page_furniture(&doc, 1).unwrap(), [1, 2, 3, 4, 5], "{:?}", before.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
     let index = before.iter().position(|b| b.editor_text.starts_with("aaaa")).expect("the paragraph");
     let draft = before[index].reflow_text.replacen("nnnn ", "nnnn\n", 1);
     let style = text::BlockStyle { push_below: true, paragraphs: true, ..Default::default() };
     text::rewrite_block(&mut doc, 1, index, Some(&draft), &style).unwrap();
     let doc = reopen(&doc);
     let after = text::text_blocks(&doc, 1).unwrap();
-    for (old, new) in before.iter().zip(&after).take(index) {
+    // The five pieces of the foot are read after the text, whose paragraph is now two.
+    let foot = after.len() - 5;
+    for (old, new) in before[1..6].iter().zip(&after[foot..]) {
         assert_eq!((&old.editor_text, old.rect), (&new.editor_text, new.rect));
     }
-    let halves: Vec<&str> = after[index..].iter().map(|b| b.reflow_text.as_str()).collect();
+    let halves: Vec<&str> = after[index..foot].iter().map(|b| b.reflow_text.as_str()).collect();
     assert_eq!(halves, draft.split('\n').collect::<Vec<_>>());
     // The halves are a row apart, as the paragraph's rows are.
     let lines = text::text_lines(&doc, 1).unwrap();
     let baseline = |word: &str| lines.iter().find(|l| l.text.contains(word)).expect("the row").baseline()[1];
     assert!((baseline("nnnn") - baseline("oooo") - 12.0).abs() < 0.1, "{} {}", baseline("nnnn"), baseline("oooo"));
+}
+
+/// The same as `a_page_number_in_an_ornament_with_letters_stays_when_the_paragraph_above_it_is_split`,
+/// without a word about where in the page's list the ornament comes.
+#[test]
+fn an_ornament_at_the_foot_stays_wherever_it_is_listed() {
+    let body = "BT /T1 10 Tf 12 TL 1 0 0 1 72 104 Tm (aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj) Tj T* \
+                (kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt) Tj T* (uuuu vvvv wwww.) Tj ET";
+    let foot = |n: usize| {
+        format!(
+            "BT /T1 1.6 Tf 1 0 0 1 152 31 Tm (G) Tj 1 0 0 1 152 51 Tm (K) Tj 1 0 0 1 142 41 Tm (B) Tj 1 0 0 1 162 41 Tm (D) Tj \
+             /T1 9 Tf 1 0 0 1 150.5 38 Tm ({n}) Tj ET"
+        )
+    };
+    for page in [format!("{} {body}", foot(2)), format!("{body} {}", foot(2))] {
+        let mut doc = book_of([foot(1), page, foot(3)]);
+        let pieces = |doc: &Document| {
+            let mut pieces: Vec<(String, [f64; 4])> =
+                text::text_blocks(doc, 1).unwrap().into_iter().filter(|b| b.rect[3] < 65.0).map(|b| (b.editor_text, b.rect)).collect();
+            pieces.sort_by(|a, b| a.0.cmp(&b.0));
+            pieces
+        };
+        let (blocks, before) = (text::text_blocks(&doc, 1).unwrap(), pieces(&doc));
+        let furniture = text::page_furniture(&doc, 1).unwrap();
+        let mut named: Vec<&str> = furniture.iter().map(|i| blocks[*i].editor_text.as_str()).collect();
+        named.sort_unstable();
+        assert_eq!(named, ["2", "B", "D", "G", "K"]);
+        let index = blocks.iter().position(|b| b.editor_text.starts_with("aaaa")).unwrap();
+        let draft = blocks[index].reflow_text.replacen("nnnn ", "nnnn\n", 1);
+        let style = text::BlockStyle { push_below: true, paragraphs: true, ..text::BlockStyle::default() };
+        text::rewrite_block(&mut doc, 1, index, Some(&draft), &style).unwrap();
+        let doc = reopen(&doc);
+        assert_eq!(pieces(&doc), before);
+        let after = text::text_blocks(&doc, 1).unwrap();
+        let halves: Vec<&str> = after.iter().filter(|b| b.rect[3] >= 65.0).map(|b| b.reflow_text.as_str()).collect();
+        assert_eq!(halves, draft.split('\n').collect::<Vec<_>>());
+    }
 }
