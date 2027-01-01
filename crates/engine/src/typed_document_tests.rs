@@ -323,3 +323,48 @@ fn text_is_not_pushed_onto_the_page_number_of_a_page_that_keeps_it() {
     let number = block(&s, "1");
     s.apply(id, edit(number, "1 of 3".into())).unwrap();
 }
+
+/// Who moves what overflows on to the next page (and says which pages keep their text) has an edit
+/// refused whose text can't go on, with the reason; others have it made, and are told it is cut off.
+#[test]
+fn an_edit_whose_text_can_t_go_on_is_refused_and_says_why() {
+    let open = |turned: bool| {
+        let (mut s, id) = new_document("A short first paragraph.");
+        s.apply(id, Edit::InsertBlankPage { at: 1, width: A4[0], height: A4[1] }).unwrap();
+        s.apply(id, Edit::InsertBlankPage { at: 2, width: A4[0], height: A4[1] }).unwrap();
+        if turned {
+            s.apply(id, Edit::RotatePages { pages: vec![1], degrees: 90 }).unwrap();
+        }
+        (s, id)
+    };
+    let edit = |rows: usize, ids: bool| Edit::EditTextBlock {
+        page: 0,
+        block: 0,
+        text: format!("A short first paragraph.{}", "\nA row.".repeat(rows)),
+        style: BlockStyle { push_below: true, ids, ..Default::default() },
+    };
+    let (mut s, id) = open(true);
+    s.keep_text_on(id, Vec::new());
+    s.apply(id, edit(3, true)).unwrap();
+    let before = s.get(id).unwrap().text_blocks(0)[0].text.clone();
+    let said = s.apply(id, edit(80, true)).unwrap_err().to_string();
+    assert!(said.contains("no room left on this page") && said.contains("because the next page is turned"), "{said}");
+    assert!(s.content_job(id, vec![edit(80, true)], true).is_some_and(|job| {
+        let work = job.run();
+        s.finish_content_job(id, work).is_err()
+    }));
+    assert_eq!(s.get(id).unwrap().text_blocks(0)[0].text, before);
+    s.apply(id, edit(80, false)).unwrap();
+
+    // Nobody said that text moves on: as it always was.
+    let (mut s, id) = open(true);
+    s.apply(id, edit(80, true)).unwrap();
+    assert!(s.get(id).unwrap().cut_off().is_some());
+
+    // The next page takes it.
+    let (mut s, id) = open(false);
+    s.keep_text_on(id, Vec::new());
+    s.apply(id, edit(80, true)).unwrap();
+    s.apply(id, Edit::PushToNextPage { page: 0 }).unwrap();
+    assert!(s.get(id).unwrap().text_lines(1).len() > 10);
+}

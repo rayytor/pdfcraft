@@ -57,7 +57,7 @@ pub struct ContentJob {
     blocks: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
     learned: Option<(usize, Arc<Vec<pdfcraft_edit::TextBlock>>)>,
     /// [`Session::keep_text_on`].
-    text_kept_on: Vec<usize>,
+    text_kept_on: Option<Vec<usize>>,
     /// Each edit put together with the formatting changes before it, where it is one.
     reworks: Vec<Option<Rework>>,
 }
@@ -301,7 +301,7 @@ impl ContentJob {
             guard(|| run_edit(next, edit, &mut cx))
                 .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))
         })?;
-        super::editing::text_stays_on(&self.text_kept_on, &edit, &self.base, &next)?;
+        super::editing::text_stays_on(self.text_kept_on.as_deref(), &edit, &self.base, &next)?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
             .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;

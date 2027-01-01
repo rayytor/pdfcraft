@@ -91,8 +91,8 @@ pub struct Document {
     /// return it.
     pub edit_notices: Vec<EditNotice>,
     /// The pages text edits may not push text off, see
-    /// [`Session::keep_text_on`](crate::Session::keep_text_on).
-    pub(crate) text_kept_on: Vec<usize>,
+    /// [`Session::keep_text_on`](crate::Session::keep_text_on); `None` when it was never called.
+    pub(crate) text_kept_on: Option<Vec<usize>>,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent

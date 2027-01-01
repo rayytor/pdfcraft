@@ -73,9 +73,13 @@ impl Session {
     /// refused from now on (Dokuman: a page laid out around its pictures, whose text does not move on
     /// to the next page). There the text shows nowhere, in the saved file either. By default none:
     /// such an edit is made, and says so ([`Document::cut_off`]).
+    ///
+    /// Who calls this moves what overflows the other pages on to the next ([`Edit::PushToNextPage`]):
+    /// from now on an edit that numbers paragraphs ([`BlockStyle::ids`](crate::BlockStyle::ids)) is
+    /// refused there too when its text can't go on, and the refusal says why.
     pub fn keep_text_on(&mut self, id: DocId, pages: Vec<usize>) {
         if let Ok(doc) = self.doc_mut(id) {
-            doc.text_kept_on = pages;
+            doc.text_kept_on = Some(pages);
         }
     }
 

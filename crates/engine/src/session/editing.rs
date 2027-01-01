@@ -194,7 +194,7 @@ impl Session {
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let mut rework = editor.rework(&editor.cos, &edit);
         next = crate::formatting::written(&mut rework, next, &edit, |doc, edit| run_checked_edit(doc, edit, &mut cx))?;
-        text_stays_on(&doc.text_kept_on, &edit, &editor.cos, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
+        text_stays_on(doc.text_kept_on.as_deref(), &edit, &editor.cos, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
@@ -1041,20 +1041,72 @@ fn text_pages(edit: &Edit, pages: &mut std::collections::BTreeSet<usize>) {
     }
 }
 
-/// Refuses `edit`, which took `prev` to `next`, when it pushed text off one of the pages `kept`
-/// ([`Session::keep_text_on`]).
-pub(super) fn text_stays_on(kept: &[usize], edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Result<(), EditError> {
-    if kept.is_empty() {
-        return Ok(());
+/// The pages whose text `edit` writes with paragraph numbers, as a caller that moves text on does.
+fn numbered_pages(edit: &Edit, pages: &mut std::collections::BTreeSet<usize>) {
+    match edit {
+        Edit::EditTextBlock { page, style, .. } if style.ids && style.push_below => {
+            pages.insert(*page);
+        }
+        Edit::Batch { edits, .. } => edits.iter().for_each(|e| numbered_pages(e, pages)),
+        _ => {}
     }
+}
+
+/// Refuses `edit`, which took `prev` to `next`, when it pushed text off one of the pages `kept`
+/// ([`Session::keep_text_on`]), or off another from where it can't go on to the next page.
+pub(super) fn text_stays_on(
+    kept: Option<&[usize]>,
+    edit: &Edit,
+    prev: &pdfcraft_cos::Document,
+    next: &pdfcraft_cos::Document,
+) -> Result<(), EditError> {
+    let Some(kept) = kept else { return Ok(()) };
     let mut pages = std::collections::BTreeSet::new();
     text_pages(edit, &mut pages);
     let cut = |page: usize| guard(|| cut_off(prev, next, page, true)).ok().flatten().is_some();
     if pages.into_iter().any(|page| kept.contains(&page) && cut(page)) {
         return Err(EditError::Invalid("there is no room left on this page: text at the bottom would be cut off".into()));
     }
+    let mut pages = std::collections::BTreeSet::new();
+    numbered_pages(edit, &mut pages);
+    // Text the page has room for under its usual foot moves on too, and may find none there.
+    let overflows = |page: usize| {
+        use pdfcraft_edit::text::{page_lowest, page_overflows_from};
+        guard(|| page_lowest(prev, page).and_then(|lowest| page_overflows_from(next, page, lowest)).ok()).ok().flatten() == Some(true)
+    };
+    for page in pages.into_iter().filter(|page| !kept.contains(page) && (cut(*page) || overflows(*page))) {
+        if let Some(why) = guard(|| cant_go_on(prev, next, page)).ok().flatten() {
+            return Err(EditError::Invalid(format!("there is no room left on this page, and its text can't go on to the next page because {why}")));
+        }
+    }
     Ok(())
 }
+
+/// Why text that overflows `page` in `next` would still be cut off after it moved on, page after page,
+/// as [`Edit::PushToNextPageFrom`] moves it. `None` when it finds its place.
+fn cant_go_on(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize) -> Option<&'static str> {
+    use pdfcraft_edit::text::{Onward, page_lowest, page_overflows_from, push_onward};
+    let mut work = next.clone();
+    let count = pdfcraft_model::pages(&work).len();
+    for p in page..count.min(page.saturating_add(PAGES_TRIED)) {
+        let lowest = page_lowest(prev, p).ok().flatten();
+        // The last page gets a page after it.
+        if p + 1 == count && page_overflows_from(&work, p, lowest).unwrap_or(false) {
+            return None;
+        }
+        let onward = push_onward(&mut work, p, lowest).unwrap_or(Onward::Stays("the page can't be written"));
+        if cut_off(prev, &work, p, true).is_some() {
+            return Some(if let Onward::Stays(why) = onward { why } else { "its foot stands in one piece with what is above it" });
+        }
+        if onward != Onward::Moved {
+            return None;
+        }
+    }
+    None
+}
+
+/// Over so many pages [`cant_go_on`] follows the text: each takes as long as the move itself.
+const PAGES_TRIED: usize = 8;
 
 /// What `edit`, taking `prev` to `next`, wants said: never silent (AGENTS.md §4).
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
