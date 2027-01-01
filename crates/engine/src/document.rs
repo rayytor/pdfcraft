@@ -445,6 +445,12 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text::first_band_start(&e.cos, page).ok().flatten())
     }
 
+    /// Whether text that moved on from `page` is still on the pages after it
+    /// ([`pdfcraft_edit::text::text_is_away`]).
+    pub fn text_is_away(&self, page: usize) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_edit::text::text_is_away(&e.cos, page))
+    }
+
     /// Whether the page ends well above the pages around it, as a chapter's last page does: see
     /// [`pdfcraft_edit::text::page_ends_short`]. `true` too when the page can't be read.
     pub fn page_ends_short(&self, page: usize) -> bool {

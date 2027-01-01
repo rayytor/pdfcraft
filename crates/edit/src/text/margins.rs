@@ -84,17 +84,29 @@ fn gaps(doc: &Document, page: usize) -> Vec<(u64, CameFrom)> {
         .collect()
 }
 
-/// The number of the paragraph the page after `page` opened with before text of `page` moved on to it.
-pub(super) fn opened_with(doc: &Document, page: usize) -> Option<u64> {
-    u64::try_from(private(doc, &pdfcraft_model::page(doc, page)?.dict)?.get(OPENED)?.as_int()?).ok()
+/// What the page after a page opened with before text of that page moved on to it: the paragraph's number,
+/// and how high its box went (above the lower edge of its page).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Opened {
+    pub(super) id: u64,
+    pub(super) top: f64,
 }
 
-/// Keeps `id` as [`opened_with`] of `page`.
-pub(super) fn keep_opened_with(doc: &mut Document, page: usize, id: u64) -> Result<(), EditError> {
-    match i64::try_from(id) {
-        Ok(number) => keep(doc, page, OPENED, Object::Int(number)),
-        Err(_) => Ok(()),
-    }
+/// What the page after `page` opened with before text of `page` moved on to it.
+pub(super) fn opened_with(doc: &Document, page: usize) -> Option<Opened> {
+    let private = private(doc, &pdfcraft_model::page(doc, page)?.dict)?;
+    let [id, top] = private.get(OPENED)?.as_array()?.as_slice() else { return None };
+    Some(Opened { id: u64::try_from(id.as_int()?).ok()?, top: top.as_f64().filter(|t| t.is_finite())? })
+}
+
+/// Keeps `opened` as [`opened_with`] of `page`; `None` once all that moved on is back.
+pub(super) fn keep_opened_with(doc: &mut Document, page: usize, opened: Option<Opened>) -> Result<(), EditError> {
+    let value = match opened.map(|o| (i64::try_from(o.id), o.top)) {
+        Some((Ok(id), top)) => Object::Array(vec![Object::Int(id), Object::Real(top)]),
+        _ if opened_with(doc, page).is_none() => return Ok(()),
+        _ => Object::Null,
+    };
+    keep(doc, page, OPENED, value)
 }
 
 /// Keeps `value` under `key` with `page`. Nothing that is drawn changes.

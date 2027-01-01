@@ -84,3 +84,38 @@ fn what_comes_back_stands_as_far_across_as_it_did() {
     assert!(text::pull_from_next_page_until(&mut doc, 0, &until).unwrap());
     assert!((left(&doc).unwrap() - before).abs() < 0.5, "{:?} {before}", left(&doc));
 }
+
+/// All that had moved on is deleted on the next page: what was under it stands as high as it did, not lower
+/// by the gap that was between the two.
+#[test]
+fn the_next_page_is_as_high_as_it_was_when_what_moved_there_is_deleted() {
+    let first = format!("{} {} {}", line(700.0, "First page."), line(140.0, "The row above."), line(60.0, "One row too many."));
+    let full = |name: &str| format!("{} {} {}", line(700.0, name), line(660.0, "Its second."), line(100.0, "Its foot."));
+    let mut doc = book(&[&first, &full("Second"), &full("Third"), &full("Fourth")]);
+    text::ids::label_page(&mut doc, 0, None).unwrap();
+    let before = rows(&doc, 1);
+    let until = text::first_band_start(&doc, 1).unwrap().unwrap();
+    assert!(text::push_to_next_page_from(&mut doc, 0, Some(95.0)).unwrap());
+    assert!(text::text_is_away(&doc, 0));
+    let moved = text_blocks(&doc, 1).unwrap().iter().position(|b| b.text.starts_with("One row")).unwrap();
+    text::delete_blocks(&mut doc, 1, &[moved]).unwrap();
+    assert!((rows(&doc, 1)[0].1 - before[0].1).abs() > 5.0, "{:?}", rows(&doc, 1));
+    assert!(text::pull_from_next_page_until(&mut doc, 0, &until).unwrap());
+    let now = rows(&doc, 1);
+    assert!(now.len() == before.len() && now.iter().zip(&before).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.5), "{now:?} {before:?}");
+    assert!(!text::text_is_away(&doc, 0));
+}
+
+/// What moved away leaves its clips behind, with nothing in them. One of them by the page number is no rule
+/// that the pages repeat: a shape at its place on the next page is that page's text, and moves on.
+#[test]
+fn an_empty_clip_by_the_page_number_is_nothing_the_pages_repeat() {
+    let shape = "60 52 480 14";
+    let full = |name: &str| format!("{} {}", line(700.0, name), line(100.0, "Its foot."));
+    let first = format!("q {shape} re W n Q {}", full("First"));
+    let second = format!("0.9 g {shape} re f 0 g {} {}", full("Second"), line(56.0, "A row in a shade."));
+    let mut doc = book(&[&first, &second, &full("Third"), &full("Fourth")]);
+    assert!(text::push_to_next_page_from(&mut doc, 1, Some(95.0)).unwrap());
+    assert!(text::page_drawings(&doc, 1).unwrap().is_empty(), "{:?}", text::page_drawings(&doc, 1).unwrap().len());
+    assert_eq!(text::page_drawings(&doc, 2).unwrap().len(), 1);
+}

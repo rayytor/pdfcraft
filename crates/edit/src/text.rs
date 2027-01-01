@@ -78,7 +78,7 @@ pub use margins::{page_margins, set_page_margins};
 mod pull;
 pub use pull::{
     Onward, first_band_start, page_ends_short, page_lowest, page_overflows, page_overflows_from, pull_from_next_page, pull_from_next_page_until,
-    push_onward, push_to_next_page, push_to_next_page_from,
+    push_onward, push_to_next_page, push_to_next_page_from, text_is_away,
 };
 mod push;
 pub(crate) use ids::paragraph_mark;

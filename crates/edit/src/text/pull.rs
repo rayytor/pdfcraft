@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_cos::Document;
 
-use super::margins::{CameFrom, came_from, keep_came_from, keep_opened_with, opened_with};
+use super::margins::{CameFrom, Opened, came_from, keep_came_from, keep_opened_with, opened_with};
 use super::push::{PagePath, furniture_where, move_drawings, page_paths};
 use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines};
 use crate::images::{ImageChange, change_image, translate_images};
@@ -215,10 +215,29 @@ fn upright_box(doc: &Document, page: usize) -> Result<Option<[f64; 4]>, EditErro
     Ok(if turned { None } else { read(b"CropBox").or_else(|| read(b"MediaBox")) })
 }
 
+/// Whether anything is drawn in the clip that `ops` sets at `clip`.
+fn shows_something(ops: &[pdfcraft_content::Op], clip: usize) -> bool {
+    let mut depth = 0usize;
+    for op in ops.iter().skip(clip + 1) {
+        match op.op.as_slice() {
+            b"q" => depth += 1,
+            b"Q" if depth == 0 => return false,
+            b"Q" => depth -= 1,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"sh" | b"Do" | b"BI" | b"EI" | b"Tj" | b"TJ" | b"'" | b"\"" => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Gives those of `paths` that are `large` fills in a smaller clip the box that shows of them: browsers
-/// draw the ground of a box, and a rule, as a fill as large as the page in a clip of its size.
-fn clipped_fills(ops: &[pdfcraft_content::Op], paths: &mut [PagePath], large: impl Fn([f64; 4]) -> bool) {
-    let mut at = paths.iter_mut().peekable();
+/// draw the ground of a box, and a rule, as a fill as large as the page in a clip of its size. Gives the
+/// paths nothing shows of: a table cut off where the page's text ends goes on under it, out of the clip.
+fn clipped_fills(ops: &[pdfcraft_content::Op], paths: &mut [PagePath], large: impl Fn([f64; 4]) -> bool) -> BTreeSet<usize> {
+    let mut hidden = BTreeSet::new();
+    let mut at = paths.iter_mut().enumerate().peekable();
     let (mut clip, mut saved) = ([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY], Vec::new());
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
@@ -226,16 +245,22 @@ fn clipped_fills(ops: &[pdfcraft_content::Op], paths: &mut [PagePath], large: im
             b"Q" => clip = saved.pop().unwrap_or(clip),
             _ => {}
         }
-        let Some(path) = at.next_if(|p| p.paint == i) else { continue };
+        let Some((place, path)) = at.next_if(|(_, p)| p.paint == i) else { continue };
         let r = path.rect;
         let shown = [r[0].max(clip[0]), r[1].max(clip[1]), r[2].min(clip[2]), r[3].min(clip[3])];
         if path.clips {
             clip = shown;
         }
+        // A stroked rule may lie a little way out and show by half its width.
+        let edge = if matches!(op.op.as_slice(), b"f" | b"F" | b"f*") { 0.0 } else { 1.0 };
+        if path.painted && (shown[2] < shown[0] - edge || shown[3] < shown[1] - edge) {
+            hidden.insert(place);
+        }
         if path.painted && !path.clips && large(r) && !large(shown) && shown[2] > shown[0] && shown[3] > shown[1] {
             path.rect = shown;
         }
     }
+    hidden
 }
 
 fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError> {
@@ -284,7 +309,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    clipped_fills(&ops, &mut paths, large);
+    let hidden = clipped_fills(&ops, &mut paths, large);
     let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     // How far under the page's lower edge its body goes: what lies less than a page's height
     // under it, and what lies less than that under such things in turn. A paste of more than a
@@ -341,7 +366,15 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
                 let read = || {
                     let added: BTreeSet<_> = crate::added_on(doc, p).into_iter().map(|a| a.obj).collect();
                     let images = crate::images::selectable_images(doc, p, &added).unwrap_or_default();
-                    let shapes = page_paths(doc, p).unwrap_or_default().into_iter().map(|path| path.rect);
+                    // Not what lies out of sight under that page's text, nor the clip of what moved away.
+                    let mut paths = page_paths(doc, p).unwrap_or_default();
+                    let ops = page_dict(doc, p).and_then(|p| content_streams(doc, &p.dict)).map(|s| joined(&s).parse().ops).unwrap_or_default();
+                    let hidden = clipped_fills(&ops, &mut paths, large);
+                    let shapes = paths
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, path)| !hidden.contains(i) && (path.painted || shows_something(&ops, path.paint)))
+                        .map(|(_, path)| path.rect);
                     shapes.chain(images.into_iter().filter_map(|(_, image)| image.visible_rect)).collect()
                 };
                 out.extend(super::neighbour_shapes(doc, p, read).unwrap_or_default());
@@ -369,7 +402,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     let mut clips = Vec::new();
     for (i, p) in paths.iter().enumerate() {
         // An underline goes with its text.
-        if p.rule || !p.ops.iter().all(own) || !own(&p.paint) {
+        if p.rule || hidden.contains(&i) || !p.ops.iter().all(own) || !own(&p.paint) {
             continue;
         }
         if !p.painted {
@@ -727,10 +760,21 @@ fn ends_around(doc: &Document, page: usize, media: [f64; 4], skip: &[usize]) -> 
     Ok(ends)
 }
 
+/// Whether text that moved on from `page` is still on the pages after it: until this says no, a pull
+/// to `page` ([`pull_from_next_page_until`]) may bring more of it back, also after one to the page after it did.
+pub fn text_is_away(doc: &Document, page: usize) -> bool {
+    opened_with(doc, page).is_some()
+}
+
 /// Whether `page` ends well above the pages around it, as the last page of a chapter does (or
 /// has nothing on it). What comes after such a page starts on a page of its own: when the page
 /// gives its first things to the page before it, it is not filled up again from the page after.
+///
+/// A page that text moved on from does not end on purpose: the rest of it is on the pages after it.
 pub fn page_ends_short(doc: &Document, page: usize) -> Result<bool, EditError> {
+    if text_is_away(doc, page) {
+        return Ok(false);
+    }
     let Some(media) = upright_box(doc, page)? else {
         return Ok(true);
     };
@@ -1102,12 +1146,37 @@ fn remember(doc: &mut Document, page: usize, there: &Body, first: Option<u64>, f
         keep_came_from(doc, page, id, from)?;
     }
     // As long as that one is on the next page, what moves on later goes above it too.
-    let still = opened_with(doc, page).is_some_and(|id| there.blocks.iter().any(|b| b.id == Some(id)));
-    let opening = bands(&there.things).first().and_then(|(members, ..)| opening_paragraph(there, members)).and_then(|p| there.blocks.get(p)?.id);
-    match opening.filter(|_| !still) {
-        Some(id) => keep_opened_with(doc, page, id),
+    if opened_with(doc, page).is_some_and(|o| there.blocks.iter().any(|b| b.id == Some(o.id))) {
+        return Ok(());
+    }
+    let opening = bands(&there.things).first().and_then(|(members, ..)| opening_paragraph(there, members)).and_then(|p| there.blocks.get(p));
+    match opening.and_then(|b| Some(Opened { id: b.id?, top: b.rect[3] - there.media[1] })) {
+        Some(opened) => keep_opened_with(doc, page, Some(opened)),
         None => Ok(()),
     }
+}
+
+/// How far up the content of a page (read as `body`) must go for the paragraph `opened` to be as high as it
+/// was before text moved on to that page.
+fn rise_to(body: &Body, opened: Opened) -> Option<f64> {
+    body.blocks.iter().find(|b| b.id == Some(opened.id)).map(|b| opened.top - (b.rect[3] - body.media[1]))
+}
+
+/// Whether the first band of `body` has the paragraph numbered `id` in it.
+fn opens_with(body: &Body, id: u64) -> bool {
+    let of = |i: &usize| if let Some((Thing::Paragraph(p), _)) = body.things.get(*i) { body.blocks.get(*p)?.id } else { None };
+    bands(&body.things).first().is_some_and(|(members, ..)| members.iter().any(|i| of(i) == Some(id)))
+}
+
+/// Moves all between the header and the footer of `page` up by `rise`.
+fn raise(doc: &mut Document, page: usize, body: &Body, rise: f64) -> Result<(), EditError> {
+    let Some(lowest) = body.lowest() else { return Ok(()) };
+    let top = body.things.iter().map(|(_, r)| r[3]).fold(f64::NEG_INFINITY, f64::max);
+    let things: Vec<Thing> = body.things.iter().map(|(t, _)| *t).collect();
+    // The clips that lie among it go along.
+    let among = |i: &usize| body.paths.get(*i).is_some_and(|p| p.rect[3] <= top + 0.5 && p.rect[1] >= lowest - 0.5);
+    let clips: Vec<usize> = body.clips.iter().copied().filter(among).collect();
+    translate(doc, page, body, &things, &clips, [0.0, rise])
 }
 
 /// The paragraph of `band` (the first of `body`) that says what the page begins with.
@@ -1128,30 +1197,45 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: 
     }
     let here = body(doc, page, media)?;
     let there = body(doc, next, next_media)?;
-    if here.in_columns() || there.in_columns() {
+    // What moved on from here is known, and is above what was there before, on a page of columns too.
+    let known = until.is_some() && opened_with(doc, page).is_some();
+    if (here.in_columns() || there.in_columns()) && !known {
         return Ok(false);
     }
     let rows = bands(&there.things);
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
     };
+    // What moved on may open as the page did (the head of a table that goes on over pages).
+    let opened = opened_with(doc, page).filter(|_| until.is_some());
     // The bands above the paragraph the pull stops at, when there is one on the next page.
     let allowed = until.and_then(|until| {
         let until: String = until.chars().take(UNTIL_LEN).collect();
         let band_of = |which: &dyn Fn(&TextBlock) -> bool| {
             rows.iter().position(|(members, ..)| {
                 members.iter().any(|i| match there.things.get(*i).map(|t| t.0) {
-                    Some(Thing::Paragraph(p)) => there.blocks.get(p).is_some_and(|b| b.editor_text.trim_start().starts_with(&until) && which(b)),
+                    Some(Thing::Paragraph(p)) => there.blocks.get(p).is_some_and(which),
                     _ => false,
                 })
             })
         };
-        // What moved on may open as the page did (the head of a table that goes on over pages).
-        let opened = opened_with(doc, page);
-        band_of(&|b| b.id.is_some() && b.id == opened).or_else(|| band_of(&|_| true))
+        // Its number says which it is, and when it is not there it moved on in turn: all there is came from here.
+        match opened {
+            Some(opened) => band_of(&|b| b.id == Some(opened.id)),
+            None => band_of(&|b| b.editor_text.trim_start().starts_with(&until)),
+        }
     });
     if allowed == Some(0) {
-        return Ok(false);
+        // All that had moved on is gone (it was deleted there): what was under it goes up to where it was.
+        let Some((opened, rise)) = opened.and_then(|o| Some((o, rise_to(&there, o)?))) else { return Ok(false) };
+        if rise.abs() < 0.01 || !opens_with(&there, opened.id) {
+            return Ok(false);
+        }
+        let mut work = doc.clone();
+        raise(&mut work, next, &there, rise)?;
+        keep_opened_with(&mut work, page, None)?;
+        *doc = work;
+        return Ok(true);
     }
     let [least, most] = gap_range(doc, page);
     let goes_on = match bands(&here.things).last().filter(|_| fixed.is_none()) {
@@ -1259,15 +1343,15 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: 
         None => rows.get(count).map(|(_, top, _)| *top),
     };
     if let Some(top) = &new_top {
-        let rise = first_top - top;
         let after = body(&work, next, next_media)?;
-        let lowest = after.lowest().unwrap_or(next_media[1]);
-        // What is left, as the page numbers it now, and the clips that lie among it.
-        let things: Vec<Thing> = after.things.iter().map(|(t, _)| *t).collect();
-        let clips: Vec<usize> =
-            after.clips.iter().copied().filter(|i| after.paths[*i].rect[3] <= *top + 0.5 && after.paths[*i].rect[1] >= lowest - 0.5).collect();
-        if rise > 0.01 && !things.is_empty() {
-            translate(&mut work, next, &after, &things, &clips, [0.0, rise])?;
+        // With all that had moved on gone, what was there before is as high as it was.
+        let all = opened.filter(|o| split.is_none() && allowed == Some(count) && opens_with(&after, o.id));
+        let rise = all.and_then(|o| rise_to(&after, o)).unwrap_or(first_top - top);
+        if rise.abs() > 0.01 {
+            raise(&mut work, next, &after, rise)?;
+        }
+        if all.is_some() {
+            keep_opened_with(&mut work, page, None)?;
         }
     }
     *doc = work;

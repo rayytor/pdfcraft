@@ -319,7 +319,11 @@ fn pull_back(session: &mut Session, id: DocId, page: usize, openings: &Openings)
         };
         let pulled = session.apply(id, edit).is_ok();
         steps += usize::from(pulled);
-        if (pulled && !short) || openings.contains_key(&(p + 1)) {
+        // With AGAIN a page whose text went on over two pages is asked again once the first of them has
+        // the rest (Dokuman does not do so yet).
+        if std::env::var_os("AGAIN").is_some() && pulled && p > page && session.get(id)?.text_is_away(p - 1) {
+            due = Some(p - 1);
+        } else if (pulled && !short) || openings.contains_key(&(p + 1)) {
             due = Some(p + 1);
         }
     }
