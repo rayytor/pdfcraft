@@ -53,7 +53,9 @@ fn main() {
         for page in (0..pages).filter(|p| only.is_none_or(|o| o == p + 1)) {
             let before: Vec<String> = session.get(id).map(|d| d.text_blocks(page).iter().map(|b| b.text.clone()).collect()).unwrap_or_default();
             let wordy: Vec<usize> = before.iter().enumerate().filter(|(_, t)| t.split_whitespace().count() >= 6).map(|(i, _)| i).collect();
-            let step = wordy.len().div_ceil(4).max(1);
+            // `ALL=1` tries every paragraph: which four are tried goes by the reading order, so two versions
+            // that read a page in another order are compared only this way.
+            let step = if std::env::var_os("ALL").is_some() { 1 } else { wordy.len().div_ceil(4).max(1) };
             for &block in wordy.iter().step_by(step) {
                 let Some(reflow) = session.get(id).and_then(|d| d.text_blocks(page).get(block).map(|b| b.reflow_text.clone())) else { continue };
                 let middle = reflow.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| i).nth(reflow.matches(' ').count() / 2);
@@ -61,6 +63,9 @@ fn main() {
                     (format!("{reflow}{ADDED}"), false),
                     (middle.map_or_else(|| reflow.clone(), |at| format!("{}\n{}", &reflow[..at], &reflow[at + 1..])), true),
                 ];
+                if std::env::var_os("ALL").is_some() {
+                    println!("tried: {name} page {} paragraph {}: {:?}", page + 1, block + 1, before[block]);
+                }
                 for (draft, paragraphs) in drafts {
                     trials += 1;
                     let style = BlockStyle { push_below: true, paragraphs, list_item: paragraphs, ids, ..Default::default() };

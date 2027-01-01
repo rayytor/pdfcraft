@@ -63,7 +63,7 @@ fn run() -> Result<(), String> {
             for (i, b) in blocks.iter().enumerate() {
                 let start: String = b.reflow_text.chars().take(70).collect();
                 println!(
-                    "{:3} [{:7.1} {:7.1} {:7.1} {:7.1}] {} {:.2}pt rows={} | {}",
+                    "{:3} [{:7.1} {:7.1} {:7.1} {:7.1}] {} {:.2}pt rows={}{} | {}",
                     i + 1,
                     b.rect[0],
                     b.rect[1],
@@ -72,6 +72,8 @@ fn run() -> Result<(), String> {
                     b.base_font,
                     b.size,
                     b.rows.len(),
+                    // The count in its number (`ids`), where the page has them.
+                    b.id.map(|id| format!(" id={}", id & 0x7ffff)).unwrap_or_default(),
                     start.replace('\n', "⏎")
                 );
             }
