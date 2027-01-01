@@ -511,6 +511,18 @@ pub(super) fn move_below(
         let drawn = Page { ops: &ops, ctms: &ctms, paths: &paths, crop, own: &own };
         Candidates::find(&drawn, text, row, cut, &fixed_boxes)
     });
+    // Shorter, the lines beside it drawn one by one end where the rule under it goes.
+    let uprights = match (shape.text, change) {
+        (Some(text), Move::Up(_)) => {
+            let drawn = Page { ops: &ops, ctms: &ctms, paths: &paths, crop, own: &own };
+            super::boxes::uprights(&drawn, text, row, cut, &fixed_boxes)
+        }
+        _ => Vec::new(),
+    };
+    for u in &uprights {
+        // A line is no box that holds the text beside it, however wide the fill is that its clip shows.
+        all.iter_mut().filter(|(t, ..)| *t == Thing::Path(u.path)).for_each(|(_, r, _)| *r = u.rect);
+    }
     let drawings = || all.iter().filter(|(t, _, shown)| *shown && !matches!(t, Thing::Paragraph(_))).map(|(t, r, _)| Other { thing: *t, rect: *r });
     if let Some(boxes) = &mut boxes {
         boxes.leave_figures(&drawings().collect::<Vec<_>>());
@@ -599,7 +611,8 @@ pub(super) fn move_below(
                     return false;
                 };
                 let risen = [r[0], r[1] - s, r[2], r[3] - s];
-                all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && hits(risen, *at) && !hits(*r, *at))
+                let line = |o: &Thing| uprights.iter().any(|u| *o == Thing::Path(u.path));
+                all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && !line(o) && hits(risen, *at) && !hits(*r, *at))
             });
             if blocked {
                 return None;
@@ -649,6 +662,14 @@ pub(super) fn move_below(
             None => None,
         },
         _ => None,
+    };
+    let lows = match change {
+        Move::Up(lost) => {
+            let rule = |t: &Thing| if let Thing::Path(i) = t { paths.get(*i).filter(|p| p.painted).map(|p| p.rect) } else { None };
+            let moving: Vec<([f64; 4], f64)> = shifts.iter().filter_map(|(t, s)| Some((rule(t)?, *s))).collect();
+            super::boxes::follow_up(&uprights, &moving, lost)
+        }
+        _ => lows,
     };
     let bends = Bends { cut, paths: lows, text };
 

@@ -75,7 +75,7 @@ fn a_stroked_frame_grows_with_its_text() {
 }
 
 /// Four lines are four shapes: all meet again when the paragraph has grown. When it loses rows the
-/// rule under it goes up as every rule under a paragraph does, and the sides stay.
+/// rule under it goes up as every rule under a paragraph does, and the sides end at it again.
 #[test]
 fn a_frame_of_four_lines_grows_with_its_text() {
     let mut doc = text_page(&format!("60 690 m 540 690 l S 540 690 m 540 720 l S 540 720 m 60 720 l S 60 720 m 60 690 l S {TEXT}"));
@@ -83,10 +83,24 @@ fn a_frame_of_four_lines_grows_with_its_text() {
     type_over(&mut doc, SHORT, LONGER);
     let low = 690.0 - (under[1] - rect(&doc, "Under the box")[1]);
     assert!(low < 680.0, "{low}");
-    let frame = |rule: f64| [[60.0, rule, 540.0, rule], [540.0, low, 540.0, 720.0], [60.0, 720.0, 540.0, 720.0], [60.0, low, 60.0, 720.0]];
+    let frame = |low: f64| [[60.0, low, 540.0, low], [540.0, low, 540.0, 720.0], [60.0, 720.0, 540.0, 720.0], [60.0, low, 60.0, 720.0]];
     assert!(same(&painted(&doc), &frame(low)), "{:?}", painted(&doc));
     type_over(&mut doc, LONGER, SHORT);
     assert!(same(&painted(&doc), &frame(690.0)), "{:?}", painted(&doc));
+}
+
+/// The bar beside a quotation, as browsers draw it: a wide fill that a clip leaves a line of. It is as high
+/// as the quotation, and what lies under that comes back up.
+#[test]
+fn a_bar_beside_a_quotation_ends_with_it() {
+    let mut doc = text_page(&format!("q 60 696 1 20 re W n 0.8 g 60 696 480 20 re f Q 0 g {TEXT}"));
+    let under = rect(&doc, "Under the box");
+    type_over(&mut doc, SHORT, LONGER);
+    let down = under[1] - rect(&doc, "Under the box")[1];
+    assert!(down > 10.0 && same(&clips(&doc), &[[60.0, 696.0 - down, 61.0, 716.0]]), "{:?}", clips(&doc));
+    type_over(&mut doc, LONGER, SHORT);
+    assert!(same(&clips(&doc), &[[60.0, 696.0, 61.0, 716.0]]), "{:?}", clips(&doc));
+    assert!((rect(&doc, "Under the box")[1] - under[1]).abs() < 0.5);
 }
 
 /// The same under a transformation that turns the page upside down, as many programs write it.

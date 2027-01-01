@@ -3,7 +3,8 @@
 //! a stroked frame, four lines, the rules of a table's cell, a clip that gives a page-wide fill its
 //! shape) is *bent*: its points under the paragraph go down with what lies there, and its points
 //! above stay. Only the straight lines between the two get longer. A paragraph that loses rows leaves
-//! the box at the size it has.
+//! a panel or a frame drawn in one piece at the size it has; lines drawn one by one follow it back up
+//! ([`uprights`]), as the rule under it does.
 //!
 //! What may be bent: a path of the page's own content made of straight lines only, of which every
 //! line that runs past the paragraph's bottom is upright. It must be
@@ -302,6 +303,41 @@ impl Candidates {
             !staying.iter().any(|o| !bent(o) && (covered(&o.rect) || behind(&o.rect) || outer(&o.rect))) && !fixed.iter().any(covered)
         })
     }
+}
+
+/// An upright line beside a paragraph, or what shows as one: a wide fill in a clip as narrow as a line
+/// (the bar browsers draw beside a quotation).
+pub(super) struct Upright {
+    pub(super) path: usize,
+    /// What shows of it.
+    pub(super) rect: [f64; 4],
+    /// Whether it stands beside this paragraph alone, from its first row to its last.
+    own: bool,
+}
+
+/// The upright lines of `page` that run past the lower end of a paragraph that loses rows. The
+/// paragraph's text was in `text`; the rest is as in [`Candidates::find`].
+pub(super) fn uprights(page: &Page, text: [f64; 4], row: f64, cut: f64, fixed: &[[f64; 4]]) -> Vec<Upright> {
+    let (shows, _) = visible(page);
+    let of = |s: Shape| {
+        let rect = shows[s.path];
+        let beside = rect[2] <= text[0] + row * 0.25 && text[0] - rect[2] <= row * 4.0;
+        let own = beside && rect[3] <= text[3] + row && rect[1] >= text[1] - row * 1.5;
+        (rect[2] - rect[0] <= THIN).then_some(Upright { path: s.path, rect, own })
+    };
+    Candidates::find(page, text, row, cut, fixed).shapes.into_iter().filter_map(of).collect()
+}
+
+/// How far down (up, when negative) the lower end of each of `lines` goes, once the rules `moving` (what
+/// shows of each, with how far it goes) have moved and the paragraph has lost `lost` of its height: an end
+/// on a rule stays on it, and a bar beside the paragraph alone ends with it.
+pub(super) fn follow_up(lines: &[Upright], moving: &[([f64; 4], f64)], lost: f64) -> BTreeMap<usize, f64> {
+    let of = |u: &Upright| {
+        let end = [u.rect[0], u.rect[1], u.rect[2], u.rect[1]];
+        let rule = moving.iter().find(|(r, _)| r[3] - r[1] <= THIN && meet(*r, end)).map(|(_, down)| *down);
+        rule.or_else(|| u.own.then_some(-lost)).map(|down| (u.path, down))
+    };
+    lines.iter().filter_map(of).collect()
 }
 
 /// The part of path `p` at or under `cut` as a box, and where across the page the upright lines
