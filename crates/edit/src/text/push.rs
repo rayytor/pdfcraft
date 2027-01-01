@@ -488,7 +488,7 @@ pub(super) fn move_below(
     // clip path, and moving it alone cut the picture.
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     for (i, p) in paths.iter().enumerate() {
         if !p.rule && !beside(p.rect) && p.ops.iter().all(own) {
@@ -739,7 +739,7 @@ pub(super) fn furniture_where(doc: &Document, page: usize, blocks: &[super::Text
         };
         mine.trim().chars().count() <= 40 && squeezed(theirs) == squeezed(mine) && counts_up(numbers(theirs), numbers(mine))
     };
-    let others: Vec<(usize, Vec<super::TextLine>)> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
+    let others: Vec<(usize, std::rc::Rc<Vec<super::TextLine>>)> = [page.checked_sub(2), page.checked_sub(1), Some(page + 1), Some(page + 2)]
         .into_iter()
         .flatten()
         .filter_map(|p| Some((p, super::neighbour_lines(doc, p).ok()?)))
@@ -982,6 +982,7 @@ fn band_shifts(things: &mut [(Thing, [f64; 4])], bottom: f64, grown: f64, max_ga
 }
 
 /// A drawn path: the operators that build it, and its box in user space.
+#[derive(Clone)]
 pub(super) struct PagePath {
     pub(super) ops: Vec<usize>,
     pub(super) rect: [f64; 4],
@@ -1008,12 +1009,20 @@ pub(crate) fn drawn_boxes(doc: &Document, page: usize) -> Vec<[f64; 4]> {
 /// The paths a page's own content draws or clips with (not those inside forms), each with the
 /// operators that build it, as indexes among the page's streams parsed joined.
 pub(super) fn page_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
+    super::held::page_value(doc, page, &PATHS, || read_paths(doc, page))
+}
+
+thread_local! {
+    static PATHS: super::held::Store<Vec<PagePath>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn read_paths(doc: &Document, page: usize) -> Result<Vec<PagePath>, EditError> {
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     if streams.iter().any(|s| s.read != Read::Whole) {
         return Err(EditError::Invalid("the page's content could not be completely read, so the text below the edit can't be moved".into()));
     }
-    let ops = joined(&streams).parse().ops;
+    let ops = super::held::ops(&joined(&streams));
     let mut out = Vec::new();
     let mut ctm = Matrix::IDENTITY;
     let mut saved = Vec::new();
@@ -1122,7 +1131,7 @@ fn translate_paths(
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     // The current transformation at each operator, to turn a move down the page into its own space.
     let ctms = transformations(&ops);
     let mut patches: HashMap<usize, Vec<Op>> = HashMap::new();
@@ -1276,7 +1285,7 @@ pub struct PageDrawing {
 fn own_drawings(doc: &Document, page: usize, paths: &[PagePath]) -> Result<Vec<usize>, EditError> {
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     Ok(paths.iter().enumerate().filter(|(_, p)| p.painted && p.ops.iter().all(own) && own(&p.paint)).map(|(i, _)| i).collect())
 }
@@ -1312,7 +1321,7 @@ pub(super) fn delete_paths(doc: &mut Document, page: usize, paths: &[PagePath], 
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let data = splice(&pieces, &ops, |i| match paints.get(&i) {
         Some(true) => (vec![Op::new("n", Vec::new())], false),
         Some(false) => (Vec::new(), false),
@@ -1337,7 +1346,7 @@ pub fn delete_drawing(doc: &mut Document, page: usize, index: usize) -> Result<(
     let p = page_dict(&work, page)?;
     let streams = content_streams(&work, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let data = splice(&pieces, &ops, |i| {
         if i == path.paint {
             (if path.clips { vec![Op::new("n", Vec::new())] } else { Vec::new() }, false)

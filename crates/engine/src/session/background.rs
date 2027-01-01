@@ -91,6 +91,7 @@ struct EditWorked {
     bytes: Arc<Vec<u8>>,
     notices: Vec<EditNotice>,
     rework: Option<Rework>,
+    followed: Vec<super::editing::Followed>,
 }
 
 /// What [`Session::finish_content_job`] did.
@@ -201,7 +202,8 @@ impl Session {
                 return Ok(JobDone::TakenBack);
             }
             Worked::Edit(worked) => {
-                let EditWorked { index, label, edit, next, bytes, notices, rework } = *worked;
+                let EditWorked { index, label, edit, next, bytes, notices, rework, followed } = *worked;
+                editor.followed = followed;
                 (index, label, edit, next, bytes, notices, rework)
             }
         };
@@ -301,11 +303,11 @@ impl ContentJob {
             guard(|| run_edit(next, edit, &mut cx))
                 .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))
         })?;
-        super::editing::text_stays_on(self.text_kept_on.as_deref(), &edit, &self.base, &next)?;
+        let followed = super::editing::text_stays_on(self.text_kept_on.as_deref(), &edit, &self.base, &next)?;
         let notices = std::mem::take(&mut cx.font_substitutes).into_iter().map(EditNotice::FontSubstitute).collect();
         let bytes = guard(|| content_bytes(&next, self.password.as_deref(), self.pages.len(), self.spare.take()))
             .unwrap_or_else(|m| Err(EditError::Reopen(m)))?;
-        Ok(EditWorked { index, label: edit.label(), edit, next, bytes, notices, rework })
+        Ok(EditWorked { index, label: edit.label(), edit, next, bytes, notices, rework, followed })
     }
 
     /// As `prepare_ocr_text_edit` on the base: a rewrite of invisible OCR text also covers the

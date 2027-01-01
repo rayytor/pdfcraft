@@ -305,6 +305,14 @@ impl ImageState {
 /// The images and Form artwork page `page` (0-based) draws, in drawing order.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    crate::text::held::page_value(doc, page, &IMAGES, || read_images(doc, page))
+}
+
+thread_local! {
+    static IMAGES: crate::text::held::Store<Vec<PageImage>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn read_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
     let p = page_of(doc, page)?;
     let xo = xobjects(doc, &p.dict);
     let mut out = Vec::new();
@@ -312,7 +320,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
     let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let pieces = joined(&content_streams(doc, &p.dict)?);
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-    for (i, op) in pieces.parse().ops.iter().enumerate() {
+    for (i, op) in crate::text::held::ops(&pieces).iter().enumerate() {
         state.apply(op)?;
         state.set_opacity(doc, &resources, op);
         let ctm = state.placement.matrix;
@@ -472,7 +480,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
+    walk(doc, &crate::text::held::ops(&pieces), &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
     Ok(out)
 }
 
@@ -1251,7 +1259,7 @@ fn build_relocated_unit_ops(
 /// Change the stacking order of `img`, drawn on page `p` by its content streams `all`.
 fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStream], img: &PageImage, order: ArrangeOrder) -> Result<(), EditError> {
     let pieces = joined(all);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = img.op;
     let target_op = ops.get(target).filter(|op| op.is("Do")).ok_or_else(|| EditError::Invalid("the image operation could not be located".into()))?;
 
@@ -1668,7 +1676,7 @@ fn app_crop_ranges(ops: &[Op], start: usize, target: usize) -> Vec<std::ops::Ran
 /// Remove only crops written by PdfCraft, preserving the document author's clipping paths.
 fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStream], img: &PageImage) -> Result<(), EditError> {
     let pieces = joined(all);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = img.op;
     let crops = |hidden| -> Result<Vec<std::ops::Range<usize>>, EditError> {
         let scope = image_scopes(&ops, target, "cropped", hidden)?;
@@ -1697,7 +1705,7 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
     let p = page_of(doc, page)?;
     let all = content_streams(doc, &p.dict)?;
     let pieces = joined(&all);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     if !ops.get(img.op).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation is missing".into()));
     }
@@ -1800,7 +1808,7 @@ fn transform_image(
         return Err(EditError::Invalid("the image transform must be finite and no larger than 1e12".into()));
     }
     let pieces = joined(streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = image.op;
     if !ops.get(target).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation could not be located".into()));
@@ -1878,7 +1886,7 @@ fn crop_image_impl(
     }
 
     let pieces = joined(streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = image.op;
     if !ops.get(target).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation could not be located".into()));
@@ -2006,7 +2014,7 @@ fn set_image_opacity_impl(
         return Err(EditError::Invalid("image opacity must be a finite number between 0 and 1".into()));
     }
     let pieces = joined(streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = image.op;
     if !ops.get(target).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation is missing".into()));
@@ -2068,7 +2076,7 @@ fn clip_shape_impl(
     };
 
     let pieces = joined(streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let target = image.op;
     if !ops.get(target).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation could not be located".into()));
@@ -2276,7 +2284,7 @@ pub(crate) fn clips_moving_with(doc: &Document, page: usize, indexes: &[usize]) 
     let p = page_of(doc, page)?;
     let all = content_streams(doc, &p.dict)?;
     let pieces = joined(&all);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let hidden = crate::text::first_op_after_damage(&all, &pieces, &ops);
     let states = p.dict.get(b"Resources").and_then(|r| doc.dict(r)).and_then(|r| r.get(b"ExtGState").and_then(|g| doc.dict(g))).unwrap_or_default();
     for image in indexes.iter().filter_map(|i| images.get(*i)) {
@@ -2313,7 +2321,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         plans.insert(image.op, (movement, placement, offset));
     }
     let pieces = joined(&all);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let hidden = crate::text::first_op_after_damage(&all, &pieces, &ops);
     let mut inside_text = false;
     for (index, op) in ops.iter().enumerate() {

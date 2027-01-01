@@ -15,6 +15,8 @@ mod flow_back_tests;
 mod flow_tests;
 #[path = "headings_tests.rs"]
 mod headings;
+#[path = "held_tests.rs"]
+mod held_tests;
 #[path = "highlight_tests.rs"]
 mod highlights;
 #[path = "installed_fonts_tests.rs"]

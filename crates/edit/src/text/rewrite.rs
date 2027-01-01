@@ -190,7 +190,7 @@ pub(super) fn shown_places(doc: &Document, page: usize, blocks: &[usize]) -> Res
 
 /// The indexes of the operators of `page` that show text, in order.
 fn showing_ops(doc: &Document, page: usize) -> Result<Vec<usize>, EditError> {
-    let ops = joined(&content_streams(doc, &page_dict(doc, page)?.dict)?).parse().ops;
+    let ops = super::held::ops(&joined(&content_streams(doc, &page_dict(doc, page)?.dict)?));
     Ok(ops.iter().enumerate().filter(|(_, o)| ["Tj", "TJ", "'", "\""].iter().any(|k| o.is(k))).map(|(i, _)| i).collect())
 }
 
@@ -228,7 +228,7 @@ fn drop_ops(
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let mut advances = dropped_advances(doc, &ops, &res, &dropped);
     let new_data = splice(&pieces, &ops, |i| {
         let keep = !dropped.contains(&i);
@@ -258,7 +258,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
     let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
@@ -444,7 +444,7 @@ pub(crate) fn set_blank_rows(
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let old = blank_marker_ops(&ops, &std::iter::once(last).collect());
     let after = last.saturating_add(1);
     // The last empty row hangs when asked to, or when it did and nothing says otherwise.
@@ -2256,7 +2256,7 @@ pub(crate) fn rewrite_block_from(
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     // The empty rows a rewrite wrote after the paragraph go with it: the new text says which stay.
     let markers = blank_marker_ops(&ops, &dropped);
     dropped.extend(markers);
@@ -2723,7 +2723,7 @@ pub(super) fn clips_of_text(
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let hidden = first_op_after_damage(&streams, &pieces, &ops);
     let scopes = own_clip_scopes(&ops, moves, hidden);
     // The rectangle is the first operator after the scope's `q` and its transformations.
@@ -2850,7 +2850,7 @@ pub(crate) fn translate_shows(
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let fonts = res.get(b"Font").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let shown = interpret(doc, &ops, &res, &mut HashMap::new(), &mut Carry::new(), None, None)?;
     let mut patches = HashMap::new();
     // Keep full precision: a tiny rounded text-space change can be magnified by a CTM,

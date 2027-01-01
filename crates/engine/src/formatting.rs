@@ -145,11 +145,7 @@ pub(crate) fn written(
         let before = moves_text(edit).then(|| doc.clone());
         write(doc, edit)?;
         if let Some(before) = before {
-            // A page whose text can't be read keeps its links where they are.
-            let mut linked = doc.clone();
-            if let Ok(Ok(true)) = guard(|| pdfcraft_edit::text::links_follow_text(&before, &mut linked)) {
-                *doc = linked;
-            }
+            take_links_along(&before, doc);
         }
         Ok(())
     };
@@ -162,6 +158,15 @@ pub(crate) fn written(
         rework.begin_anew(base, edit);
     }
     Ok(next)
+}
+
+/// Moves the links of `doc`, which was `before`, along with its text. A page whose text can't be read keeps
+/// its links where they are.
+pub(crate) fn take_links_along(before: &Document, doc: &mut Document) {
+    let mut linked = doc.clone();
+    if let Ok(Ok(true)) = guard(|| pdfcraft_edit::text::links_follow_text(before, &mut linked)) {
+        *doc = linked;
+    }
 }
 
 /// Whether `edit` sets text of a page anew or moves it, so that the links over it go along.

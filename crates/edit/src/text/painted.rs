@@ -39,7 +39,7 @@ pub(crate) struct Painted {
 /// A page's content and what it paints, in painting order.
 pub(crate) struct PagePaint {
     pub streams: Vec<ContentStream>,
-    pub ops: Vec<Op>,
+    pub ops: std::rc::Rc<Vec<Op>>,
     pub painted: Vec<Painted>,
     /// What paints outside the page or the clip in force, where it can't be seen: the operators,
     /// as in [`Painted`], and their boxes.
@@ -305,7 +305,7 @@ pub(crate) fn page_paint(doc: &Document, page: usize) -> Result<PagePaint, EditE
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let whole = streams.iter().all(|s| s.read == Read::Whole);
-    let ops = joined(&streams).parse().ops;
+    let ops = super::held::ops(&joined(&streams));
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let crop = p.crop(doc);
     let mut walk = Walk {

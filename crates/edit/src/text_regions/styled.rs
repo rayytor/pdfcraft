@@ -4415,7 +4415,7 @@ pub(crate) fn rewrite_styled_block(
     let row_spaces: Vec<f64> = rows.iter().map(|row| row.first().and_then(|c| measure(&[(' ', c.1, c.2.clone())]).ok()).unwrap_or(0.0)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     // A row the edit doesn't reach keeps its source operators, so its kerning, TJ word gaps and
     // glyph widths stay exactly as they were instead of being rebuilt from the text state. A row
     // aligned on its own is reached; the rows around it are not.

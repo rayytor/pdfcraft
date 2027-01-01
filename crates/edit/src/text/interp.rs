@@ -894,6 +894,11 @@ impl Carry {
 /// The advance is an error message when the font's writing mode can't be read.
 type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>, LetterWidths);
 
+thread_local! {
+    /// The fonts of the pages read last.
+    static FONTS: std::cell::RefCell<Vec<super::held::FontEntry<CachedFont>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// Font metrics built by [`interpret`] on this thread, for the test that keeps font aliases
@@ -1812,14 +1817,17 @@ pub(super) fn interpret(
                         if let Some(built) = font.and_then(|r| by_font.get(&r)) {
                             return built.clone();
                         }
-                        #[cfg(test)]
-                        METRICS_BUILT.with(|n| n.set(n.get() + 1));
-                        let dict = fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
-                        let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
-                        let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
-                        let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        let letters = letter_widths(&metrics);
-                        let built: CachedFont = (Rc::new(metrics), face, vertical, letters);
+                        let build = || {
+                            #[cfg(test)]
+                            METRICS_BUILT.with(|n| n.set(n.get() + 1));
+                            let dict = fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
+                            let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
+                            let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
+                            let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
+                            let letters = letter_widths(&metrics);
+                            (Rc::new(metrics), face, vertical, letters)
+                        };
+                        let built: CachedFont = font.map_or_else(build, |r| super::held::font_value(doc, r, &FONTS, build));
                         if let Some(r) = font {
                             by_font.insert(r, built.clone());
                         }

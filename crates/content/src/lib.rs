@@ -622,6 +622,11 @@ impl Pieces {
     }
 
     /// Parse the pieces as one stream.
+    /// How many bytes the pieces have together, with their separators.
+    pub fn byte_len(&self) -> usize {
+        self.data.len()
+    }
+
     pub fn parse(&self) -> Parsed {
         parse_pieces(&self.data, &self.ends)
     }

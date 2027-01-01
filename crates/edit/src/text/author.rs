@@ -388,7 +388,7 @@ pub fn remove_kerning(doc: &mut Document, page: usize, block: usize) -> Result<L
 
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let last = members.last().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let emit = &last.origin;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
@@ -517,7 +517,7 @@ pub fn convert_text_to_outlines(doc: &mut Document, page: usize, block: usize) -
 
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let last = members.last().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let emit = &last.origin;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);

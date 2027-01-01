@@ -193,8 +193,11 @@ impl Session {
         cx.redaction_marks.clear();
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let mut rework = editor.rework(&editor.cos, &edit);
-        next = crate::formatting::written(&mut rework, next, &edit, |doc, edit| run_checked_edit(doc, edit, &mut cx))?;
-        text_stays_on(doc.text_kept_on.as_deref(), &edit, &editor.cos, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
+        next = followed_to(&mut editor.followed, &next, &edit)
+            .map_or_else(|| crate::formatting::written(&mut rework, next, &edit, |doc, edit| run_checked_edit(doc, edit, &mut cx)), Ok)?;
+        text_stays_on(doc.text_kept_on.as_deref(), &edit, &editor.cos, &next)
+            .map(|followed| keep_followed(&mut editor.followed, followed, &edit))
+            .inspect_err(|_| discard_edit_callbacks(&cx))?;
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
@@ -1052,15 +1055,47 @@ fn numbered_pages(edit: &Edit, pages: &mut std::collections::BTreeSet<usize>) {
     }
 }
 
+/// A step [`text_stays_on`] took to see whether text finds its place on the pages after its own: what the
+/// document read as before it, the page and how low it went ([`Edit::PushToNextPageFrom`]), and the
+/// document after it. The caller sends the same steps next: each would take as long again.
+#[derive(Clone)]
+pub(crate) struct Followed {
+    before: pdfcraft_cos::ReadState,
+    page: usize,
+    lowest: f64,
+    after: pdfcraft_cos::Document,
+}
+
+/// Keeps the steps `edit` was checked with. Those left of an edit before go on past a step itself.
+fn keep_followed(kept: &mut Vec<Followed>, followed: Vec<Followed>, edit: &Edit) {
+    if !matches!(edit, Edit::PushToNextPageFrom { .. }) {
+        *kept = followed;
+    }
+}
+
+/// The document `edit` makes of `doc`, where it is one of the steps `followed`. Steps of a document
+/// that reads otherwise by now are let go.
+fn followed_to(followed: &mut Vec<Followed>, doc: &pdfcraft_cos::Document, edit: &Edit) -> Option<pdfcraft_cos::Document> {
+    let Edit::PushToNextPageFrom { page, lowest } = edit else { return None };
+    let at = followed.iter().position(|f| f.page == *page && f.lowest == *lowest && f.before.matches(doc));
+    let Some(at) = at else {
+        followed.clear();
+        return None;
+    };
+    Some(followed.remove(at).after)
+}
+
 /// Refuses `edit`, which took `prev` to `next`, when it pushed text off one of the pages `kept`
-/// ([`Session::keep_text_on`]), or off another from where it can't go on to the next page.
+/// ([`Session::keep_text_on`]), or off another from where it can't go on to the next page. Gives the
+/// steps it took to see that.
 pub(super) fn text_stays_on(
     kept: Option<&[usize]>,
     edit: &Edit,
     prev: &pdfcraft_cos::Document,
     next: &pdfcraft_cos::Document,
-) -> Result<(), EditError> {
-    let Some(kept) = kept else { return Ok(()) };
+) -> Result<Vec<Followed>, EditError> {
+    let mut followed = Vec::new();
+    let Some(kept) = kept else { return Ok(followed) };
     let mut pages = std::collections::BTreeSet::new();
     text_pages(edit, &mut pages);
     let cut = |page: usize| guard(|| cut_off(prev, next, page, true)).ok().flatten().is_some();
@@ -1075,16 +1110,16 @@ pub(super) fn text_stays_on(
         guard(|| page_lowest(prev, page).and_then(|lowest| page_overflows_from(next, page, lowest)).ok()).ok().flatten() == Some(true)
     };
     for page in pages.into_iter().filter(|page| !kept.contains(page) && (cut(*page) || overflows(*page))) {
-        if let Some(why) = guard(|| cant_go_on(prev, next, page)).ok().flatten() {
+        if let Some(why) = guard(|| cant_go_on(prev, next, page, &mut followed)).ok().flatten() {
             return Err(EditError::Invalid(format!("there is no room left on this page, and its text can't go on to the next page because {why}")));
         }
     }
-    Ok(())
+    Ok(followed)
 }
 
 /// Why text that overflows `page` in `next` would still be cut off after it moved on, page after page,
 /// as [`Edit::PushToNextPageFrom`] moves it. `None` when it finds its place.
-fn cant_go_on(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize) -> Option<&'static str> {
+fn cant_go_on(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page: usize, followed: &mut Vec<Followed>) -> Option<&'static str> {
     use pdfcraft_edit::text::{Onward, page_lowest, page_overflows_from, push_onward};
     let mut work = next.clone();
     let count = pdfcraft_model::pages(&work).len();
@@ -1094,7 +1129,12 @@ fn cant_go_on(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, page
         if p + 1 == count && page_overflows_from(&work, p, lowest).unwrap_or(false) {
             return None;
         }
+        let before = work.clone();
         let onward = push_onward(&mut work, p, lowest).unwrap_or(Onward::Stays("the page can't be written"));
+        if let Some(lowest) = lowest.filter(|_| onward == Onward::Moved) {
+            crate::formatting::take_links_along(&before, &mut work);
+            followed.push(Followed { before: before.read_state(), page: p, lowest, after: work.clone() });
+        }
         if cut_off(prev, &work, p, true).is_some() {
             return Some(if let Onward::Stays(why) = onward { why } else { "its foot stands in one piece with what is above it" });
         }

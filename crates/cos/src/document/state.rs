@@ -332,6 +332,11 @@ impl ReadState {
             })
     }
 
+    /// Whether `doc` has the trailer it had in this state.
+    pub fn same_trailer(&self, doc: &Document) -> bool {
+        self.trailer == doc.trailer
+    }
+
     /// The objects that read otherwise in `doc` than in this state, by number: changed, added or
     /// taken off since, or changed back. `None` when `doc` is not of the same source.
     pub fn changed_in(&self, doc: &Document) -> Option<Vec<ObjRef>> {

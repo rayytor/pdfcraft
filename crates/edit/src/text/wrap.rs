@@ -319,7 +319,7 @@ fn room_for(doc: &mut Document, page: usize, picture: [f64; 4], pictures: &[[f64
         }
     }
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let paths = page_paths(doc, page)?;
     for (i, path) in paths.iter().enumerate() {
         let r = path.rect;
@@ -532,7 +532,7 @@ fn refuse_drawings_under(doc: &Document, page: usize, pictures: &[[f64; 4]], hit
     let page_area = (crop[2] - crop[0]) * (crop[3] - crop[1]);
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let own_piece = |piece: usize| streams.get(piece).is_some_and(|s| own(doc, &s.entry));
     for path in page_paths(doc, page)? {
         let r = path.rect;

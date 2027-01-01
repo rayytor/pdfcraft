@@ -368,3 +368,30 @@ fn an_edit_whose_text_can_t_go_on_is_refused_and_says_why() {
     s.apply(id, Edit::PushToNextPage { page: 0 }).unwrap();
     assert!(s.get(id).unwrap().text_lines(1).len() > 10);
 }
+
+/// Whether typed text finds its place on the next pages is seen by moving it on: that work is kept, and
+/// the moves that follow take it instead of doing it once more, with the same pages coming of it.
+#[test]
+fn the_moves_after_an_edit_take_the_steps_the_edit_was_checked_with() {
+    let typed = |checked: bool| {
+        let (mut s, id) = new_document("A short first paragraph.");
+        s.apply(id, Edit::InsertBlankPage { at: 1, width: A4[0], height: A4[1] }).unwrap();
+        s.apply(id, Edit::InsertBlankPage { at: 2, width: A4[0], height: A4[1] }).unwrap();
+        let lowest = s.get(id).unwrap().page_lowest(0).unwrap();
+        if checked {
+            s.keep_text_on(id, Vec::new());
+        }
+        let text = format!("A short first paragraph.{}", "\nA row.".repeat(80));
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text, style: BlockStyle { push_below: true, ids: true, ..Default::default() } })
+            .unwrap();
+        let steps = |s: &Session| s.get(id).unwrap().editor.as_ref().unwrap().followed.len();
+        let before = steps(&s);
+        s.apply(id, Edit::PushToNextPageFrom { page: 0, lowest }).unwrap();
+        let rows = |p: usize| s.get(id).unwrap().text_lines(p).iter().map(|l| (l.text.clone(), l.rect)).collect::<Vec<_>>();
+        (before, steps(&s), rows(0), rows(1))
+    };
+    let (before, after, first, second) = typed(true);
+    assert!(before >= 1 && after == before - 1, "{before} steps, then {after}");
+    assert!(first.len() > 10 && second.len() > 10);
+    assert_eq!((0, 0, first, second), typed(false));
+}

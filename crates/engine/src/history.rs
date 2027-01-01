@@ -175,6 +175,8 @@ pub(crate) struct Editor {
     pub(crate) text_blocks: TextBlocksCache,
     /// What the last changes of paragraphs' formatting began with; see [`crate::formatting`].
     pub(crate) formatted: Vec<crate::formatting::Formatted>,
+    /// Where the text the last edit pushed off its page goes, already worked out.
+    pub(crate) followed: Vec<crate::session::editing::Followed>,
 }
 
 /// One page's text blocks ([`pdfcraft_edit::text_blocks`]) and the document state they were read

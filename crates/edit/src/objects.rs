@@ -161,7 +161,7 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
     }
     let streams = checked_streams(doc, page)?;
     let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let owned: BTreeSet<_> = added.iter().map(|a| a.obj).collect();
     let mut geometry = BTreeMap::new();
     let mut first = BTreeMap::new();
@@ -246,7 +246,7 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
     let p = pdfcraft_model::page(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let streams = checked_streams(doc, page)?;
     let (pieces, geometry) = added_geometry(doc, page)?;
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let mut replacements = BTreeMap::new();
     let mut parameters = Vec::new();
     let linear = |inverse: Matrix| {

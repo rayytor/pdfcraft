@@ -51,7 +51,7 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
     let gstates = resources.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
     let streams = crate::text::content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
 
     let mut st = State { ctm: Matrix::IDENTITY, space: Space::Gray, fill: Some([0.0; 3]), alpha: 1.0, plain: true, clip: Some(Vec::new()) };
     let mut saved: Vec<State> = Vec::new();
@@ -62,7 +62,7 @@ pub fn page_background(doc: &Document, page: usize) -> Result<Option<Rgb>, EditE
     let mut rects: Vec<(Quad, bool)> = Vec::new();
     let mut curved = false;
     let mut clip_pending = false;
-    for op in &ops {
+    for op in ops.iter() {
         match op.op.as_slice() {
             b"q" => {
                 if saved.len() < MAX_SAVES {

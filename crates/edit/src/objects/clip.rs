@@ -136,7 +136,7 @@ fn copy(
     let indexes = |kind| objects.iter().filter(|o| o.target.kind == kind).map(|o| o.target.index).collect::<Vec<_>>();
     let streams = checked_streams(doc, page)?;
     let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
     let mut keep = crate::text::paragraph_ops(doc, page, &indexes(ObjectKind::Text), false)?;
     keep.extend(crate::images::image_ops(doc, page, &indexes(ObjectKind::Image))?);
     // Added content owns its stream: everything that stream paints is the item.

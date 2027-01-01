@@ -308,7 +308,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
     // The page's own shapes, and those an earlier pull put here; not those of added items and marks.
     let streams = content_streams(doc, &page_dict(doc, page)?.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let hidden = clipped_fills(&ops, &mut paths, large);
     let own = |op: &usize| ops.get(*op).and_then(|o| streams.get(pieces.pieces_of(o).0)).is_some_and(|s| crate::place::is_own(doc, &s.entry));
     // How far under the page's lower edge its body goes: what lies less than a page's height
@@ -368,7 +368,8 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
                     let images = crate::images::selectable_images(doc, p, &added).unwrap_or_default();
                     // Not what lies out of sight under that page's text, nor the clip of what moved away.
                     let mut paths = page_paths(doc, p).unwrap_or_default();
-                    let ops = page_dict(doc, p).and_then(|p| content_streams(doc, &p.dict)).map(|s| joined(&s).parse().ops).unwrap_or_default();
+                    let ops =
+                        page_dict(doc, p).and_then(|p| content_streams(doc, &p.dict)).map(|s| super::held::ops(&joined(&s))).unwrap_or_default();
                     let hidden = clipped_fills(&ops, &mut paths, large);
                     let shapes = paths
                         .iter()
@@ -377,7 +378,7 @@ fn body(doc: &Document, page: usize, media: [f64; 4]) -> Result<Body, EditError>
                         .map(|(_, path)| path.rect);
                     shapes.chain(images.into_iter().filter_map(|(_, image)| image.visible_rect)).collect()
                 };
-                out.extend(super::neighbour_shapes(doc, p, read).unwrap_or_default());
+                out.extend(super::held::page_value(doc, p, &SHAPES, || Ok(read())).unwrap_or_default());
             }
             out
         });
@@ -585,6 +586,12 @@ fn taken_numbers(from: &Body, moved: &[Thing], to: &Body, goes_on: Option<&Conti
         .filter_map(|t| if let Thing::Paragraph(i) = t { from.blocks[*i].id } else { None })
         .filter(|id| there.contains(id) && goes_on.is_none_or(|c| c.id != *id))
         .collect()
+}
+
+thread_local! {
+    /// The boxes of the shapes and pictures of the pages around: text that flows over several pages
+    /// asks for them at every step.
+    static SHAPES: super::held::Store<Vec<[f64; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What became of text that is to move between a page and the next.

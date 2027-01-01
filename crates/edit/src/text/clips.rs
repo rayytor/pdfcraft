@@ -124,7 +124,7 @@ pub(super) fn follow(
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let ctms = transformations(&ops);
     let found = if paths.len() < MAX_PATHS { contents(doc, page, paths, moves, texts, pictures, bends)? } else { None };
     let Some((mut drawn, held)) = found else {
@@ -275,7 +275,7 @@ fn contents(
     bends: &Bends,
 ) -> Result<Option<Contents>, EditError> {
     let p = page_dict(doc, page)?;
-    let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
+    let ops = super::held::ops(&joined(&content_streams(doc, &p.dict)?));
     let resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let states = resources.get(b"ExtGState").and_then(|g| doc.dict(g)).unwrap_or_default();
     let mut shown: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();

@@ -30,7 +30,7 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
         return Err(EditError::Invalid("page content could not be completely decoded; cannot extract its ruled lines safely".into()));
     }
     let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = crate::text::held::ops(&pieces);
 
     let mut out: Vec<[f64; 4]> = Vec::new();
     let mut ctm = Matrix::IDENTITY;
@@ -42,7 +42,7 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
     let mut rects: Vec<[(f64, f64); 4]> = Vec::new();
     let mut at: Option<(f64, f64)> = None;
     let mut start: Option<(f64, f64)> = None;
-    for op in &ops {
+    for op in ops.iter() {
         if out.len() >= MAX_RULES {
             break;
         }

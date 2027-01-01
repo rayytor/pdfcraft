@@ -145,7 +145,7 @@ pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let shows = |i: &usize| ops.get(*i).is_some_and(|o| matches!(o.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\""));
 
     // The operators that show text of more than one paragraph.

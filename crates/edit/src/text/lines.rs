@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::blocks::TextRenderMode;
@@ -443,150 +444,34 @@ pub(super) fn fill_color(fill: &[Op]) -> [f64; 3] {
 
 /// The lines of text on a page (0-based), in content order.
 pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    remembered_lines(doc, page, false)
+    shared_lines(doc, page, false).map(|lines| (*lines).clone())
 }
 
 /// [`text_lines`] with every show of invisible text a line of its own, however alike its
 /// neighbours: an OCR layer's words, which an edit can keep or change one by one.
 pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    remembered_lines(doc, page, true)
+    shared_lines(doc, page, true).map(|lines| (*lines).clone())
 }
-
-/// How many pages' lines [`remembered_lines`] keeps on each thread.
-const REMEMBERED_PAGES: usize = 4;
-
-/// A page's lines as last read, with what the document read as then ([`pdfcraft_cos::ReadState`])
-/// and the `invisible_apart` they were read with.
-type RememberedLines = (pdfcraft_cos::ReadState, usize, bool, Vec<TextLine>);
 
 thread_local! {
-    /// The lines of the pages read last, newest last. One paragraph edit reads its page's lines
-    /// several times over before it changes anything (the check of the letters it must keep, the
-    /// paragraph's layout, the push of what lies below, the rewrite itself): reading them once
-    /// takes a typed letter from about 60 ms to about 30 ms on a busy page.
-    static REMEMBERED: std::cell::RefCell<Vec<RememberedLines>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The lines of the pages read last, and with every show of invisible text apart. One paragraph
+    /// edit reads its page's lines several times over before it changes anything (the check of the
+    /// letters it must keep, the paragraph's layout, the push of what lies below, the rewrite
+    /// itself): reading them once takes a typed letter from about 60 ms to about 30 ms on a busy page.
+    static LINES: super::held::Store<Rc<Vec<TextLine>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WORDS: super::held::Store<Rc<Vec<TextLine>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// [`text_lines_in`] of page `page` with `/ActualText`, from what this thread read last when the
-/// document still reads the same (a clone, or a snapshot undo restored, does; every change makes
-/// it read differently, see [`pdfcraft_cos::ReadState`]).
-fn remembered_lines(doc: &Document, page: usize, invisible_apart: bool) -> Result<Vec<TextLine>, EditError> {
-    let found = REMEMBERED.with(|r| {
-        let mut r = r.borrow_mut();
-        let at = r.iter().position(|(state, p, apart, _)| *p == page && *apart == invisible_apart && state.matches(doc))?;
-        let entry = r.remove(at);
-        let lines = entry.3.clone();
-        r.push(entry);
-        Some(lines)
-    });
-    if let Some(lines) = found {
-        return Ok(lines);
-    }
-    let state = doc.read_state();
-    let lines = text_lines_in(doc, &page_dict(doc, page)?, true, invisible_apart)?;
-    REMEMBERED.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.len() >= REMEMBERED_PAGES {
-            r.remove(0);
-        }
-        r.push((state, page, invisible_apart, lines.clone()));
-    });
-    Ok(lines)
+/// [`text_lines_in`] of page `page` with `/ActualText`, from what this thread read last while the
+/// page is as it was ([`super::held`]).
+fn shared_lines(doc: &Document, page: usize, invisible_apart: bool) -> Result<Rc<Vec<TextLine>>, EditError> {
+    let store = if invisible_apart { &WORDS } else { &LINES };
+    super::held::page_value(doc, page, store, || text_lines_in(doc, &page_dict(doc, page)?, true, invisible_apart).map(Rc::new))
 }
 
-/// How many pages' lines (and shapes) [`neighbour_lines`] keeps on each thread.
-const NEIGHBOUR_PAGES: usize = 12;
-
-/// What was read from a page (its lines, its shapes), with what it was read from: the document they came from and each object
-/// that makes the page's text (its dictionary, its content, its resources and fonts) as the
-/// document changed it, or `None` where it did not.
-type Beside<T> = (pdfcraft_cos::SourceIdentity, usize, Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)>, T);
-
-thread_local! {
-    /// The lines of pages beside the one being edited, read for what they say about it (see
-    /// `furniture_where`), which an edit of the page does not change. Reading them again for
-    /// every paragraph of a batch of deletions (Select All, then Delete) took more than a minute
-    /// over a book of a hundred pages: a change anywhere else in the document made
-    /// [`remembered_lines`] read the same pages again.
-    static NEIGHBOURS: std::cell::RefCell<Vec<Beside<Vec<TextLine>>>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Their shapes and pictures: text that flows over several pages asks for them at every step.
-    static NEIGHBOUR_SHAPES: std::cell::RefCell<Vec<Beside<Vec<[f64; 4]>>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The objects whose state decides `page`'s lines, as the document has them now.
-fn page_sources(doc: &Document, page: &pdfcraft_model::Page) -> Vec<(pdfcraft_cos::ObjRef, Option<std::sync::Arc<Object>>)> {
-    let mut refs = vec![page.obj];
-    let take = |o: &Object, refs: &mut Vec<pdfcraft_cos::ObjRef>| {
-        if let Object::Ref(r) = o {
-            refs.push(*r);
-        }
-    };
-    if let Some(contents) = page.dict.get(b"Contents") {
-        take(contents, &mut refs);
-        if let Object::Array(list) = &*doc.resolve(contents) {
-            list.iter().for_each(|o| take(o, &mut refs));
-        }
-    }
-    if let Some(resources) = page.dict.get(b"Resources") {
-        take(resources, &mut refs);
-        if let Some(fonts) = doc.resolve(resources).as_dict().and_then(|r| r.get(b"Font")) {
-            take(fonts, &mut refs);
-            if let Some(fonts) = doc.resolve(fonts).as_dict() {
-                fonts.iter().for_each(|(_, o)| take(o, &mut refs));
-            }
-        }
-    }
-    refs.into_iter().map(|r| (r, doc.changed_object(r))).collect()
-}
-
-/// [`text_lines`] of a page beside the one an edit is on: kept while that page's own objects
-/// stay as they are, whatever else in the document changes.
-pub(crate) fn neighbour_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    kept_beside(doc, page, &NEIGHBOURS, || text_lines(doc, page))
-}
-
-/// The boxes of the shapes and pictures of a page beside the one an edit is on, kept as
-/// [`neighbour_lines`] are.
-pub(super) fn neighbour_shapes(doc: &Document, page: usize, read: impl FnOnce() -> Vec<[f64; 4]>) -> Result<Vec<[f64; 4]>, EditError> {
-    kept_beside(doc, page, &NEIGHBOUR_SHAPES, || Ok(read()))
-}
-
-fn kept_beside<T: Clone>(
-    doc: &Document,
-    page: usize,
-    store: &'static std::thread::LocalKey<std::cell::RefCell<Vec<Beside<T>>>>,
-    read: impl FnOnce() -> Result<T, EditError>,
-) -> Result<T, EditError> {
-    let dict = page_dict(doc, page)?;
-    let sources = page_sources(doc, &dict);
-    let source = doc.source_identity();
-    let same = |held: &Beside<T>| {
-        held.0 == source
-            && held.1 == page
-            && held.2.len() == sources.len()
-            && held.2.iter().zip(&sources).all(|((a, x), (b, y))| {
-                a == b
-                    && match (x, y) {
-                        (None, None) => true,
-                        (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
-                        _ => false,
-                    }
-            })
-    };
-    let found = store.with(|n| n.borrow().iter().find(|held| same(held)).map(|held| held.3.clone()));
-    if let Some(found) = found {
-        return Ok(found);
-    }
-    let made = read()?;
-    store.with(|n| {
-        let mut n = n.borrow_mut();
-        n.retain(|held| !(held.0 == source && held.1 == page));
-        if n.len() >= NEIGHBOUR_PAGES {
-            n.remove(0);
-        }
-        n.push((source, page, sources, made.clone()));
-    });
-    Ok(made)
+/// [`text_lines`], shared instead of copied: what furniture is asks for the lines of the four pages around.
+pub(crate) fn neighbour_lines(doc: &Document, page: usize) -> Result<Rc<Vec<TextLine>>, EditError> {
+    shared_lines(doc, page, false)
 }
 
 /// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the
@@ -608,7 +493,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
     let pieces = joined(&content_streams(doc, &p.dict)?);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     let (scopes, containers) = (carry.scopes.clone(), carry.containers.clone());
@@ -1153,7 +1038,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     // can run on from one stream into the next. Text still counts as the stream its operator
     // starts in, which keeps lines from different streams apart.
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    let ops = super::held::ops(&pieces);
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;

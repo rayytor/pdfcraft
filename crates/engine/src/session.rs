@@ -20,7 +20,7 @@ use crate::{
 };
 
 mod background;
-mod editing;
+pub(crate) mod editing;
 mod files;
 mod save;
 mod view;

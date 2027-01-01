@@ -96,38 +96,16 @@ pub use wrap::{PageLayout, flow_around, make_room, page_layout, restore_layout, 
 /// what the page draws beside it ([`group_blocks_around`]). `lines` must be [`text_lines`] of
 /// that page: what they make is remembered against the document's state, like the lines.
 pub(crate) fn page_blocks(doc: &Document, page: usize, lines: &[TextLine]) -> Vec<TextBlock> {
-    let found = REMEMBERED_BLOCKS.with(|r| {
-        let mut r = r.borrow_mut();
-        let at = r.iter().position(|(state, p, _)| *p == page && state.matches(doc))?;
-        let entry = r.remove(at);
-        let blocks = entry.2.clone();
-        r.push(entry);
-        Some(blocks)
-    });
-    if let Some(blocks) = found {
-        return blocks;
-    }
-    let state = doc.read_state();
-    let blocks = group_blocks_around(lines, &|| push::drawn_boxes(doc, page));
-    REMEMBERED_BLOCKS.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.len() >= REMEMBERED_BLOCK_PAGES {
-            r.remove(0);
-        }
-        r.push((state, page, blocks.clone()));
-    });
-    blocks
+    let read = || group_blocks_around(lines, &|| push::drawn_boxes(doc, page));
+    held::page_value(doc, page, &BLOCKS, || Ok(read())).unwrap_or_else(|_| read())
 }
-
-/// How many pages' paragraphs [`page_blocks`] keeps on each thread.
-const REMEMBERED_BLOCK_PAGES: usize = 4;
 
 thread_local! {
-    /// The paragraphs of the pages grouped last, newest last, with what the document read as
-    /// then: a paragraph edit groups its page's lines several times before it changes anything.
-    static REMEMBERED_BLOCKS: std::cell::RefCell<Vec<(pdfcraft_cos::ReadState, usize, Vec<TextBlock>)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// The paragraphs of the pages grouped last: a paragraph edit groups its page's lines several
+    /// times before it changes anything.
+    static BLOCKS: held::Store<Vec<TextBlock>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+pub(crate) mod held;
 mod structure;
 
 #[cfg(test)]
@@ -158,7 +136,6 @@ use interp::{Origin, Paint, union};
 #[cfg(test)]
 pub(crate) use lines::dropped_advances_within;
 pub(crate) use lines::neighbour_lines;
-use lines::neighbour_shapes;
 pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, show_side_effects, splice,

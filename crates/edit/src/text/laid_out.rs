@@ -30,7 +30,7 @@ pub fn page_is_laid_out(doc: &Document, page: usize) -> Result<bool, EditError> 
     let (width, height) = (crop[2] - crop[0], crop[3] - crop[1]);
     let paths = page_paths(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
-    let ops = joined(&streams).parse().ops;
+    let ops = super::held::ops(&joined(&streams));
     let ctms = transformations(&ops);
     let slanted = |indexes: &[usize]| {
         let mut at: Option<(f64, f64)> = None;
