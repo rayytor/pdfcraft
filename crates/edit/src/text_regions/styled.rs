@@ -1644,9 +1644,10 @@ fn wrap_styled_rows(
             && at >= locked
             && end > source.before
             && !following
-            && word_width > limit + 0.5
+            && word_width > limit.max(width(rows.len(), !next_soft, draft_line)) + 0.5
         {
-            let room = width(rows.len(), !next_soft, draft_line).min(limit);
+            // (A row that begins farther left than the paragraph has more room than that from there.)
+            let room = width(rows.len(), !next_soft, draft_line);
             let (mut fit, mut over) = (1, word.len());
             while fit + 1 < over {
                 let middle = fit + (over - fit) / 2;

@@ -671,6 +671,9 @@ pub(super) fn wrap_rows(text: &str, width: f64, soft_width: f64, limit: f64, adv
                 } else {
                     line = candidate;
                 }
+                // A row a wrap starts may begin farther left than the paragraph, and hold more than
+                // the room from there.
+                let limit = limit.max(if soft { soft_width } else { width });
                 while limit.is_finite() && advance(&line) > limit {
                     let letters: Vec<usize> = line.char_indices().map(|(at, _)| at).skip(1).collect();
                     let opening = line.chars().take_while(|c| *c == ' ').count();
