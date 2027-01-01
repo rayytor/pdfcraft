@@ -20,6 +20,8 @@ pub fn is_plain_formatting(style: &BlockStyle) -> bool {
         paragraphs: false,
         list_item: false,
         next_body: None,
+        // Numbering the page's paragraphs is not formatting.
+        ids: false,
         ..style.clone()
     } == BlockStyle::default()
         && style.ranges.iter().all(|r| r.range.start < r.range.end)
