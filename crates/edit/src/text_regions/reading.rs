@@ -111,6 +111,8 @@ pub(super) fn seated(rows: &[Vec<usize>], lines: &[TextLine]) -> Option<(Vec<usi
         let like = |j: usize| at(j).is_some_and(|r| r.width() > r.size * PROSE && (r.size - own.size).abs() < 0.1);
         like(i) || i.checked_sub(1).is_some_and(like) || like(i.saturating_add(1))
     };
+    // Runs an edit has just written have their paragraph's number only lent to them.
+    let number = |l: &TextLine| l.para.map(|id| id & !ADOPTED);
     let mut after: HashMap<usize, usize> = HashMap::new();
     let mut before: HashMap<usize, usize> = HashMap::new();
     for (k, &a) in level.iter().enumerate() {
@@ -131,8 +133,8 @@ pub(super) fn seated(rows: &[Vec<usize>], lines: &[TextLine]) -> Option<(Vec<usi
             || !runs.is_some_and(|(x, y)| level_runs(x, y) && super::grouping::same_layer(x, y))
             || !share_family(ra, rb, lines)
             // Numbers say what is one paragraph, once the page has them.
-            || runs.is_some_and(|(x, y)| x.para != y.para)
-            || !(prose(a) || prose(b) || runs.is_some_and(|(x, y)| x.para.is_some() && x.para == y.para))
+            || runs.is_some_and(|(x, y)| number(x) != number(y))
+            || !(prose(a) || prose(b) || runs.is_some_and(|(x, y)| x.para.is_some() && number(x) == number(y)))
             || before.contains_key(&b)
         {
             continue;

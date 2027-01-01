@@ -168,6 +168,8 @@ pub(crate) fn same(a: Option<ParagraphSettings>, b: Option<ParagraphSettings>) -
 
 /// A paragraph an edit has just rewritten: what it was, and what was asked for.
 pub(crate) struct Edited<'a> {
+    /// Whether its new text has line ends that part it into paragraphs.
+    pub parted: bool,
     /// Its number.
     pub id: u64,
     /// Its settings before the edit, and its text's size.

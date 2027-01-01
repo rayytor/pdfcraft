@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_cos::Document;
 
+use super::margins::{CameFrom, came_from, keep_came_from, keep_opened_with, opened_with};
 use super::push::{PagePath, furniture_where, move_drawings, page_paths};
 use super::{BlockKey, EditError, TextBlock, content_streams, joined, page_dict, text_blocks, text_lines};
 use crate::images::{ImageChange, change_image, translate_images};
@@ -771,10 +772,8 @@ pub fn first_band_start(doc: &Document, page: usize) -> Result<Option<String>, E
     let Some((members, ..)) = rows.first() else {
         return Ok(None);
     };
-    Ok(members.iter().find_map(|i| match here.things.get(*i)?.0 {
-        Thing::Paragraph(p) => here.blocks.get(p).map(|b| b.editor_text.trim_start().chars().take(UNTIL_LEN).collect()),
-        _ => None,
-    }))
+    let opening = opening_paragraph(&here, members).and_then(|p| here.blocks.get(p));
+    Ok(opening.map(|b| b.editor_text.trim_start().chars().take(UNTIL_LEN).collect()))
 }
 
 /// How many letters [`first_band_start`] gives.
@@ -1046,6 +1045,7 @@ fn push(doc: &mut Document, page: usize, lowest: Option<f64>) -> Result<(Onward,
         paste_objects(&mut work, next, &tail_copied, [dx, land - tail_top])?;
         remove(&mut work, page, &here, &removed)?;
         paste_objects(&mut work, page, &head_copied, [0.0, 0.0])?;
+        remember(&mut work, page, &there, first_number(&here, &rows[0].0), CameFrom { gap: DEFAULT_GAP, across: dx })?;
         *doc = work;
         return Ok((Onward::Moved, next));
     }
@@ -1087,19 +1087,38 @@ fn push(doc: &mut Document, page: usize, lowest: Option<f64>) -> Result<(Onward,
     trim_blank_rows(&mut work, page, &here, &rows[..first], limit)?;
     // The rows of the first band that fit above the limit come back. With nothing above it none do.
     if first > 0 {
-        pull(&mut work, page, Some((limit - media[1], gap)), None)?;
+        pull(&mut work, page, Some((limit - media[1], CameFrom { gap, across: dx })), None)?;
     }
-    if let Some(id) = first_number(&here, &rows[first].0).filter(|_| first > 0) {
-        super::margins::keep_gap(&mut work, page, id, gap)?;
-    }
+    remember(&mut work, page, &there, first_number(&here, &rows[first].0).filter(|_| first > 0), CameFrom { gap, across: dx })?;
     *doc = work;
     Ok((Onward::Moved, next))
 }
 
+/// Keeps with `page` what it takes to bring back what moved on from it as it was: where its first
+/// paragraph (number `first`) stood, and which paragraph the next page (read as `there` before the move)
+/// began with.
+fn remember(doc: &mut Document, page: usize, there: &Body, first: Option<u64>, from: CameFrom) -> Result<(), EditError> {
+    if let Some(id) = first {
+        keep_came_from(doc, page, id, from)?;
+    }
+    // As long as that one is on the next page, what moves on later goes above it too.
+    let still = opened_with(doc, page).is_some_and(|id| there.blocks.iter().any(|b| b.id == Some(id)));
+    let opening = bands(&there.things).first().and_then(|(members, ..)| opening_paragraph(there, members)).and_then(|p| there.blocks.get(p)?.id);
+    match opening.filter(|_| !still) {
+        Some(id) => keep_opened_with(doc, page, id),
+        None => Ok(()),
+    }
+}
+
+/// The paragraph of `band` (the first of `body`) that says what the page begins with.
+fn opening_paragraph(body: &Body, band: &[usize]) -> Option<usize> {
+    band.iter().find_map(|i| if let Thing::Paragraph(p) = body.things.get(*i)?.0 { Some(p) } else { None })
+}
+
 /// [`pull_from_next_page`]; with `fixed`, the room ends that high above the page's lower edge
-/// instead of where the pages around end, and the first band lands that far under the page's
-/// last thing (what an overflow just moved away comes back to where it was).
-fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Option<&str>) -> Result<bool, EditError> {
+/// instead of where the pages around end, and the first band lands where it says (what an
+/// overflow just moved away comes back to where it was).
+fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: Option<&str>) -> Result<bool, EditError> {
     let next = page + 1;
     let (Some(media), Ok(Some(next_media))) = (upright_box(doc, page)?, upright_box(doc, next)) else {
         return Ok(false);
@@ -1119,12 +1138,17 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Optio
     // The bands above the paragraph the pull stops at, when there is one on the next page.
     let allowed = until.and_then(|until| {
         let until: String = until.chars().take(UNTIL_LEN).collect();
-        rows.iter().position(|(members, ..)| {
-            members.iter().any(|i| match there.things.get(*i).map(|t| t.0) {
-                Some(Thing::Paragraph(p)) => there.blocks.get(p).is_some_and(|b| b.editor_text.trim_start().starts_with(&until)),
-                _ => false,
+        let band_of = |which: &dyn Fn(&TextBlock) -> bool| {
+            rows.iter().position(|(members, ..)| {
+                members.iter().any(|i| match there.things.get(*i).map(|t| t.0) {
+                    Some(Thing::Paragraph(p)) => there.blocks.get(p).is_some_and(|b| b.editor_text.trim_start().starts_with(&until) && which(b)),
+                    _ => false,
+                })
             })
-        })
+        };
+        // What moved on may open as the page did (the head of a table that goes on over pages).
+        let opened = opened_with(doc, page);
+        band_of(&|b| b.id.is_some() && b.id == opened).or_else(|| band_of(&|_| true))
     });
     if allowed == Some(0) {
         return Ok(false);
@@ -1137,11 +1161,12 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Optio
     // A paragraph that goes on needs no two rows on each page: the ones that come back join theirs.
     let first_part = if goes_on.is_some() { 1 } else { MIN_ROWS };
     // What moved on from this page comes back as far under the thing above it as it was.
-    let came_from = first_number(&there, &rows[0].0).and_then(|id| super::margins::kept_gap(doc, page, id)).filter(|_| !here.things.is_empty());
+    let from = first_number(&there, &rows[0].0).and_then(|id| came_from(doc, page, id));
+    let kept_gap = from.map(|from| from.gap).filter(|_| !here.things.is_empty());
     let gap = match (fixed, &goes_on) {
-        (Some((_, gap)), _) => gap,
+        (Some((_, from)), _) => from.gap,
         (None, Some(c)) => here.lowest().map_or(DEFAULT_GAP, |end| end - first_top - (c.last - c.step - c.first)),
-        (None, None) if came_from.is_some() => came_from.unwrap_or(DEFAULT_GAP),
+        (None, None) if kept_gap.is_some() => kept_gap.unwrap_or(DEFAULT_GAP),
         (None, None) => match rows.get(1) {
             Some((_, top, _)) => first_bottom - top,
             // One band alone there: as far apart as the last two here, on a page with margins.
@@ -1192,7 +1217,8 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, f64)>, until: Optio
         return Ok(false);
     }
     let moved: Vec<Thing> = rows[..count].iter().flat_map(|(members, ..)| members.iter().map(|i| there.things[*i].0)).collect();
-    let dx = across(&there, &here);
+    // What moved on from this page comes back as far across as it went.
+    let dx = fixed.map(|(_, from)| from).or(from).map_or_else(|| across(&there, &here), |from| -from.across);
     let dy = end - gap - first_top;
 
     let targets: Vec<ObjectTarget> = moved

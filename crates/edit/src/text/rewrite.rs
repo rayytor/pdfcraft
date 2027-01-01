@@ -531,7 +531,8 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
             let now = super::text_blocks(&work, page)?;
             let block = key.and_then(|k| k.find(&now, block)).unwrap_or(block);
             // What the edit writes is this paragraph's, where nothing else on the page is without a number.
-            let edited = now.get(block).and_then(|b| Some(super::settings::Edited { id: b.id?, settings: b.settings, size: b.size, style }));
+            let parted = style.paragraphs && text.is_some_and(|t| t.contains(['\n', '\u{2029}']));
+            let edited = now.get(block).and_then(|b| Some(super::settings::Edited { id: b.id?, settings: b.settings, size: b.size, style, parted }));
             (block, edited.filter(|_| super::ids::all_numbered(&work, page)))
         }
         Err(_) => {

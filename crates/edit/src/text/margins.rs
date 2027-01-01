@@ -13,8 +13,10 @@ const OWNER: &[u8] = b"Dokuman";
 const KEY: &[u8] = b"Margins";
 /// How low the page's content went before text was pushed on from it ([`page_foot`]).
 const FOOT: &[u8] = b"Foot";
-/// How far under the thing above it each paragraph stood that moved on from the page ([`kept_gap`]).
+/// Where each paragraph stood that moved on from the page ([`came_from`]).
 const GAPS: &[u8] = b"Gaps";
+/// What the page after it began with before that ([`opened_with`]).
+const OPENED: &[u8] = b"Opened";
 
 /// The margins of `page` in points, from its own edges: top, right, bottom, left. `None` when the
 /// page says none, or what it says is no margin of a page of its size.
@@ -43,30 +45,56 @@ pub(super) fn keep_page_foot(doc: &mut Document, page: usize, foot: f64) -> Resu
     keep(doc, page, FOOT, Object::Real(foot))
 }
 
-/// How far paragraph number `id` stood under what was above it on `page` before it moved on to the next
-/// page: as far it stands when it comes back.
-pub(super) fn kept_gap(doc: &Document, page: usize, id: u64) -> Option<f64> {
-    gaps(doc, page).into_iter().find(|(known, _)| *known == id).map(|(_, gap)| gap)
+/// Where a paragraph stood before it moved on to the next page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CameFrom {
+    /// How far under what was above it.
+    pub gap: f64,
+    /// How far across it went when it moved.
+    pub across: f64,
 }
 
-/// Keeps `gap` as [`kept_gap`] of paragraph number `id` with `page`.
-pub(super) fn keep_gap(doc: &mut Document, page: usize, id: u64, gap: f64) -> Result<(), EditError> {
+/// Where paragraph number `id` stood on `page` before it moved on to the next page: there it stands again
+/// when it comes back.
+pub(super) fn came_from(doc: &Document, page: usize, id: u64) -> Option<CameFrom> {
+    gaps(doc, page).into_iter().find(|(known, _)| *known == id).map(|(_, from)| from)
+}
+
+/// Keeps `from` as [`came_from`] of paragraph number `id` with `page`.
+pub(super) fn keep_came_from(doc: &mut Document, page: usize, id: u64, from: CameFrom) -> Result<(), EditError> {
     /// So many paragraphs are remembered, the latest ones.
     const MOST: usize = 32;
     let Ok(number) = i64::try_from(id) else { return Ok(()) };
-    let mut all: Vec<(u64, f64)> = gaps(doc, page).into_iter().filter(|(known, _)| *known != id).collect();
+    let mut all: Vec<(u64, CameFrom)> = gaps(doc, page).into_iter().filter(|(known, _)| *known != id).collect();
     all.drain(..all.len().saturating_sub(MOST - 1));
-    let mut list: Vec<Object> =
-        all.into_iter().filter_map(|(id, gap)| Some([Object::Int(i64::try_from(id).ok()?), Object::Real(gap)])).flatten().collect();
-    list.extend([Object::Int(number), Object::Real(gap)]);
+    let entry = |id: i64, from: CameFrom| [Object::Int(id), Object::Real(from.gap), Object::Real(from.across)];
+    let mut list: Vec<Object> = all.into_iter().filter_map(|(id, from)| Some(entry(i64::try_from(id).ok()?, from))).flatten().collect();
+    list.extend(entry(number, from));
     keep(doc, page, GAPS, Object::Array(list))
 }
 
-fn gaps(doc: &Document, page: usize) -> Vec<(u64, f64)> {
+fn gaps(doc: &Document, page: usize) -> Vec<(u64, CameFrom)> {
     let list = pdfcraft_model::page(doc, page).and_then(|p| private(doc, &p.dict)).and_then(|d| d.get(GAPS).cloned());
     let Some(Object::Array(list)) = list else { return Vec::new() };
-    let (pairs, _) = list.as_chunks::<2>();
-    pairs.iter().filter_map(|[id, gap]| Some((u64::try_from(id.as_int()?).ok()?, gap.as_f64().filter(|gap| gap.is_finite())?))).collect()
+    let number = |o: &Object| o.as_f64().filter(|v| v.is_finite());
+    let (entries, _) = list.as_chunks::<3>();
+    entries
+        .iter()
+        .filter_map(|[id, gap, across]| Some((u64::try_from(id.as_int()?).ok()?, CameFrom { gap: number(gap)?, across: number(across)? })))
+        .collect()
+}
+
+/// The number of the paragraph the page after `page` opened with before text of `page` moved on to it.
+pub(super) fn opened_with(doc: &Document, page: usize) -> Option<u64> {
+    u64::try_from(private(doc, &pdfcraft_model::page(doc, page)?.dict)?.get(OPENED)?.as_int()?).ok()
+}
+
+/// Keeps `id` as [`opened_with`] of `page`.
+pub(super) fn keep_opened_with(doc: &mut Document, page: usize, id: u64) -> Result<(), EditError> {
+    match i64::try_from(id) {
+        Ok(number) => keep(doc, page, OPENED, Object::Int(number)),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Keeps `value` under `key` with `page`. Nothing that is drawn changes.

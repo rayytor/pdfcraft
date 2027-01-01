@@ -767,7 +767,9 @@ fn blocks_of(lines: &[TextLine], rows: &[Vec<usize>], joint: &dyn Fn(usize) -> J
                 }
                 // What the edit wrote says itself where a paragraph ends: each is a marked
                 // paragraph of its own. Only beside a row the edit left as it was is it guessed.
-                if let Some((was, now)) = last.and_then(|l| l.scope).zip(first.scope) {
+                // A row may have runs in it that the edit kept (a bold word), outside of that one.
+                let scope = |row: &[usize]| row.iter().filter_map(|i| lines.get(*i)).find_map(|l| l.scope);
+                if let Some((was, now)) = block.rows.last().and_then(|row| scope(row)).zip(scope(row)) {
                     return was == now;
                 }
             }

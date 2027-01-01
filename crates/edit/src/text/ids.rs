@@ -134,8 +134,10 @@ fn label(id: u64, settings: Option<&ParagraphSettings>) -> [Op; 2] {
 pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<&Edited<'_>>) -> Result<(), EditError> {
     let mut lines = text_lines(doc, page)?;
     let blocks = match adopt {
-        Some(Edited { id, .. }) => {
-            lines.iter_mut().filter(|l| l.para.is_none()).for_each(|l| l.para = Some(id | ADOPTED));
+        Some(Edited { id, parted, .. }) => {
+            // Without a line end in its text that makes paragraphs the edited one is still one: nothing is guessed.
+            let lent = if *parted { id | ADOPTED } else { *id };
+            lines.iter_mut().filter(|l| l.para.is_none()).for_each(|l| l.para = Some(lent));
             super::group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page))
         }
         None => super::page_blocks(doc, page, &lines),
