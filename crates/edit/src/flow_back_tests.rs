@@ -119,3 +119,19 @@ fn an_empty_clip_by_the_page_number_is_nothing_the_pages_repeat() {
     assert!(text::page_drawings(&doc, 1).unwrap().is_empty(), "{:?}", text::page_drawings(&doc, 1).unwrap().len());
     assert_eq!(text::page_drawings(&doc, 2).unwrap().len(), 1);
 }
+
+/// A row that opens with an em space, which a rewrite draws from another font as a run of its own: the space is
+/// read as part of the row. Left out, the row began after it, and each rewrite of its text, which has the
+/// space, set the letters an em further in.
+#[test]
+fn a_wide_space_drawn_by_itself_opens_the_row_after_it() {
+    let space = "/Span <</ActualText <FEFF2003>>> BDC BT 0.5 g /T1 10 Tf 1 0 0 1 72 700 Tm ( ) Tj ET EMC";
+    for (at, opens) in [(77.0, true), (90.0, false)] {
+        let doc = book(&[&format!("{space} BT 0 g /T1 10 Tf 1 0 0 1 {at} 700 Tm (March projection) Tj ET")]);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let first = &lines[0];
+        assert_eq!(first.text.starts_with('\u{2003}'), opens, "{at}: {:?}", first.text);
+        assert!((first.rect[0] - if opens { 72.0 } else { at }).abs() < 0.01, "{at}: {:?}", first.rect);
+        assert_eq!(first.char_x.len(), first.text.chars().count());
+    }
+}

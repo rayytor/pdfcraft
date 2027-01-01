@@ -670,7 +670,50 @@ fn drop_blank_lines(lines: &mut Vec<TextLine>) {
             l.rules.extend(rules);
         }
     }
+    for i in 1..lines.len() {
+        let (before, after) = lines.split_at_mut(i);
+        if let (Some(space), Some(l)) = (before.last(), after.first_mut())
+            && blank(space)
+            && !blank(l)
+        {
+            open_with_wide_space(space, l);
+        }
+    }
     lines.retain(|l| !blank(l));
+}
+
+/// Puts a wide space (an em space, say) drawn right before line `l`, as a run of its own in another font, back
+/// at the start of it: a rewrite writes it so when the line's own font has none. Left out, the row
+/// began after it, and the next rewrite of the same text set the row that much further in again.
+fn open_with_wide_space(space: &TextLine, l: &mut TextLine) {
+    let wide = |c: char| matches!(c, '\u{2000}'..='\u{200a}' | '\u{3000}');
+    let meets = (l.rect[0] - space.rect[2]).abs() < l.size * 0.1 && (l.origin.baseline - space.origin.baseline).abs() < l.size * 0.05;
+    let alike = l.scope == space.scope && (l.size - space.size).abs() < 0.01 && l.para.zip(space.para).is_none_or(|(a, b)| a == b);
+    if !(space.text.chars().all(wide) && space.upright() && l.upright() && meets && alike) {
+        return;
+    }
+    let count = space.text.chars().count();
+    if l.char_x.len() == l.text.chars().count() && space.char_x.len() == count {
+        l.char_x.splice(0..0, space.char_x.iter().copied());
+    } else {
+        l.char_x.clear();
+    }
+    if l.char_code.len() == l.text.chars().count() {
+        l.char_code.splice(0..0, std::iter::repeat_n(super::interp::NO_CODE, count));
+    }
+    l.text.insert_str(0, &space.text);
+    l.ink.splice(0..0, space.ink.iter().copied());
+    if !l.runs.is_empty() {
+        l.runs.iter_mut().for_each(|(_, end, _)| *end += space.ink.len());
+        l.runs.insert(0, (space.text.clone(), space.ink.len(), false));
+    }
+    l.natural = l.natural.zip(space.natural).map(|(a, b)| a + b);
+    l.rect = union(l.rect, space.rect);
+    l.frame = union(l.frame, space.frame);
+    l.ops.splice(0..0, space.ops.iter().copied());
+    l.para = l.para.or(space.para);
+    l.settings = l.settings.or(space.settings);
+    l.origin = Origin { state: l.origin.state.clone(), ..space.origin.clone() };
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
