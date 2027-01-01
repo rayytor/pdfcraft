@@ -526,17 +526,22 @@ pub fn rewrite_block(doc: &mut Document, page: usize, block: usize, text: Option
     // written (a damaged stream) stays without, and is edited as before.
     let mut work = doc.clone();
     let key = super::text_blocks(&work, page)?.get(block).map(super::BlockKey::of);
-    let block = match super::ids::label_page(&mut work, page) {
-        Ok(()) => key.and_then(|k| k.find(&super::text_blocks(&work, page).ok()?, block)).unwrap_or(block),
+    let (block, adopt) = match super::ids::label_page(&mut work, page, None) {
+        Ok(()) => {
+            let now = super::text_blocks(&work, page)?;
+            let block = key.and_then(|k| k.find(&now, block)).unwrap_or(block);
+            // What the edit writes is this paragraph's, where nothing else on the page is without a number.
+            (block, now.get(block).and_then(|b| b.id).filter(|_| super::ids::all_numbered(&work, page)))
+        }
         Err(_) => {
             work = doc.clone();
-            block
+            (block, None)
         }
     };
     let plain = BlockStyle { ids: false, ..style.clone() };
     let edit = rewrite_block_checked(&mut work, page, block, text, &plain)?;
     let mut labelled = work.clone();
-    if super::ids::label_page(&mut labelled, page).is_ok() {
+    if super::ids::label_page(&mut labelled, page, adopt).is_ok() {
         work = labelled;
     }
     *doc = work;

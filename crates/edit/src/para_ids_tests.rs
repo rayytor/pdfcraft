@@ -60,11 +60,11 @@ fn an_edit_numbers_every_paragraph_of_its_page_and_they_keep_their_numbers() {
 #[test]
 fn numbering_writes_nothing_the_second_time() {
     let mut doc = text_page(PAGE);
-    text::ids::label_page(&mut doc, 0).unwrap();
+    text::ids::label_page(&mut doc, 0, None).unwrap();
     let once = streams(&doc, 0);
-    text::ids::label_page(&mut doc, 0).unwrap();
+    text::ids::label_page(&mut doc, 0, None).unwrap();
     assert_eq!(streams(&doc, 0), once);
-    // One marker before each row: the heading's, and two for each paragraph.
+    // One marker before each run of a row: the heading's, and two for each paragraph.
     assert_eq!(once.join("\n").matches("/PCPara").count(), 5, "{once:?}");
 }
 
@@ -111,6 +111,58 @@ fn deleted_rows_leave_no_marker_behind() {
     for text in ["The first paragraph was typed again with many words so that it takes two rows of the page, or more.", "Short.", "Short again."] {
         text::rewrite_block(&mut doc, 0, 1, Some(text), &with_ids()).unwrap();
     }
-    let rows: usize = text::text_blocks(&doc, 0).unwrap().iter().map(|b| b.rows.len()).sum();
-    assert_eq!(streams(&doc, 0).join("\n").matches("/PCPara").count(), rows);
+    let runs: usize = text::text_blocks(&doc, 0).unwrap().iter().map(|b| b.lines.len()).sum();
+    assert_eq!(streams(&doc, 0).join("\n").matches("/PCPara").count(), runs);
+}
+
+/// On whole files (opt-in: `PARA_IDS_PDFS` names a folder of PDFs, `PARA_IDS_OUT` one to write
+/// to): numbering every page leaves each page's paragraphs as they were guessed, text, box and
+/// rows, and the numbered file is written out so that its pages can be compared with the
+/// original's by a renderer. The files are only read.
+#[test]
+fn numbering_whole_files_leaves_their_paragraphs_as_they_were() {
+    let (Some(from), Some(out)) = (std::env::var_os("PARA_IDS_PDFS"), std::env::var_os("PARA_IDS_OUT")) else {
+        return;
+    };
+    let mut files: Vec<_> =
+        std::fs::read_dir(from).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "pdf")).collect();
+    files.sort();
+    let (mut pages, mut numbered, mut differ) = (0usize, 0usize, Vec::new());
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Ok(mut doc) = Document::open(Arc::new(std::fs::read(&path).unwrap())) else {
+            println!("{name}: not opened");
+            continue;
+        };
+        for page in 0..pdfcraft_model::pages(&doc).len() {
+            pages += 1;
+            let shape =
+                |doc: &Document| text::text_blocks(doc, page).map(|b| b.iter().map(|b| (b.text.clone(), b.rect, b.rows.clone())).collect::<Vec<_>>());
+            let Ok(before) = shape(&doc) else { continue };
+            let mut work = doc.clone();
+            if text::ids::label_page(&mut work, page, None).is_err() {
+                continue;
+            }
+            numbered += 1;
+            let after = shape(&work).unwrap();
+            if after == before {
+                doc = work;
+            } else {
+                let first = before.iter().zip(&after).position(|(a, b)| a != b).unwrap_or(before.len().min(after.len()));
+                differ.push(format!(
+                    "{name} page {}: {} paragraphs, then {}; first that differs: {:?} / {:?}",
+                    page + 1,
+                    before.len(),
+                    after.len(),
+                    before.get(first).map(|b| &b.0),
+                    after.get(first).map(|b| &b.0)
+                ));
+            }
+        }
+        if let Ok(bytes) = write_incremental(&doc, &SaveOptions::default()) {
+            std::fs::write(std::path::Path::new(&out).join(&name), bytes).unwrap();
+        }
+    }
+    println!("{pages} pages, {numbered} numbered, {} regrouped by it", differ.len());
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
 }

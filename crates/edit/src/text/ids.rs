@@ -1,8 +1,8 @@
 //! Paragraph numbers (Dokuman): a page's paragraphs are guessed from where its rows stand, again
 //! on every read, so an edit that moves rows could make the guess come out otherwise: a
 //! paragraph joined its neighbour, or fell in two, and was no longer found. A page that is
-//! edited with [`BlockStyle::ids`](super::BlockStyle::ids) has each row of each paragraph opened
-//! by an empty marker, `/PCPara <</ID n>> BDC EMC`, before the first text the row shows. From
+//! edited with [`BlockStyle::ids`](super::BlockStyle::ids) has each run of each paragraph's rows opened
+//! by an empty marker, `/PCPara <</ID n>> BDC EMC`, before the first text the run shows. From
 //! then on the rows with one number are one paragraph and rows with different numbers are not
 //! ([`group_layout`](crate::text_regions)), and only text without a number is guessed. The
 //! markers draw nothing and are saved with the page.
@@ -23,6 +23,12 @@ const LABEL: &[u8] = b"PCPara";
 /// The count within a page takes this many bits of a number.
 const COUNT_BITS: u32 = 20;
 
+/// Set in the number of a run that carries none yet and is taken for its paragraph's
+/// ([`label_page`]'s `adopt`): such a run joins no paragraph of another number, and whether it
+/// goes on with its own or opens a new one (a line end was typed) is guessed as before. Never
+/// written to a page.
+pub(crate) const ADOPTED: u64 = 1 << 62;
+
 /// The number `op` gives, when it opens a `/PCPara` marker.
 pub(crate) fn label_id(op: &Op) -> Option<u64> {
     if op.name(0) != Some(LABEL) {
@@ -42,16 +48,27 @@ fn label(id: u64) -> [Op; 2] {
     [Op::new("BDC", vec![Object::name("PCPara"), Object::Dict(properties)]), Op::new("EMC", vec![])]
 }
 
-/// Gives every paragraph of `page` a number of its own and writes it before each of its rows: a
+/// Gives every paragraph of `page` a number of its own and writes it before each run of its rows: a
 /// paragraph that has one keeps it, one without gets a new one, and of two that carry the same
 /// one (a paragraph a line end parted) the second gets a new one. Markers no row follows any more
 /// are taken out. Writes nothing when every row already says what it should.
 ///
-/// A row whose first text is shown by an operator that also shows text of another paragraph (one
+/// `adopt` is the number of the paragraph an edit has just rewritten, on a page where every run
+/// had a number before it: the runs without one are then the ones the edit wrote, and are rows of
+/// that paragraph (or of one a line end parted from it), whichever other paragraph they stand
+/// closest to. Guessed, a short last row joined the paragraph under it.
+///
+/// A run whose first text is shown by an operator that also shows text of another paragraph (one
 /// `TJ` across two columns) gets no marker, and stays guessed.
-pub(crate) fn label_page(doc: &mut Document, page: usize) -> Result<(), EditError> {
-    let lines = text_lines(doc, page)?;
-    let blocks = super::page_blocks(doc, page, &lines);
+pub(crate) fn label_page(doc: &mut Document, page: usize, adopt: Option<u64>) -> Result<(), EditError> {
+    let mut lines = text_lines(doc, page)?;
+    let blocks = match adopt {
+        Some(id) => {
+            lines.iter_mut().filter(|l| l.para.is_none()).for_each(|l| l.para = Some(id | ADOPTED));
+            super::group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page))
+        }
+        None => super::page_blocks(doc, page, &lines),
+    };
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
@@ -73,10 +90,10 @@ pub(crate) fn label_page(doc: &mut Document, page: usize) -> Result<(), EditErro
     let mask = (1u64 << COUNT_BITS) - 1;
     let mut next = lines.iter().filter_map(|l| l.para).filter(|id| id & !mask == base).map(|id| id & mask).max().map_or(0, |n| n.saturating_add(1));
     let mut taken: HashSet<u64> = HashSet::new();
-    // For the first text-showing operator of each row: its paragraph's number.
+    // For the first text-showing operator of each run of a row: its paragraph's number.
     let mut want: BTreeMap<usize, u64> = BTreeMap::new();
     for block in &blocks {
-        let id = match block.id {
+        let id = match block.id.map(|id| id & !ADOPTED) {
             Some(id) if taken.insert(id) => id,
             _ => {
                 let id = base | (next & mask);
@@ -85,9 +102,8 @@ pub(crate) fn label_page(doc: &mut Document, page: usize) -> Result<(), EditErro
                 id
             }
         };
-        for row in &block.rows {
-            let first = row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).filter(shows).min();
-            if let Some(first) = first.filter(|op| !shared.contains(op)) {
+        for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
+            if let Some(first) = line.ops.iter().copied().filter(shows).min().filter(|op| !shared.contains(op)) {
                 want.insert(first, id);
             }
         }
@@ -102,6 +118,11 @@ pub(crate) fn label_page(doc: &mut Document, page: usize) -> Result<(), EditErro
     let contents = rewritten_contents(doc, &streams, new_data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
+}
+
+/// Whether every run of text on `page` carries a paragraph's number.
+pub(crate) fn all_numbered(doc: &Document, page: usize) -> bool {
+    text_lines(doc, page).is_ok_and(|lines| lines.iter().all(|l| l.para.is_some()))
 }
 
 /// The paragraph of `blocks` numbered `id`, when exactly one is.

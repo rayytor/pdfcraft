@@ -662,6 +662,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // different widths (`Tz`, pdfTeX).
                 && (prev.origin.bt_op == line.origin.bt_op
                     || (line.scope.is_some() && prev.scope == line.scope)
+                    // Nor are two runs of one numbered paragraph (`/PCPara`): moved down the
+                    // page, each run of a row is a text object of its own.
+                    || (line.para.is_some() && prev.para == line.para)
                     || marked
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
@@ -694,9 +697,22 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // come to stand: the same number goes on, another one starts a paragraph. Not across
             // two marked paragraphs: a line end typed in a numbered paragraph parts it in two,
             // each in a `/P` of its own, before the second has a number of its own.
+            // Rows an edit has just written have their paragraph's number only lent to them
+            // ([`ADOPTED`]): they join no other paragraph.
             if let (Some(of_block), Some(of_row)) = (block.id, row_id) {
+                use crate::text::ids::ADOPTED;
+                if of_block & !ADOPTED != of_row & !ADOPTED {
+                    return false;
+                }
                 let last = block.lines.last().and_then(|i| lines.get(*i));
-                return of_block == of_row && last.is_none_or(|l| l.scope.is_none() || first.scope.is_none() || l.scope == first.scope);
+                if (of_block | of_row) & ADOPTED == 0 {
+                    return last.is_none_or(|l| l.scope.is_none() || first.scope.is_none() || l.scope == first.scope);
+                }
+                // What the edit wrote says itself where a paragraph ends: each is a marked
+                // paragraph of its own. Only beside a row the edit left as it was is it guessed.
+                if let Some((was, now)) = last.and_then(|l| l.scope).zip(first.scope) {
+                    return was == now;
+                }
             }
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
