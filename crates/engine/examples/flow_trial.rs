@@ -18,6 +18,8 @@
 //!
 //! `PAGE=n` (from 1) tries that page only, `DETAIL=1` prints a line for every trial, `SAVE=folder`
 //! saves each trial's file with the added words (`NAME-PAGE.pdf`), `JOBS=n` sets the threads (6).
+//! `PULLS=1` prints what each page answers when it is asked for its text back, `AGAIN=1` asks a page again
+//! once the page after it has its own text back.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -351,7 +353,11 @@ fn pull_back(session: &mut Session, id: DocId, page: usize, openings: &Openings)
             Some(until) => Edit::PullFromNextPageUntil { page: p, until: until.clone() },
             None => Edit::PullFromNextPage { page: p },
         };
-        let pulled = session.apply(id, edit).is_ok();
+        let said = session.apply(id, edit);
+        let pulled = said.is_ok();
+        if std::env::var_os("PULLS").is_some() {
+            println!("  page {} asks for what moved on, until {until:?}: {}", p + 1, said.err().map_or("came".into(), |e| e.to_string()));
+        }
         steps += usize::from(pulled);
         // With AGAIN a page whose text went on over two pages is asked again once the first of them has
         // the rest (Dokuman does not do so yet).

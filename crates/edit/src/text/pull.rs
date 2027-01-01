@@ -69,7 +69,7 @@ const MAX_MIRROR: f64 = 72.0;
 const BACKGROUND: f64 = 0.9;
 /// A drawn box this much of the page's width and height lies behind the page's text area or frames it
 /// (a white sheet under the text, as browsers print one): the text flows within it, and it stays.
-const BACKDROP: f64 = 0.6;
+pub(super) const BACKDROP: f64 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Thing {
@@ -609,7 +609,7 @@ pub enum Onward {
 /// paragraphs of `page` have numbers ([`super::ids`]) the next page's get theirs first, so that what
 /// moves in between them leaves them as they are; what moves keeps its numbers and settings, and
 /// whatever has none afterwards gets one. A move that loses text, or draws some over other text or
-/// off the page's sides, is not made. `step` gives the last page it changed too.
+/// off the page's sides or its top, is not made. `step` gives the last page it changed too.
 fn safely(doc: &mut Document, page: usize, step: impl FnOnce(&mut Document) -> Result<(Onward, usize), EditError>) -> Result<Onward, EditError> {
     let numbered = [page, page + 1].iter().any(|p| super::ids::any_numbered(doc, *p));
     let mut work = doc.clone();
@@ -655,7 +655,7 @@ fn goes_on_from(doc: &Document, page: usize) -> Result<bool, EditError> {
 }
 
 /// Whether text of `pages` is gone in `after`, is there twice, or lies over other text or off the
-/// sides of its page where none did in `before`. Text over or under a page's foot tells nothing: it
+/// sides or the top of its page where none did in `before`. Text over or under a page's foot tells nothing: it
 /// overflowed, and moves on next.
 fn spoils(before: &Document, after: &Document, pages: std::ops::Range<usize>) -> Result<bool, EditError> {
     let mut letters: BTreeMap<char, i64> = BTreeMap::new();
@@ -683,7 +683,9 @@ fn spoils(before: &Document, after: &Document, pages: std::ops::Range<usize>) ->
                 let r = line.rect;
                 if any && r[1] > foot - 1.0 {
                     let centre = (r[0] + r[2]) / 2.0;
-                    wrong += if centre < crop[0] || centre > crop[2] { sign } else { 0 };
+                    // Over its upper edge too: nothing goes up there to move on.
+                    let above = (r[1] + r[3]) / 2.0 > crop[3];
+                    wrong += if centre < crop[0] || centre > crop[2] || above { sign } else { 0 };
                     rows.push(line.ink.into_iter().map(core).collect::<Vec<_>>());
                 }
             }
@@ -1169,6 +1171,20 @@ fn rise_to(body: &Body, opened: Opened) -> Option<f64> {
     body.blocks.iter().find(|b| b.id == Some(opened.id)).map(|b| opened.top - (b.rect[3] - body.media[1]))
 }
 
+/// The things of `body`, a shape that came with what moved on to the page only as far down as where the paragraph
+/// `opened`, which was there before, begins. The ground of a box keeps the size text typed in it gave it, also when
+/// that text is gone: what followed it then stands on its foot, and is not of the box for that.
+fn above_opened(body: &Body, opened: Option<Opened>) -> Vec<(Thing, [f64; 4])> {
+    let mut things = body.things.clone();
+    let of = |t: &Thing| if let Thing::Paragraph(p) = t { body.blocks.get(*p)?.id } else { None };
+    let Some(top) = opened.and_then(|o| things.iter().find(|(t, _)| of(t) == Some(o.id)).map(|(_, r)| r[3])) else { return things };
+    let holds_others = |r: &[f64; 4]| body.things.iter().any(|(t, p)| matches!(t, Thing::Paragraph(_)) && p[1] >= top && p[3] <= r[3] + 1.0);
+    for (_, r) in things.iter_mut().filter(|(t, r)| matches!(t, Thing::Path(_)) && r[3] > top && r[1] < top && holds_others(r)) {
+        r[1] = top;
+    }
+    things
+}
+
 /// Whether the first band of `body` has the paragraph numbered `id` in it.
 fn opens_with(body: &Body, id: u64) -> bool {
     let of = |i: &usize| if let Some((Thing::Paragraph(p), _)) = body.things.get(*i) { body.blocks.get(*p)?.id } else { None };
@@ -1209,12 +1225,12 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: 
     if (here.in_columns() || there.in_columns()) && !known {
         return Ok(false);
     }
-    let rows = bands(&there.things);
+    // What moved on may open as the page did (the head of a table that goes on over pages).
+    let opened = opened_with(doc, page).filter(|_| until.is_some());
+    let rows = bands(&above_opened(&there, opened));
     let Some((_, first_top, first_bottom)) = rows.first().cloned() else {
         return Ok(false);
     };
-    // What moved on may open as the page did (the head of a table that goes on over pages).
-    let opened = opened_with(doc, page).filter(|_| until.is_some());
     // The bands above the paragraph the pull stops at, when there is one on the next page.
     let allowed = until.and_then(|until| {
         let until: String = until.chars().take(UNTIL_LEN).collect();
@@ -1235,7 +1251,7 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: 
     if allowed == Some(0) {
         // All that had moved on is gone (it was deleted there): what was under it goes up to where it was.
         let Some((opened, rise)) = opened.and_then(|o| Some((o, rise_to(&there, o)?))) else { return Ok(false) };
-        if rise.abs() < 0.01 || !opens_with(&there, opened.id) {
+        if rise.abs() < 0.01 || first_number(&there, &rows[0].0) != Some(opened.id) {
             return Ok(false);
         }
         let mut work = doc.clone();
@@ -1252,8 +1268,11 @@ fn pull(doc: &mut Document, page: usize, fixed: Option<(f64, CameFrom)>, until: 
     // A paragraph that goes on needs no two rows on each page: the ones that come back join theirs.
     let first_part = if goes_on.is_some() { 1 } else { MIN_ROWS };
     // What moved on from this page comes back as far under the thing above it as it was.
-    let from = first_number(&there, &rows[0].0).and_then(|id| came_from(doc, page, id));
-    let kept_gap = from.map(|from| from.gap).filter(|_| !here.things.is_empty());
+    let first = first_number(&there, &rows[0].0);
+    let from = first.and_then(|id| came_from(doc, page, id));
+    // What went on from the next page in its turn stood there under the same thing as here before.
+    let on_from_next = || first.and_then(|id| came_from(doc, next, id));
+    let kept_gap = from.or_else(on_from_next).map(|from| from.gap).filter(|_| !here.things.is_empty());
     let gap = match (fixed, &goes_on) {
         (Some((_, from)), _) => from.gap,
         (None, Some(c)) => here.lowest().map_or(DEFAULT_GAP, |end| end - first_top - (c.last - c.step - c.first)),

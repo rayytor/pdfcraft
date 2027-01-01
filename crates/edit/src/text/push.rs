@@ -495,6 +495,15 @@ pub(super) fn move_below(
             all.push((Thing::Path(i), p.rect, p.painted));
         }
     }
+    // A browser draws the ground of a table's cell as a fill as large as the page, in a clip of the cell's
+    // size. Such a fill is no box that holds the paragraph and reaches lower: where it is as the page came,
+    // it ends at the page's foot and holds nothing back, but one that an overflow moved on to this page ends
+    // anywhere, and held back the text under that when rows above it were deleted.
+    let crop = page_dict(doc, page)?.crop(doc);
+    let ground = |t: &Thing, r: &[f64; 4]| {
+        let share = super::pull::BACKDROP;
+        matches!(t, Thing::Path(_)) && r[2] - r[0] >= (crop[2] - crop[0]) * share && r[3] - r[1] >= (crop[3] - crop[1]) * share
+    };
     // What is drawn in the paragraph's row beside it belongs to it: under a numbered item, the
     // numbers of the items below move with their items.
     if change == Move::Closed && row_mates(&all, shape, false).is_some() {
@@ -504,7 +513,6 @@ pub(super) fn move_below(
 
     // The boxes around the paragraph, whose lower edges move too.
     let cut = bottom + row * 0.25;
-    let crop = page_dict(doc, page)?.crop(doc);
     let ctms = transformations(&ops);
     let fixed_boxes: Vec<[f64; 4]> = fixed.iter().map(|i| blocks[*i].rect).collect();
     let mut boxes = shape.text.filter(|_| matches!(change, Move::Down(_))).map(|text| {
@@ -562,7 +570,9 @@ pub(super) fn move_below(
             // is, so what lies under that box stays too: moved up, it would run into the box.
             let held = all
                 .iter()
-                .filter(|(t, r, shown)| *shown && !under(*r) && !is_close(t) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25)
+                .filter(|(t, r, shown)| {
+                    *shown && !ground(t, r) && !under(*r) && !is_close(t) && r[0] < right && r[2] > left && r[1] < bottom - row * 0.25
+                })
                 .map(|(_, r, _)| r[1])
                 .fold(f64::NEG_INFINITY, f64::max);
             // What reaches up into the box by half a row or more is in it, though it ends a little
@@ -612,7 +622,7 @@ pub(super) fn move_below(
                 };
                 let risen = [r[0], r[1] - s, r[2], r[3] - s];
                 let line = |o: &Thing| uprights.iter().any(|u| *o == Thing::Path(u.path));
-                all.iter().any(|(o, at, shown)| *shown && !moving.contains(o) && !line(o) && hits(risen, *at) && !hits(*r, *at))
+                all.iter().any(|(o, at, shown)| *shown && !ground(o, at) && !moving.contains(o) && !line(o) && hits(risen, *at) && !hits(*r, *at))
             });
             if blocked {
                 return None;

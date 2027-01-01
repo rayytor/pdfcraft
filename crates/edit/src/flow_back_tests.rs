@@ -135,3 +135,68 @@ fn a_wide_space_drawn_by_itself_opens_the_row_after_it() {
         assert_eq!(first.char_x.len(), first.text.chars().count());
     }
 }
+
+/// The box of what moved on keeps the size that typed text gave it, and what was under it stands on its foot
+/// once that text is gone. It is not of the box for that: what moved on comes back, and what was there before goes
+/// up to where it was, not over the top of its page.
+#[test]
+fn what_stands_on_the_ground_of_a_moved_box_is_not_of_the_box() {
+    let boxed = format!("0.9 g 60 40 300 60 re f 0 g {}", line(85.0, "A row in a box."));
+    let first = format!("{} {} {boxed}", line(700.0, "First page."), line(160.0, "The row above."));
+    let full = |name: &str| format!("{} {} {}", line(700.0, name), line(660.0, "Its second."), line(100.0, "Its foot."));
+    let mut doc = book(&[&first, &full("Second"), &full("Third"), &full("Fourth")]);
+    text::ids::label_page(&mut doc, 0, None).unwrap();
+    let before = rows(&doc, 1);
+    let until = text::first_band_start(&doc, 1).unwrap().unwrap();
+    assert!(text::push_to_next_page_from(&mut doc, 0, Some(95.0)).unwrap());
+    let blocks = text_blocks(&doc, 1).unwrap();
+    let under = |i: &usize| before.iter().any(|r| blocks[*i].text.starts_with(&r.0));
+    let targets: Vec<ObjectTarget> = (0..blocks.len()).filter(under).map(|index| ObjectTarget { kind: ObjectKind::Text, index }).collect();
+    objects::move_objects(&mut doc, 1, &targets, [0.0, 30.0]).unwrap();
+    raise(&mut doc, "The row above", 60.0);
+    assert!(text::pull_from_next_page_until(&mut doc, 0, &until).unwrap());
+    assert_eq!(rows(&doc, 0).len(), 3, "{:?}", rows(&doc, 0));
+    let now = rows(&doc, 1);
+    assert!(now.len() == 3 && now.iter().zip(&before).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.5), "{now:?} {before:?}");
+}
+
+/// A browser's ground of a table cell, a fill as large as the page in a small clip, that an overflow moved here
+/// ends anywhere on the page: it holds nothing back when rows above it are deleted.
+#[test]
+fn a_ground_as_large_as_the_page_holds_back_nothing() {
+    let ground = "q 72 665 100 50 re W n 1 0 0 1 0 645 cm 0.9 g 0 0 612 792 re f Q 0 g";
+    let long = format!("{} {} {}", line(700.0, "A row of words"), line(688.0, "then another one"), line(676.0, "and the last."));
+    let mut doc = book(&[&format!("{ground} {long} {} {}", line(652.0, "Right under."), line(628.0, "Farther down."))]);
+    let before = rows(&doc, 0);
+    let was = text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    set_text(&mut doc, 0, 0, was.rsplit_once('\n').unwrap().0);
+    let now = rows(&doc, 0);
+    let rise = |from: usize| now[now.len() - from].1 - before[before.len() - from].1;
+    assert!(rise(2) > 5.0 && (rise(1) - rise(2)).abs() < 0.1, "{now:?} {before:?}");
+}
+
+/// Text that went over two pages comes back from the second only once the first has given up its part. It stands as
+/// far under what was above it as it did: the page it came over remembers how far that was.
+#[test]
+fn what_went_on_over_two_pages_comes_back_as_far_under_the_rest() {
+    let row = |(y, name): &(f64, &str)| line(*y, name);
+    let first: String = [(700.0, "First page."), (140.0, "Above."), (80.0, "One."), (-10.0, "Two."), (-60.0, "Three.")].iter().map(row).collect();
+    let full = |name: &str| format!("{} {} {}", line(700.0, name), line(650.0, "Its second."), line(100.0, "Its foot."));
+    let mut doc = book(&[&first, &full("Second"), &full("Third"), &full("Fourth")]);
+    text::ids::label_page(&mut doc, 0, None).unwrap();
+    let before = rows(&doc, 0);
+    let starts: Vec<String> = [1, 2].iter().map(|p| text::first_band_start(&doc, *p).unwrap().unwrap()).collect();
+    assert!(text::push_to_next_page_from(&mut doc, 0, Some(95.0)).unwrap());
+    // Words typed over "One." take the rest down.
+    let typed = (0..text_blocks(&doc, 1).unwrap().len()).filter(|i| text_blocks(&doc, 1).unwrap()[*i].text != "2");
+    let targets: Vec<ObjectTarget> = typed.map(|index| ObjectTarget { kind: ObjectKind::Text, index }).collect();
+    objects::move_objects(&mut doc, 1, &targets, [0.0, -490.0]).unwrap();
+    assert!(text::push_to_next_page_from(&mut doc, 1, Some(95.0)).unwrap());
+    assert_eq!((rows(&doc, 0).len(), rows(&doc, 1).len()), (2, 2), "{:?}", rows(&doc, 1));
+    raise(&mut doc, "Above", 200.0);
+    assert!(text::pull_from_next_page_until(&mut doc, 0, &starts[0]).unwrap());
+    assert!(text::pull_from_next_page_until(&mut doc, 1, &starts[1]).unwrap());
+    assert!(text::pull_from_next_page_until(&mut doc, 0, &starts[0]).unwrap());
+    let now = rows(&doc, 0);
+    assert!(now.len() == 5 && (now[3].1 - now[4].1 - before[3].1 + before[4].1).abs() < 0.5, "{now:?} {before:?}");
+}
