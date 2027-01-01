@@ -363,6 +363,9 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
         return Some(Trial { grown: format!("refused: {said}"), back: None, note: String::new(), numbers: [0; 4] });
     }
     steps += 1;
+    // The number of the paragraph typed in: the document has words of its own that end or start as
+    // the added ones do ("none", "Gone").
+    let typed_in = session.get(id)?.text_blocks(page).iter().find(|b| letters(&b.reflow_text).contains(&letters(&added))).and_then(|b| b.id);
     // What the typing itself drew over other text on its page, before anything moved on.
     let typed_over = misplaced(session.get(id)?, page).1.saturating_sub(wrong[0].1);
 
@@ -451,7 +454,7 @@ fn trial(session: &mut Session, id: DocId, page: usize, all: bool, name: &str) -
     let mut back = None;
     'pages: for p in (page..(at + 1).min(end)).rev() {
         let blocks = session.get(id)?.text_blocks(p);
-        for (i, b) in blocks.iter().enumerate().rev() {
+        for (i, b) in blocks.iter().enumerate().rev().filter(|(_, b)| typed_in.is_none() || b.id == typed_in) {
             let Some(left) = without(&b.reflow_text, &added) else { continue };
             if let Err(e) = session.apply(id, Edit::EditTextBlock { page: p, block: i, text: left, style: style.clone() }) {
                 back = Some(format!("refused: {}", e.to_string().chars().take(110).collect::<String>()));
