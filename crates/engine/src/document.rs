@@ -551,6 +551,13 @@ impl Document {
         crate::guard(|| pdfcraft_edit::paragraph_settings(&editor.cos, page, block)).ok()?.ok()?
     }
 
+    /// The cells of the tables `page` (0-based) draws with lines, each as its box in user space: a
+    /// cell's text stays in its cell (Dokuman). Empty where the page has none or can't be read.
+    pub fn table_cells(&self, page: usize) -> Vec<[f64; 4]> {
+        let Some(editor) = self.editor.as_ref() else { return Vec::new() };
+        crate::guard(|| pdfcraft_edit::table_cells(&editor.cos, page)).ok().and_then(Result::ok).unwrap_or_default()
+    }
+
     /// The baseline, left and right end of each row of paragraph `block` of `page` (0-based), in user space.
     pub fn paragraph_rows(&self, page: usize, block: usize) -> Vec<[f64; 3]> {
         let Some(editor) = self.editor.as_ref() else { return Vec::new() };
