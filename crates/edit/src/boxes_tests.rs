@@ -135,6 +135,30 @@ fn a_clip_around_one_paragraph_grows_with_it() {
     assert!(same(&clips(&doc), &grown), "{:?}", clips(&doc));
 }
 
+/// A one-row cell whose text is clipped to its row (Google Docs clips every cell's text so),
+/// beside a cell of two rows: Enter in it makes a second row that the table's row has room for.
+/// The rules stay where they are, and the clip grows over the new row, which it had cut away: the
+/// row was in the file and shown by nothing.
+#[test]
+fn a_cells_clip_grows_with_a_new_row_that_its_tables_row_has_room_for() {
+    let rules = "0.5 w 60 720 m 540 720 l S 60 680 m 540 680 l S 60 680 m 60 720 l S 300 680 m 300 720 l S 540 680 m 540 720 l S";
+    let left = "q 62 702 236 15 re W n BT /F1 12 Tf 66 705 Td (Left cell) Tj ET Q";
+    let right = "BT /F1 12 Tf 306 705 Td (Right cell has) Tj 0 -15 Td (two rows) Tj ET";
+    let mut doc = text_page(&format!("{rules} {left} {right}"));
+    let (lines, beside) = (painted(&doc), rect(&doc, "Right cell"));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let at = blocks.iter().position(|b| b.text == "Left cell").unwrap_or_else(|| panic!("{blocks:?}"));
+    let style = BlockStyle { push_below: true, ids: true, paragraphs: true, ..BlockStyle::default() };
+    text::rewrite_block(&mut doc, 0, at, Some("Left\ncell"), &style).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        assert!(same(&painted(doc), &lines), "the table's rules stay: {:?}", painted(doc));
+        assert_eq!(rect(doc, "Right cell"), beside);
+        let (clip, new) = (clips(doc)[0], rect(doc, "cell"));
+        assert!(new[3] < 702.0, "the new row stands under the first: {new:?}");
+        assert!(clip[1] <= new[1] + 0.01 && clip[3] >= 716.9, "all of the new row shows: {clip:?} {new:?}");
+    }
+}
+
 /// Two rows of two cells between drawn rules, the upright ones in a piece for each row.
 #[test]
 fn a_tables_row_grows_with_a_cell() {

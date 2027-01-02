@@ -435,6 +435,9 @@ pub(super) fn move_below(
     // In a table's cell the paragraph does not have its room to itself: the row is as high as its
     // fullest cell. Emptied or shorter, it lets what lies under it up only as far as the other
     // cells of its row do (the line under the emptied cell went up alone, and the row came apart).
+    // How much lower the paragraph itself reaches: the clips it stands in make room for that,
+    // however little of it what lies under it has to go down.
+    let own_grown = if let Move::Down(grown) = change { grown } else { 0.0 };
     let change = match change {
         // Higher, it pushes what lies under it down only as far as it comes to reach under the text
         // of the other cells of its row.
@@ -442,8 +445,8 @@ pub(super) fn move_below(
             let others = blocks.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, b)| b.rect);
             match super::cells::row_fall(&super::cells::table_cells(doc, page)?, shape.rect, grown, others) {
                 None => change,
-                Some(fall) if fall < 0.5 => return Ok(Some(0.0)),
-                Some(fall) => Move::Down(fall),
+                // Nothing under it moves for less than half a point; its clips still make room.
+                Some(fall) => Move::Down(if fall < 0.5 { 0.0 } else { fall }),
             }
         }
         Move::Up(_) | Move::Closed => {
@@ -691,8 +694,10 @@ pub(super) fn move_below(
     };
     // The clips the paragraph stands in make room for its new rows too.
     let text = match (shape.text, change) {
-        (Some(text), Move::Down(grown)) => match skip {
-            Some(i) => Some(Edited { rect: text, ops: super::rewrite::paragraph_ops(doc, page, &[i], false)?, down: text[1] - bottom + grown, row }),
+        (Some(text), Move::Down(_)) => match skip {
+            Some(i) => {
+                Some(Edited { rect: text, ops: super::rewrite::paragraph_ops(doc, page, &[i], false)?, down: text[1] - bottom + own_grown, row })
+            }
             None => None,
         },
         _ => None,

@@ -333,6 +333,8 @@ cell drawn as one stroked rectangle is not seen yet.
 - The other way round (`row_fall`): a paragraph that gets higher pushes what lies under it down
   only as far as it comes to reach under the text of the other cells of its row. Enter in a
   one-row cell beside a cell of two rows leaves the row as high as it was.
+  The clips the paragraph stands in still grow by all of its new rows (Google Docs clips every
+  cell's text to the height it had): the new row was in the file and shown by nothing.
 - The gap set between the two paragraphs that Enter makes (`typed_paragraph_gap`) is taken only
   from paragraphs of the same cell: the text of the cell above or below is as far away as the
   table's rows are high, and the new row stood two rows down.
