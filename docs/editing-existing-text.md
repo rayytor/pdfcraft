@@ -330,6 +330,36 @@ cell drawn as one stroked rectangle is not seen yet.
   that loses rows, or all of its text, lets what lies under it up only as far as the other cells
   of its row leave room, and an emptied row keeps the height of one row of text. Before, the
   line under the emptied cell went up alone and the row came apart.
+- The other way round (`row_fall`): a paragraph that gets higher pushes what lies under it down
+  only as far as it comes to reach under the text of the other cells of its row. Enter in a
+  one-row cell beside a cell of two rows leaves the row as high as it was.
+- The gap set between the two paragraphs that Enter makes (`typed_paragraph_gap`) is taken only
+  from paragraphs of the same cell: the text of the cell above or below is as far away as the
+  table's rows are high, and the new row stood two rows down.
 
-Tests: in `cells.rs`. Measured with Dokuman's `check-reflow.sh` (312 edits of table cells in the
-real program, each saved file compared with PDFium).
+### A table exported from Google Docs
+
+Compared with Google Docs' own result for the same key presses (Dokuman's `bench/docs.py`: every
+letter within a point, every table line).
+
+- A list item is one run, `"5.<U+200B> Packing"`: each word is a text object of its own, and the
+  gap after the number is made by where the next word is placed, not by spaces. `marker_gap.rs`
+  keeps that gap (`inline_marker`: the space after the zero-width space starts well past it), for
+  the item's own number, for a new item's number that no source row has ("6." typed under "5."),
+  and for a row drawn anew before (its number, the zero-width space and its text are then three
+  runs). The row is drawn in two pieces at the gap (`run_end`); each piece takes its width from
+  the run's letters.
+- The zero-width space is in no font of the file: Google Docs writes a space glyph that the page
+  says reads as it (`/ActualText`). A rewrite draws it as an empty glyph of the built-in fallback
+  (`is_zero_width_space`), and with a font's own code where a simple font has one. Before, a whole
+  installed font was embedded for it and a warning said letters were drawn in another font.
+- Not done: a table's rows do not move between pages. The table on a page is one band for
+  `push_onward` and `pull_from_next_page` (its lines overlap everything in it), so a row that
+  grows at the foot of a page goes under the margin, and room that an emptied cell leaves is not
+  filled from the next page. Google Docs moves the rows, and the lines of a row split between
+  two pages. Nor is a Google Docs list item outside a table read as a list item
+  (`grouping.rs::opens_with_marker` wants a space right after the point).
+
+Tests: in `cells.rs` and `kept_positions_tests.rs` (`google_docs_item`). Measured with Dokuman's
+`check-reflow.sh` (edits of table cells in the real program, each saved file compared with
+PDFium).
