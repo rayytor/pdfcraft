@@ -432,6 +432,21 @@ pub(super) fn move_below(
 ) -> Result<Option<f64>, EditError> {
     let [left, bottom, right, top] = shape.rect;
     let row = shape.row;
+    // In a table's cell the paragraph does not have its room to itself: the row is as high as its
+    // fullest cell. Emptied or shorter, it lets what lies under it up only as far as the other
+    // cells of its row do (the line under the emptied cell went up alone, and the row came apart).
+    let change = match change {
+        Move::Down(_) => change,
+        Move::Up(_) | Move::Closed => {
+            let lost = if let Move::Up(lost) = change { lost } else { top - bottom };
+            let others = blocks.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, b)| b.rect);
+            match super::cells::row_rise(&super::cells::table_cells(doc, page)?, shape.rect, row, lost, others) {
+                None => change,
+                Some(rise) if rise < 0.5 => return Ok(Some(0.0)),
+                Some(rise) => Move::Up(rise),
+            }
+        }
+    };
     // A neighbour's box may reach a little into the paragraph's (descenders, tight leading).
     let under = |r: [f64; 4]| r[3] <= bottom + row * 0.25;
     // Nor does the box of the paragraph right under it in a tight list say that it is under: its

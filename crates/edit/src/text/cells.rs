@@ -49,6 +49,25 @@ pub fn table_cells(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErr
     Ok(cells_of(&joined(level), &joined(upright)))
 }
 
+/// How far up what lies under a paragraph in a table's cell may go when the paragraph gets lower:
+/// a table's row is as high as its fullest cell, and never lower than one row of text. `rect` is
+/// the paragraph as it was and `row` the height of one of its rows; it loses `lost` of its height
+/// (all of it, when it was emptied). `others` are the page's other paragraphs. `None` for a
+/// paragraph that stands in no cell of `cells`.
+pub(super) fn row_rise(cells: &[[f64; 4]], rect: [f64; 4], row: f64, lost: f64, others: impl Iterator<Item = [f64; 4]>) -> Option<f64> {
+    let holds = |c: &&[f64; 4], r: [f64; 4]| {
+        let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        c[0] <= x && x <= c[2] && c[1] <= y && y <= c[3]
+    };
+    let cell = cells.iter().find(|c| holds(c, rect))?;
+    // The other cells of its row: at its height, elsewhere across the page.
+    let beside = |c: &&[f64; 4]| (c[1] - cell[1]).abs() <= MEET && (c[3] - cell[3]).abs() <= MEET && (c[0] - cell[0]).abs() > MEET;
+    let mates: Vec<&[f64; 4]> = cells.iter().filter(beside).collect();
+    let lowest = others.filter(|r| mates.iter().any(|c| holds(c, *r))).map(|r| r[1]).fold(f64::INFINITY, f64::min);
+    let after = (rect[1] + lost).min(rect[3] - row).max(rect[1]);
+    Some((after.min(lowest) - rect[1].min(lowest)).max(0.0))
+}
+
 /// The pieces of one line as one line: those that stand at one place and touch.
 fn joined(mut lines: Vec<Line>) -> Vec<Line> {
     lines.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -214,6 +233,25 @@ mod tests {
         let cells = cells_of(&joined(level), &joined(upright));
         assert_eq!(cells.len(), 4);
         assert!(cells.contains(&[10.0, 80.0, 60.0, 100.0]));
+    }
+
+    #[test]
+    fn a_row_gets_lower_only_as_far_as_its_fullest_cell_allows() {
+        let (level, upright) = grid();
+        let cells = cells_of(&joined(level), &joined(upright));
+        // The upper left cell's paragraph of two rows, and a neighbour of one row or of three.
+        let mine = [12.0, 82.0, 58.0, 98.0];
+        let short = [62.0, 90.0, 108.0, 98.0];
+        let long = [62.0, 82.0, 108.0, 98.0];
+        // Emptied beside a shorter cell: the row keeps the height of one row of text.
+        assert_eq!(row_rise(&cells, mine, 8.0, 16.0, [short].into_iter()), Some(8.0));
+        // Beside a cell as full as it was, nothing moves; a row lost beside a shorter one moves up a row.
+        assert_eq!(row_rise(&cells, mine, 8.0, 16.0, [long].into_iter()), Some(0.0));
+        assert_eq!(row_rise(&cells, mine, 8.0, 8.0, [short].into_iter()), Some(8.0));
+        // A paragraph of one row that is emptied leaves its row as high as it was.
+        assert_eq!(row_rise(&cells, short, 8.0, 8.0, std::iter::empty()), Some(0.0));
+        // Outside the table the rule says nothing.
+        assert_eq!(row_rise(&cells, [12.0, 20.0, 58.0, 36.0], 8.0, 8.0, std::iter::empty()), None);
     }
 
     #[test]
