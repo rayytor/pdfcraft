@@ -61,6 +61,21 @@ struct Marker {
     inline: bool,
 }
 
+/// The word a row opens with, as a marker would be: its characters up to the first white space,
+/// or up to the end of a zero-width space when it has one (Google Docs writes one after a list
+/// number, and where the text stands close to a wide number no space is read after it:
+/// "14.\u{200B}Checking").
+fn opening_word(chars: impl Iterator<Item = char>) -> String {
+    let mut word = String::new();
+    for c in chars.take_while(|c| !c.is_whitespace()) {
+        if word.ends_with('\u{200B}') && c != '\u{200B}' {
+            break;
+        }
+        word.push(c);
+    }
+    word
+}
+
 /// Whether `text` is a list marker: one sign that is no letter or digit, or up to three digits or
 /// one letter with a point or a bracket after them. Google Docs writes a zero-width space after
 /// the marker ("1.\u{200B}"), which is part of it: without this the gap to the item's text, which
@@ -101,7 +116,7 @@ fn row_marker(block: &TextBlock, row: &[usize], lines: &[TextLine]) -> Option<Ma
     let start = block.spans.iter().find(|(_, i)| *i == index)?.0.start;
     let at = block.editor_text.get(..start)?.chars().count() + lead;
     // The marker as the paragraph's text has it: with the zero-width space after it, when there is one.
-    let word: String = block.editor_text.chars().skip(at).take_while(|c| !c.is_whitespace()).collect();
+    let word = opening_word(block.editor_text.chars().skip(at));
     let text = if word.trim_end_matches('\u{200B}') == text.trim_end_matches('\u{200B}') { word } else { text.to_owned() };
     let spaces = block.editor_text.chars().skip(at + text.chars().count()).take_while(|c| *c == ' ').count();
     let row_end = at + block.editor_text.chars().skip(at).take_while(|c| *c != '\n').count();
@@ -123,11 +138,13 @@ fn inline_marker(block: &TextBlock, index: usize, line: &TextLine) -> Option<Mar
         return None;
     }
     let lead = chars.iter().take_while(|c| c.is_whitespace()).count();
-    let word = chars.iter().skip(lead).take_while(|c| !c.is_whitespace()).count();
-    let text: String = chars.iter().skip(lead).take(word).collect();
+    let text = opening_word(chars.iter().skip(lead).copied());
+    let word = text.chars().count();
     let spaces = chars.iter().skip(lead + word).take_while(|c| **c == ' ').count();
     let body = lead + word + spaces;
-    if !is_marker(&text) || spaces == 0 || chars.get(body).is_none_or(|c| c.is_whitespace()) {
+    // With no space after it, the zero-width space is what parts the marker from its text.
+    let parted = spaces > 0 || text.ends_with('\u{200B}');
+    if !is_marker(&text) || !parted || chars.get(body).is_none_or(|c| c.is_whitespace()) {
         return None;
     }
     // The marker ends where its zero-width space stands, else where the space after it starts (a
@@ -137,7 +154,8 @@ fn inline_marker(block: &TextBlock, index: usize, line: &TextLine) -> Option<Mar
     // Spaces that are as wide as the gap make it themselves, and keep it when the row is drawn anew
     // (an item indented with spaces): only a gap the run moved over is one to keep here.
     let moved = *line.char_x.get(lead + word)? - end;
-    if moved < line.size.abs() * MOVED_ON {
+    // On or back: a rewrite draws the space of a gap narrower than it from before the marker's end.
+    if moved.abs() < line.size.abs() * MOVED_ON {
         return None;
     }
     let start = block.spans.iter().find(|(_, i)| *i == index)?.0.start;
@@ -259,7 +277,7 @@ pub(super) fn marker_gaps(
     let mut start = 0;
     for (number, line) in chars.split(|c| c.0 == '\n').enumerate() {
         let from = start + line.iter().take_while(|c| c.0 == ' ').count();
-        let word: String = line.iter().skip(from - start).take_while(|c| !c.0.is_whitespace()).map(|c| c.0).collect();
+        let word = opening_word(line.iter().skip(from - start).map(|c| c.0));
         let at = from + word.chars().count();
         let spaces = at..at + chars.iter().skip(at).take_while(|c| c.0 == ' ').count();
         start += line.len() + 1;
@@ -279,9 +297,18 @@ pub(super) fn marker_gaps(
         let numbered = |text: &str| is_marker(text) && text.starts_with(|c: char| c.is_ascii_digit());
         let kin = || markers.iter().find(|m| numbered(&m.text) && numbered(&word));
         let Some(marker) = same().find(|m| Some(m.at) == own).or_else(|| same().next()).or_else(kin) else { continue };
-        // As wide as the source's spaces are here: one typed behind them moves the text on.
-        let Some(space) = chars.get(at).filter(|_| !spaces.is_empty()) else { continue };
-        let extra = (marker.gap - measure(&vec![space.clone(); marker.spaces])?).max(0.0);
+        // As wide as the source's spaces are here: one typed behind them moves the text on. After
+        // a zero-width space there may be none (Google Docs, where the text stands close to a
+        // wide number: "14.\u{200B}Checking"): the gap is then all there is between the two.
+        let spaced = match chars.get(at).filter(|_| !spaces.is_empty()) {
+            Some(space) => measure(&vec![space.clone(); marker.spaces])?,
+            None if word.ends_with('\u{200B}') => 0.0,
+            None => continue,
+        };
+        // A gap set inside the run may be narrower than its space (Google Docs puts the text of
+        // "10." where that of "1." is): the text then starts that much before the space ends.
+        let extra = marker.gap - spaced;
+        let extra = if marker.inline || word.ends_with('\u{200B}') { extra } else { extra.max(0.0) };
         // Only between two runs, where the row is drawn on from a place of its own.
         let parted = match (chars.get(at.saturating_sub(1)), chars.get(spaces.end).filter(|c| c.0 != '\n')) {
             (Some(marker), Some(text)) => (marker.1, &marker.2) != (text.1, &text.2),

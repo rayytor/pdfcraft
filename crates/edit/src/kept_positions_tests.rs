@@ -716,8 +716,14 @@ fn pasted_lines_wrap_at_the_left_edge_and_leave_the_signature_line_where_it_stoo
 /// zero-width space (code 0x80) after the number's point, and the item's text 8 pt after it with no
 /// space drawn between. The engine reads the row as one run, "5.\u{200B} Packing".
 fn google_docs_item() -> Document {
+    google_docs_list_item("5.", 82.0, "Packing")
+}
+
+/// [`google_docs_item`] with the number `number`, which ends at `end`, and the text `text`: the
+/// text starts at 90, whatever the number's width.
+fn google_docs_list_item(number: &str, end: f64, text: &str) -> Document {
     let word = |x: f64, text: &str| format!("BT /T1 10 Tf 1 0 0 1 {x} 700 Tm ({text}) Tj ET ");
-    let content = [word(72.0, "5."), word(82.0, "\\200"), word(90.0, "Packing")].concat();
+    let content = [word(72.0, number), word(end, "\\200"), word(90.0, text)].concat();
     let widths = std::iter::repeat_n("500", 96).chain(std::iter::once("0")).collect::<Vec<_>>().join(" ");
     let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def 1 begincodespacerange <00> <FF> endcodespacerange \
                 1 beginbfrange <20> <7F> <0020> endbfrange 1 beginbfchar <80> <200B> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
@@ -778,4 +784,23 @@ fn a_new_item_of_a_google_docs_list_stands_like_the_item_it_was_split_from() {
     assert_eq!(word_starts(&doc, "cking"), [(90.0, 688.0)]);
     assert_eq!(word_starts(&doc, "5."), [(72.0, 700.0)]);
     assert_eq!(word_starts(&doc, "6."), [(72.0, 688.0)]);
+}
+
+/// A wide number of a Google Docs list: its text starts where that of a narrow number does, less
+/// than a space after the number, so that no space may be read between them
+/// ("14.\u{200B}Checking"). The text keeps its place when a letter is typed, and again when
+/// one is typed into the row drawn anew.
+#[test]
+fn the_text_close_after_a_wide_google_docs_list_number_keeps_its_place() {
+    let mut doc = google_docs_list_item("14.", 87.0, "Checking");
+    assert_eq!(word_starts(&doc, "Checking"), [(90.0, 700.0)]);
+    let typed = || text::BlockStyle { push_below: true, ids: true, paragraphs: true, list_item: true, ..Default::default() };
+    for (from, to) in [("Checking", "Checkings"), ("Checkings", "Checkingsx")] {
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        let draft = block.editor_text.replacen(from, to, 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &typed()).unwrap();
+        doc = reopen(&doc);
+        assert_eq!(word_starts(&doc, to), [(90.0, 700.0)], "{from} to {to}");
+        assert_eq!(word_starts(&doc, "14."), [(72.0, 700.0)]);
+    }
 }
