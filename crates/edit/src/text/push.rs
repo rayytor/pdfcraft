@@ -436,7 +436,16 @@ pub(super) fn move_below(
     // fullest cell. Emptied or shorter, it lets what lies under it up only as far as the other
     // cells of its row do (the line under the emptied cell went up alone, and the row came apart).
     let change = match change {
-        Move::Down(_) => change,
+        // Higher, it pushes what lies under it down only as far as it comes to reach under the text
+        // of the other cells of its row.
+        Move::Down(grown) => {
+            let others = blocks.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, b)| b.rect);
+            match super::cells::row_fall(&super::cells::table_cells(doc, page)?, shape.rect, grown, others) {
+                None => change,
+                Some(fall) if fall < 0.5 => return Ok(Some(0.0)),
+                Some(fall) => Move::Down(fall),
+            }
+        }
         Move::Up(_) | Move::Closed => {
             let lost = if let Move::Up(lost) = change { lost } else { top - bottom };
             let others = blocks.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, b)| b.rect);

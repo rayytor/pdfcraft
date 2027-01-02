@@ -67,7 +67,7 @@ impl SubstituteKind {
 /// head's em space, which its font has no code for, raised the warning that letters were drawn
 /// in another font).
 pub(crate) fn note_substitute(list: &mut Vec<FontSubstitute>, requested: &str, used: &str, kind: SubstituteKind, ch: char) {
-    if ch.is_whitespace() {
+    if ch.is_whitespace() || super::fallback::is_zero_width_space(ch) {
         return;
     }
     let requested = super::strip_subset_tag(requested);
@@ -564,7 +564,8 @@ fn rewrite_block_checked(doc: &mut Document, page: usize, block: usize, text: Op
     let style = if style.paragraphs && style.typed_gap.is_none() && text.is_some_and(|t| t.contains('\n')) {
         let lines = super::text_lines(doc, page)?;
         let blocks = group_blocks_around(&lines, &|| super::push::drawn_boxes(doc, page));
-        match typed_paragraph_gap(&lines, &blocks, block, text, style, &|| super::push::furniture_where(doc, page, &blocks, true)) {
+        let cells = || super::cells::table_cells(doc, page).unwrap_or_default();
+        match typed_paragraph_gap(&lines, &blocks, block, text, style, &|| super::push::furniture_where(doc, page, &blocks, true), &cells) {
             Some(gap) => {
                 gapped = BlockStyle { typed_gap: Some(gap), ..style.clone() };
                 &gapped
@@ -930,12 +931,12 @@ pub(crate) fn bullet_sign(c: char) -> bool {
 }
 
 /// Whether `line` opens with a list marker: a bullet ([`bullet_sign`]), or up to four digits and a
-/// point, then a space.
+/// point, then a space. Google Docs writes a zero-width space between the point and the space.
 fn opens_with_marker(line: &str) -> bool {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     match digits {
         0 => line.strip_prefix(bullet_sign).is_some_and(|rest| rest.starts_with(' ')),
-        1..=4 => line[digits..].starts_with(". "),
+        1..=4 => line[digits..].strip_prefix('.').is_some_and(|rest| rest.trim_start_matches('\u{200B}').starts_with(' ')),
         _ => false,
     }
 }
@@ -2009,7 +2010,11 @@ pub(super) fn listing_width(blocks: &[TextBlock], at: usize) -> Option<f64> {
 /// The gap to set between the paragraphs that a line end typed into paragraph `at` makes of it
 /// (user space): the one the page has between its paragraphs of the same size, above or below
 /// this one (the least of them); its page number and running lines (`furniture`) are none. `None`
-/// when no line end was added, a gap was asked for, or the page has no gap to follow.
+/// when no line end was added, a gap was asked for, or the page has no gap to follow. Only the
+/// paragraphs of the same table cell (`cells`: the page's) count, or for a paragraph in no cell
+/// those in none: the text of the cell above or below is as far away as the table's rows are
+/// high, which is no gap between paragraphs (a list item split in a Google Docs table stood two
+/// rows under its first half).
 fn typed_paragraph_gap(
     lines: &[TextLine],
     blocks: &[TextBlock],
@@ -2017,6 +2022,7 @@ fn typed_paragraph_gap(
     text: Option<&str>,
     style: &BlockStyle,
     furniture: &dyn Fn() -> std::collections::BTreeSet<usize>,
+    cells: &dyn Fn() -> Vec<[f64; 4]>,
 ) -> Option<f64> {
     let this = blocks.get(at)?;
     let added = text.is_some_and(|t| line_end_added(t, &this.reflow_text));
@@ -2045,10 +2051,15 @@ fn typed_paragraph_gap(
     // The distance to the page number is no gap between paragraphs: a paragraph split at the foot of
     // a page was set so far apart that its last row ran into the number.
     let fixed = furniture();
+    let cells = cells();
+    let own_cell = super::cells::cell_of(&cells, this.rect);
     // The gap to the nearest paragraph above and to the nearest below.
     let (mut above, mut below): (Option<f64>, Option<f64>) = (None, None);
     for (i, b) in blocks.iter().enumerate() {
         if i == at || fixed.contains(&i) || b.invisible || b.rotation.abs() >= 0.01 || (b.size - this.size).abs() > 1.0 || !column(b) {
+            continue;
+        }
+        if super::cells::cell_of(&cells, b.rect) != own_cell {
             continue;
         }
         let (Some(b_first), Some(b_last)) = (baseline(b.rows.first()), baseline(b.rows.last())) else { continue };
@@ -2091,11 +2102,11 @@ pub(crate) fn rewrite_block_from(
     // A line end typed into a paragraph makes a paragraph of its own, set apart from the one it
     // was split from as paragraphs of the page are (Dokuman, as in Word).
     let spaced;
-    let style = match style
-        .typed_gap
-        .filter(|_| style.space_after.is_none())
-        .or_else(|| typed_paragraph_gap(&lines, &blocks, block, text, style, &|| super::push::furniture_where(doc, page, &blocks, true)))
-    {
+    let style = match style.typed_gap.filter(|_| style.space_after.is_none()).or_else(|| {
+        let furniture = || super::push::furniture_where(doc, page, &blocks, true);
+        let cells = || super::cells::table_cells(doc, page).unwrap_or_default();
+        typed_paragraph_gap(&lines, &blocks, block, text, style, &furniture, &cells)
+    }) {
         Some(gap) => {
             spaced = BlockStyle { space_after: Some(gap), ..style.clone() };
             &spaced

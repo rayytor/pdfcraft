@@ -1,10 +1,10 @@
 use super::super::TextScript;
 use super::super::decor::{STRIKETHROUGH, UNDERLINE, WEIGHT, highlight_ops, mark_script, rule_ops, rules_with};
-use super::super::fallback::{letter_widths, other_weight};
+use super::super::fallback::{empty_glyph, is_zero_width_space, letter_widths, other_weight};
 use super::super::interp::TextState;
 use super::flow::{Flow, FlowShape, Slot};
 use super::grouping::{across, is_centred, justified_edge, row_rect, row_visible_left, tab_hang};
-use super::marker_gap::{ARROW, DraftRows, MarkerGaps, RowGap, item_beside_bare_arrow, marker_gaps, measured_rows, step_over};
+use super::marker_gap::{ARROW, DraftRows, MarkerGaps, RowGap, item_beside_bare_arrow, marker_gaps, measured_rows, run_end, step_over};
 use super::{
     BlockStyle, CraftFont, Dict, Document, EditError, FontSubstitute, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString,
     Pieces, RangeStyle, SubstituteKind, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, bullet_sign, coincident_ops, content_streams,
@@ -512,7 +512,7 @@ impl CharacterPreparation<'_> {
                         note_substitute(&mut resolver.substitutes, &source.base_font, &used, kind, ch);
                     }
                     name
-                } else if let Some(name) = resolver.installed_font(source, ch, &text)? {
+                } else if let Some(name) = if is_zero_width_space(ch) { None } else { resolver.installed_font(source, ch, &text)? } {
                     substituted = resolver.substitutes.last().map(|s| s.used.clone());
                     name
                 } else if needs_type3(&text) {
@@ -573,7 +573,13 @@ impl FallbackBuilder {
             *index
         } else {
             let (faces, _) = type3_faces(text, source_family(&source.base_font), source.bold)?;
-            let face = fallback_face(&faces, &[ch], |face, ch| japanese_glyph_from(face, ch).is_ok()).ok_or_else(|| no_fallback_font(text))?;
+            // A zero-width space has an outline in no face: the first one holds its empty glyph.
+            let face = if is_zero_width_space(ch) {
+                faces.first().copied()
+            } else {
+                fallback_face(&faces, &[ch], |face, ch| japanese_glyph_from(face, ch).is_ok())
+            }
+            .ok_or_else(|| no_fallback_font(text))?;
             let index = self.groups.iter().position(|group| std::ptr::eq(group.face, face)).unwrap_or_else(|| {
                 let index = self.groups.len();
                 self.groups.push(FallbackGroup { face, seen: Default::default(), glyphs: Vec::new(), positions: Vec::new() });
@@ -590,7 +596,8 @@ impl FallbackBuilder {
                     self.budget
                 )));
             }
-            let (path, width) = type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))?;
+            let (path, width) =
+                if is_zero_width_space(ch) { empty_glyph() } else { type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))? };
             let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
                 .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
             group.glyphs.push(Type3Glyph { code, ch, path, width });
@@ -4655,10 +4662,21 @@ pub(crate) fn rewrite_styled_block(
         // place as widening them takes it.
         x -= opening_stretch(lead, stretch, exact_row.is_some(), shaped_runs.contains_key(&(row_index, 0)));
         let mut pos = 0;
+        // Where the run began whose second piece is drawn next, when it was cut at a marker's gap:
+        // what is known of a run is kept by where it begins.
+        let mut cut_from: Option<usize> = None;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
             let source = lines.get(item.1).unwrap_or(first);
-            let end = styled_run_end(row, pos);
+            let whole_end = styled_run_end(row, pos);
+            // A shaped run keeps its glyphs together.
+            let end = if shaped_runs.contains_key(&(row_index, pos)) { whole_end } else { run_end(marker_gap, pos, whole_end) };
+            let run_start = cut_from.take().unwrap_or(pos);
+            if end < whole_end {
+                cut_from = Some(run_start);
+            }
+            let piece_widths =
+                char_advances.get(&(row_index, run_start)).and_then(|widths| widths.get(pos - run_start..end - run_start)).unwrap_or(&[]);
             x += step_over(&mut marker_gap, pos, stretch);
             let segment = row.get(pos..end).unwrap_or_default();
             let string: String = segment.iter().map(|c| c.0).collect();
@@ -4706,7 +4724,11 @@ pub(crate) fn rewrite_styled_block(
             let (ax, ay) = back.apply(drawn_x - source.origin.x, run_baseline - source.origin.baseline);
             tm[4] += ax;
             tm[5] += ay;
-            let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
+            let mut segment_width = if run_start == pos && end == whole_end {
+                segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0)
+            } else {
+                piece_widths.iter().sum()
+            };
             let mut stretched = Vec::new();
             let mut kept_widths = None;
             // Each run in its own graphics state, restating what its source set inside its text
@@ -4760,8 +4782,7 @@ pub(crate) fn rewrite_styled_block(
             }
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
             // own style for the underline and strikethrough. Stroke each run separately.
-            let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or(&[]);
-            let widths = kept_widths.as_deref().unwrap_or(widths);
+            let widths = kept_widths.as_deref().unwrap_or(piece_widths);
             let deco_runs = segment_underline_runs(widths, segment_width, x, item.1, space_styles.get(row_index).map(Vec::as_slice), pos, &stretched);
             // The highlight goes behind the letters, before them.
             let behind = run_highlights(&deco_runs, lines, first, &size_of, back, o.ctm, run_baseline);

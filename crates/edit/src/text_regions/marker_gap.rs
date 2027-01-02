@@ -39,7 +39,7 @@ fn bare_arrow_marker(block: &TextBlock, lines: &[TextLine]) -> Option<Marker> {
     let (arrow, text) = (lines.get(arrow)?, lines.get(text)?);
     let (start, left) = (arrow.visible_left(), text.visible_left());
     let end = block.editor_text.chars().count();
-    Some(Marker { text: ARROW.to_string(), gap: left - arrow.rect[2], left, spaces: 1, start, at: 0, end })
+    Some(Marker { text: ARROW.to_string(), gap: left - arrow.rect[2], left, spaces: 1, start, at: 0, end, inline: false })
 }
 
 /// A row of the source that opens with a marker: the marker, where the text after it starts from
@@ -56,11 +56,17 @@ struct Marker {
     at: usize,
     /// Where the row's text ends in the editor text (in characters).
     end: usize,
+    /// The marker and the text after it are one run of the source, which sets the gap inside it
+    /// (Google Docs): the rewrite draws the row in two pieces there.
+    inline: bool,
 }
 
 /// Whether `text` is a list marker: one sign that is no letter or digit, or up to three digits or
-/// one letter with a point or a bracket after them.
+/// one letter with a point or a bracket after them. Google Docs writes a zero-width space after
+/// the marker ("1.\u{200B}"), which is part of it: without this the gap to the item's text, which
+/// Google Docs sets by placing it, closed at the first letter typed.
 fn is_marker(text: &str) -> bool {
+    let text = text.trim_end_matches('\u{200B}');
     let mut chars = text.chars();
     let (first, last) = (chars.next(), chars.next_back());
     match (first, last) {
@@ -76,8 +82,12 @@ fn is_marker(text: &str) -> bool {
 /// The marker `row` opens with, when the text after it is on the row too; without a tab between
 /// them, which keeps its width itself.
 fn row_marker(block: &TextBlock, row: &[usize], lines: &[TextLine]) -> Option<Marker> {
-    let mut runs = row.iter().filter_map(|i| Some((*i, lines.get(*i)?))).filter(|(_, l)| !l.text.trim().is_empty() || l.text.contains('\t'));
-    let ((index, marker), (_, body)) = (runs.next()?, runs.next()?);
+    // A run of nothing but a zero-width space (the one after a Google Docs list number, once the
+    // row was drawn anew) is no text after the marker: the gap is to the run after it.
+    let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c == '\u{200B}');
+    let mut runs = row.iter().filter_map(|i| Some((*i, lines.get(*i)?))).filter(|(_, l)| !blank(&l.text) || l.text.contains('\t'));
+    let (index, marker) = runs.next()?;
+    let Some((_, body)) = runs.next() else { return inline_marker(block, index, marker) };
     let text = marker.text.trim();
     if !marker.upright() || !body.upright() || !is_marker(text) || marker.text.contains('\t') || body.text.trim_start_matches(' ').starts_with('\t') {
         return None;
@@ -90,10 +100,50 @@ fn row_marker(block: &TextBlock, row: &[usize], lines: &[TextLine]) -> Option<Ma
         .unwrap_or(marker.rect[2]);
     let start = block.spans.iter().find(|(_, i)| *i == index)?.0.start;
     let at = block.editor_text.get(..start)?.chars().count() + lead;
+    // The marker as the paragraph's text has it: with the zero-width space after it, when there is one.
+    let word: String = block.editor_text.chars().skip(at).take_while(|c| !c.is_whitespace()).collect();
+    let text = if word.trim_end_matches('\u{200B}') == text.trim_end_matches('\u{200B}') { word } else { text.to_owned() };
     let spaces = block.editor_text.chars().skip(at + text.chars().count()).take_while(|c| *c == ' ').count();
     let row_end = at + block.editor_text.chars().skip(at).take_while(|c| *c != '\n').count();
     let (start, left) = (marker.visible_left(), body.visible_left());
-    Some(Marker { text: text.to_owned(), gap: left - end, left, spaces, start, at, end: row_end })
+    Some(Marker { text, gap: left - end, left, spaces, start, at, end: row_end, inline: false })
+}
+
+/// How far past a marker, in the size of its letters, the space after it starts when the run moved
+/// on between them: more than kerning does.
+const MOVED_ON: f64 = 0.15;
+
+/// The marker a row opens with when the row is one run, `line`, that sets the gap to its text by
+/// moving on inside the run (Google Docs: "1.\u{200B} Mixing", the space after the zero-width space
+/// starting well past it). A marker with only its space after it is none: nothing of such a row is
+/// lost when it is drawn anew.
+fn inline_marker(block: &TextBlock, index: usize, line: &TextLine) -> Option<Marker> {
+    let chars: Vec<char> = line.text.chars().collect();
+    if !line.upright() || line.text.contains('\t') || line.char_x.len() != chars.len() {
+        return None;
+    }
+    let lead = chars.iter().take_while(|c| c.is_whitespace()).count();
+    let word = chars.iter().skip(lead).take_while(|c| !c.is_whitespace()).count();
+    let text: String = chars.iter().skip(lead).take(word).collect();
+    let spaces = chars.iter().skip(lead + word).take_while(|c| **c == ' ').count();
+    let body = lead + word + spaces;
+    if !is_marker(&text) || spaces == 0 || chars.get(body).is_none_or(|c| c.is_whitespace()) {
+        return None;
+    }
+    // The marker ends where its zero-width space stands, else where the space after it starts (a
+    // space the source did not draw stands where the text does, and shows no gap).
+    let shown = text.trim_end_matches('\u{200B}').chars().count();
+    let (end, left) = (*line.char_x.get(lead + shown)?, *line.char_x.get(body)?);
+    // Spaces that are as wide as the gap make it themselves, and keep it when the row is drawn anew
+    // (an item indented with spaces): only a gap the run moved over is one to keep here.
+    let moved = *line.char_x.get(lead + word)? - end;
+    if moved < line.size.abs() * MOVED_ON {
+        return None;
+    }
+    let start = block.spans.iter().find(|(_, i)| *i == index)?.0.start;
+    let at = block.editor_text.get(..start)?.chars().count() + lead;
+    let row_end = at + block.editor_text.chars().skip(at).take_while(|c| *c != '\n').count();
+    Some(Marker { text, gap: left - end, left, spaces, start: line.visible_left(), at, end: row_end, inline: true })
 }
 
 /// The gap of a draft line's marker: the spaces it is drawn with (their places in the draft) and how
@@ -101,6 +151,8 @@ fn row_marker(block: &TextBlock, row: &[usize], lines: &[TextLine]) -> Option<Ma
 struct MarkerGap {
     spaces: std::ops::Range<usize>,
     extra: f64,
+    /// The source had the marker and its text in one run ([`Marker::inline`]).
+    inline: bool,
 }
 
 /// The gaps of the draft's lines that open an item, by line; see [`marker_gaps`].
@@ -144,7 +196,7 @@ impl MarkerGaps {
         rows.map(|((soft, line), range)| {
             let gap = self.gaps.get(line).filter(|_| !soft)?;
             let within = |at: usize| at.checked_sub(range.start);
-            Some(RowGap { spaces: within(gap.spaces.start)?..within(gap.spaces.end)?, extra: gap.extra })
+            Some(RowGap { spaces: within(gap.spaces.start)?..within(gap.spaces.end)?, extra: gap.extra, inline: gap.inline })
         })
         .collect()
     }
@@ -154,6 +206,7 @@ impl MarkerGaps {
 pub(super) struct RowGap {
     pub(super) spaces: std::ops::Range<usize>,
     extra: f64,
+    inline: bool,
 }
 
 /// How wide each row is, with the gap after its marker.
@@ -164,6 +217,13 @@ pub(super) fn measured_rows(
 ) -> Result<Vec<f64>, EditError> {
     let extra = |row: usize| gaps.get(row).and_then(Option::as_ref).map_or(0.0, |gap| gap.extra);
     rows.iter().enumerate().map(|(r, row)| Ok(measure(row)? + extra(r))).collect()
+}
+
+/// Where the run that starts at `pos` and would end at `end` ends: at the gap of a marker that the
+/// source had in one run with its text, when that gap is inside the run, so that the row is drawn
+/// on from a place of its own after the gap. Other markers are runs of their own already.
+pub(super) fn run_end(gap: Option<&RowGap>, pos: usize, end: usize) -> usize {
+    gap.filter(|gap| gap.inline).map(|gap| gap.spaces.start).filter(|at| pos < *at && *at < end).unwrap_or(end)
 }
 
 /// How far to move on before drawing the run at `pos` of a row: between a marker's run and its
@@ -214,7 +274,11 @@ pub(super) fn marker_gaps(
             lefts.insert(number, bare(m)?);
         }
         let same = || markers.iter().filter(|m| m.text == word);
-        let Some(marker) = same().find(|m| Some(m.at) == own).or_else(|| same().next()) else { continue };
+        // A new item of a numbered list has a number no source row has ("6." typed under "5."):
+        // it is set like the paragraph's other numbers.
+        let numbered = |text: &str| is_marker(text) && text.starts_with(|c: char| c.is_ascii_digit());
+        let kin = || markers.iter().find(|m| numbered(&m.text) && numbered(&word));
+        let Some(marker) = same().find(|m| Some(m.at) == own).or_else(|| same().next()).or_else(kin) else { continue };
         // As wide as the source's spaces are here: one typed behind them moves the text on.
         let Some(space) = chars.get(at).filter(|_| !spaces.is_empty()) else { continue };
         let extra = (marker.gap - measure(&vec![space.clone(); marker.spaces])?).max(0.0);
@@ -223,8 +287,8 @@ pub(super) fn marker_gaps(
             (Some(marker), Some(text)) => (marker.1, &marker.2) != (text.1, &text.2),
             _ => false,
         };
-        if parted {
-            gaps.insert(number, MarkerGap { spaces, extra });
+        if parted || marker.inline {
+            gaps.insert(number, MarkerGap { spaces, extra, inline: marker.inline });
             lefts.insert(number, hung.unwrap_or(marker.left));
         }
     }

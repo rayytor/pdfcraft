@@ -1558,9 +1558,12 @@ impl Metrics {
         Some(self.outlined_cids.get(cid as usize / 64).is_some_and(|w| (*w >> (cid % 64)) & 1 == 1))
     }
 
-    /// Whether `code` shows exactly `c` and has a glyph for it.
+    /// Whether `code` shows exactly `c` and has a glyph for it. A zero-width space (U+200B) draws
+    /// nothing and is no wider than nothing: a simple font's code that reads as it is its glyph,
+    /// though a width of 0 otherwise says a subset dropped the glyph.
     fn shows(&self, code: u32, c: char) -> bool {
-        self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
+        let empty = c == '\u{200B}' && !self.composite && !self.glyphless;
+        self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && (empty || self.has_glyph(code))
     }
 
     /// The bytes that show `text` in this font, or `None` if some character has no code or

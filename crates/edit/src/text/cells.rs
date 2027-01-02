@@ -49,6 +49,12 @@ pub fn table_cells(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErr
     Ok(cells_of(&joined(level), &joined(upright)))
 }
 
+/// The cell of `cells` that the paragraph with the box `rect` stands in: the one its middle is in.
+pub(super) fn cell_of(cells: &[[f64; 4]], rect: [f64; 4]) -> Option<usize> {
+    let (x, y) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+    cells.iter().position(|c| c[0] <= x && x <= c[2] && c[1] <= y && y <= c[3])
+}
+
 /// How far up what lies under a paragraph in a table's cell may go when the paragraph gets lower:
 /// a table's row is as high as its fullest cell, and never lower than one row of text. `rect` is
 /// the paragraph as it was and `row` the height of one of its rows; it loses `lost` of its height
@@ -66,6 +72,28 @@ pub(super) fn row_rise(cells: &[[f64; 4]], rect: [f64; 4], row: f64, lost: f64, 
     let lowest = others.filter(|r| mates.iter().any(|c| holds(c, *r))).map(|r| r[1]).fold(f64::INFINITY, f64::min);
     let after = (rect[1] + lost).min(rect[3] - row).max(rect[1]);
     Some((after.min(lowest) - rect[1].min(lowest)).max(0.0))
+}
+
+/// How far down what lies under a paragraph in a table's cell has to go when the paragraph gets
+/// `grown` higher (`rect` is the paragraph as it was): only as far as it comes to reach under the
+/// text of the other cells of its row, which is as high as its fullest cell (Enter in a one-row
+/// cell beside a cell of two rows made the whole row a row higher; in Google Docs it stays).
+/// `others` are the page's other paragraphs. `None` for a paragraph that stands in no cell of
+/// `cells`, and for one with another paragraph of its own cell under it, which has to go down by
+/// all of it.
+pub(super) fn row_fall(cells: &[[f64; 4]], rect: [f64; 4], grown: f64, others: impl Iterator<Item = [f64; 4]>) -> Option<f64> {
+    let own = cell_of(cells, rect)?;
+    let cell = cells.get(own)?;
+    let beside = |c: &[f64; 4]| (c[1] - cell[1]).abs() <= MEET && (c[3] - cell[3]).abs() <= MEET && (c[0] - cell[0]).abs() > MEET;
+    let mut lowest = f64::INFINITY;
+    for other in others {
+        match cell_of(cells, other).and_then(|i| Some((i, cells.get(i)?))) {
+            Some((i, _)) if i == own && other[3] <= rect[1] + 1.0 => return None,
+            Some((_, c)) if beside(c) => lowest = lowest.min(other[1]),
+            _ => {}
+        }
+    }
+    Some((rect[1].min(lowest) - (rect[1] - grown).min(lowest)).max(0.0))
 }
 
 /// The pieces of one line as one line: those that stand at one place and touch.
@@ -252,6 +280,25 @@ mod tests {
         assert_eq!(row_rise(&cells, short, 8.0, 8.0, std::iter::empty()), Some(0.0));
         // Outside the table the rule says nothing.
         assert_eq!(row_rise(&cells, [12.0, 20.0, 58.0, 36.0], 8.0, 8.0, std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_row_gets_higher_only_when_its_fullest_cell_does() {
+        let (level, upright) = grid();
+        let cells = cells_of(&joined(level), &joined(upright));
+        // The upper left cell's paragraph of one row, beside a cell of two rows.
+        let mine = [12.0, 90.0, 58.0, 98.0];
+        let long = [62.0, 82.0, 108.0, 98.0];
+        // One more row still ends where the other cell's text does: nothing moves.
+        assert_eq!(row_fall(&cells, mine, 8.0, [long].into_iter()), Some(0.0));
+        // Two more rows end a row under it: the row gets that much higher.
+        assert_eq!(row_fall(&cells, mine, 16.0, [long].into_iter()), Some(8.0));
+        // Alone in its row it takes all of it; outside the table the rule says nothing.
+        assert_eq!(row_fall(&cells, mine, 8.0, std::iter::empty()), Some(8.0));
+        assert_eq!(row_fall(&cells, [12.0, 20.0, 58.0, 36.0], 8.0, std::iter::empty()), None);
+        // Another paragraph of the same cell under it must go down by all of it.
+        let under = [12.0, 82.0, 58.0, 89.0];
+        assert_eq!(row_fall(&cells, mine, 8.0, [under, long].into_iter()), None);
     }
 
     #[test]

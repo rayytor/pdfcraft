@@ -25,6 +25,21 @@ pub(super) fn is_variation_selector(ch: char) -> bool {
     matches!(u32::from(ch), 0xFE00..=0xFE0F)
 }
 
+/// A zero-width space (U+200B): it draws nothing and takes no room. Google Docs writes one after
+/// each list number, as a space glyph the page says reads as it (`/ActualText`), so no font of the
+/// file has a code for it. A rewrite draws it as an empty glyph of the built-in fallback, as a
+/// variation selector is: a whole installed font was embedded for it (a file of 68 KB grew to
+/// 355 KB), with the warning that letters were drawn in another font.
+pub(crate) fn is_zero_width_space(ch: char) -> bool {
+    ch == '\u{200B}'
+}
+
+/// The glyph of a character that draws nothing ([`is_zero_width_space`]): nothing painted, zero
+/// advance.
+pub(crate) fn empty_glyph() -> (Vec<u8>, f64) {
+    (SELECTOR_GLYPH_PROC.to_vec(), 0.0)
+}
+
 /// A variation selector's glyph procedure: nothing painted, zero advance.
 const SELECTOR_GLYPH_PROC: &[u8] = b"0 0 0 0 0 0 d1\n";
 
