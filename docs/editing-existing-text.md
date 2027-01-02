@@ -314,3 +314,22 @@ them, a page of an affected document is refused until it is listed again, instea
 numbers as positions. Without a listing, a number is a position in the page's current
 paragraphs, as before. The inline editor holds the paragraph a switching click asked for the
 same way. What is still missing is an identity that survives save and reopen (design: #2508).
+
+## Table cells (Dokuman)
+
+A PDF has no tables, only lines and text. `Document::table_cells(page)` gives the boxes that the
+page's thin drawn lines make (`crates/edit/src/text/cells.rs`): lines that touch are one table,
+boxes with no line between them are one cell, and a table that goes on from the page before has
+an open first row. Only the page's own content is read, not what is drawn inside a form, and a
+cell drawn as one stroked rectangle is not seen yet.
+
+- An editor keeps a cell's text in its cell with it: Dokuman joins no paragraph to one in another
+  cell, or to the text around the table, and takes no short text in the cell before for a
+  paragraph's number.
+- A row is as high as its fullest cell (`row_rise`, used by `move_below`): a paragraph in a cell
+  that loses rows, or all of its text, lets what lies under it up only as far as the other cells
+  of its row leave room, and an emptied row keeps the height of one row of text. Before, the
+  line under the emptied cell went up alone and the row came apart.
+
+Tests: in `cells.rs`. Measured with Dokuman's `check-reflow.sh` (312 edits of table cells in the
+real program, each saved file compared with PDFium).
